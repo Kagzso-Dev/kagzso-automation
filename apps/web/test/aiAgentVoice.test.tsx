@@ -28,16 +28,19 @@ const VOICES = [TA("ishita", "Ishita", "female"), TA("roopa", "Roopa", "female")
 const sent: { url: string; method: string; body: Record<string, unknown> }[] = [];
 let serverMax: number | undefined; // the voice backend's MAX_CALL_DURATION_SECONDS, as its catalog reports it
 let catalogVoices: ReturnType<typeof TA>[] = VOICES; // the list the Tamil backend serves in a test
+let callsConfig: Record<string, unknown> = {}; // GET /api/ai-calls/config ({} = an API that sends no limit)
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
 beforeEach(() => {
   sent.length = 0;
   serverMax = undefined;
   catalogVoices = VOICES;
+  callsConfig = {};
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init: { method?: string; body?: string } = {}) => {
       if (init.body) sent.push({ url, method: init.method ?? "GET", body: JSON.parse(init.body) });
+      if (url === "/api/ai-calls/config") return json(callsConfig);
       if (url.startsWith("/api/call-flows/builtin")) return json({ flows: {}, locked_blocks: {}, variables: [], limits: serverMax ? { max_duration_sec: serverMax } : {}, voices: catalogVoices, default_voice: "ishita", language: "ta" });
       if (url.startsWith("/api/call-flows")) return json({ items: [] });
       if (url.startsWith("/api/ai-agents/library")) return json([]);
@@ -341,6 +344,67 @@ describe("Settings → AI Voice", () => {
       expect(box().value).toBe("");
       expect(screen.getByText(`0/${AI_AGENT_INSTRUCTIONS_MAX}`)).toBeTruthy(); // the counter and the maximum stay
       expect(box().maxLength).toBe(AI_AGENT_INSTRUCTIONS_MAX);
+    });
+
+    describe("the limit from Settings → AI agent instructions length", () => {
+      const limit = (max: number) => (callsConfig = { aiAgentInstructions: { max, min: 1000, ceiling: 13000, default: 10000 } });
+      const saveButton = () => screen.getByRole("button", { name: /^Save/ }) as HTMLButtonElement;
+
+      it.each(["ta", "en", "hi", "kn"] as const)("%s: the counter and the box follow the configured limit", async (language) => {
+        limit(12000);
+        form(null, language);
+        await waitFor(() => expect(screen.getByText("0/12000")).toBeTruthy());
+        expect(box().maxLength).toBe(12000);
+      });
+
+      it("an older API that sends no limit: the default 10,000", async () => {
+        form(null, "en");
+        await waitFor(() => expect(box()).toBeTruthy());
+        await new Promise((r) => setTimeout(r, 20)); // the config has answered
+        expect(screen.getByText(`0/${AI_AGENT_INSTRUCTIONS_MAX}`)).toBeTruthy();
+        expect(box().maxLength).toBe(10000);
+      });
+
+      it("an agent saved at 10,000 with the limit at 8,000: shown in full, other changes save, a changed box must fit", async () => {
+        limit(8000);
+        const long = "Ask about clinic appointments.\n".repeat(400).slice(0, 10000);
+        form({ ...AGENT, instructions: long });
+        await waitFor(() => expect(screen.getByText("10000/8000")).toBeTruthy());
+        expect(box().value).toBe(long); // nothing cut
+        expect(screen.getByText(/These saved instructions are 2,000 characters over the current limit of 8,000/)).toBeTruthy();
+        expect(screen.queryByRole("alert")).toBeNull();
+        // Unchanged instructions: another setting saves.
+        fill("Calling objective", "A new objective.");
+        expect(saveButton().disabled).toBe(false);
+        fireEvent.click(saveButton());
+        await waitFor(() => expect(sent.find((s) => s.url === "/api/ai-agents/ag1")).toBeTruthy());
+        expect(sent.find((s) => s.url === "/api/ai-agents/ag1")!.body).toMatchObject({ agent: { instructions: long, objective: "A new objective." } });
+        // Changed but still over: blocked, with the reason.
+        fireEvent.change(box(), { target: { value: long.slice(0, 9000) } });
+        expect(screen.getByRole("alert").textContent).toContain(
+          "The instructions are 9,000 characters; the limit is 8,000. Shorten them by 1,000 to save. The published agent keeps calling as it is.",
+        );
+        expect(saveButton().disabled).toBe(true);
+        // Within the limit: saves again.
+        fireEvent.change(box(), { target: { value: long.slice(0, 8000) } });
+        expect(screen.getByText("8000/8000")).toBeTruthy();
+        expect(screen.queryByText(/over the current limit|Shorten them/)).toBeNull();
+        expect(saveButton().disabled).toBe(false);
+        // Put back exactly as saved: allowed again.
+        fireEvent.change(box(), { target: { value: long } });
+        expect(saveButton().disabled).toBe(false);
+      });
+
+      it("a new agent over the limit can't be created", async () => {
+        limit(1000);
+        form(null, "en");
+        await waitFor(() => expect(screen.getByText("0/1000")).toBeTruthy());
+        fill("Agent name (for your list)", "ABC Hospital — Thaara");
+        fill("Calling objective", "Introduce AI for hospitals.");
+        fireEvent.change(box(), { target: { value: "x".repeat(1001) } });
+        expect(screen.getByRole("alert").textContent).toContain("the limit is 1,000");
+        expect((screen.getByRole("button", { name: "Create AI agent" }) as HTMLButtonElement).disabled).toBe(true);
+      });
     });
 
     it("no recommended-instructions button and no priority order under the box", async () => {

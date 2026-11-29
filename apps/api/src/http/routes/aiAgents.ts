@@ -34,6 +34,7 @@ import {
   AI_KNOWLEDGE_MAX_FILE_BYTES,
   aiAgentCallInput,
   aiAgentInput,
+  aiAgentInstructionsIssue,
   aiCallLanguage,
   aiCallLanguageQuery,
   aiCategoryInput,
@@ -77,6 +78,7 @@ import { AiIndustryError, createCategory, createIndustry, listLibrary, updateCat
 import { CallFlowError, publishDraft } from "../../domain/callFlows.js";
 import { previewFlow, trainingTestReply } from "../../services/voiceBackend.js";
 import { agentCallInsights } from "../../domain/aiCallInsights.js";
+import { getAiAgentInstructionsMax } from "../../domain/settings.js";
 import { authRequired, requireRole } from "../middleware/auth.js";
 import { AppError, badRequest, wrap } from "../errors.js";
 import { builtins, voiceError } from "./callFlows.js";
@@ -223,12 +225,25 @@ aiAgentsRouter.get(
   }),
 );
 
+/**
+ * Settings → AI agent instructions length, checked on every save (read from the Setting table each time, no cache).
+ * `stored` = the agent's saved instructions: text identical to them, character for character, always saves, so an
+ * agent saved under a higher limit can still change its voice, objective and the rest. Any change to the instructions
+ * is checked against the limit in force. Preview and publish never check it: they compile what is saved.
+ */
+async function checkInstructionsLimit(instructions: string, stored?: string | null): Promise<void> {
+  if (stored !== undefined && instructions === (stored ?? "")) return;
+  const issue = aiAgentInstructionsIssue(instructions, await getAiAgentInstructionsMax());
+  if (issue) throw badRequest(issue, { fieldErrors: { instructions: [issue] } });
+}
+
 aiAgentsRouter.post(
   "/",
   adminOnly,
   writeLimiter,
   wrap(async (req, res) => {
     const body = createAiAgentInput.parse(req.body);
+    await checkInstructionsLimit(body.agent.instructions);
     const agent = await guard(createAgent(body.language, body.agent, req.user!, lookupVoice));
     logger.info({ agentId: agent.id, language: body.language, mode: agent.mode, by: req.user!.email }, "ai agent created");
     res.status(201).json(agent);
@@ -250,6 +265,7 @@ aiAgentsRouter.put(
   wrap(async (req, res) => {
     const { id } = agentParam.parse(req.params);
     const body = z.object({ agent: aiAgentInput }).strict().parse(req.body);
+    await checkInstructionsLimit(body.agent.instructions, (await guard(getAgentRow(id))).instructions);
     res.json(await guard(updateAgent(id, body.agent, lookupVoice)));
   }),
 );

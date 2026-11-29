@@ -23,6 +23,7 @@ import {
   aiAgentIdentityOpening,
   AI_CALL_LANGUAGE_NAMES,
   aiAgentInput,
+  aiAgentInstructionsIssue,
   aiAgentPureLanguageSupported,
   aiAgentLanguageSupported,
   femaleNameForMaleVoice,
@@ -148,6 +149,12 @@ export function AiAgentForm({ agent, onCreated }: { agent: AiAgentView | null; o
   // A male AI Voice with a known female executive name (the default Thaara, Sara, Nila): flagged at the name too.
   const voiceGender = offeredVoices?.find((v) => v.id === f.voiceId)?.gender;
   const nameMismatch = f.mode === "autonomous" && femaleNameForMaleVoice(f.executiveName, voiceGender);
+  // Settings → AI agent instructions length (the default until the config arrives, or from an older API). Saved text
+  // left exactly as it is always saves, as the API allows: an agent saved under a higher limit keeps working.
+  const instructionsMax = callsConfig.data?.aiAgentInstructions?.max ?? AI_AGENT_INSTRUCTIONS_MAX;
+  const instructionsOver = f.instructions.length > instructionsMax;
+  const instructionsUnchanged = !!agent && f.instructions === (agent.instructions ?? "");
+  const instructionsIssue = instructionsUnchanged ? undefined : aiAgentInstructionsIssue(f.instructions, instructionsMax);
 
   const body: AiAgentInput = {
     ...f,
@@ -435,7 +442,8 @@ export function AiAgentForm({ agent, onCreated }: { agent: AiAgentView | null; o
             <textarea
               // Grows with the text (field-sizing) up to 70% of the screen, then scrolls; older browsers keep the 320 px box.
               className="input min-h-[320px] max-h-[70vh] resize-y font-mono text-xs leading-relaxed [field-sizing:content]"
-              maxLength={AI_AGENT_INSTRUCTIONS_MAX}
+              // Stops typing and pasting past the limit; saved text that is longer is still shown in full.
+              maxLength={instructionsMax}
               value={f.instructions}
               onChange={(e) => set("instructions", e.target.value)}
               placeholder={
@@ -443,7 +451,16 @@ export function AiAgentForm({ agent, onCreated }: { agent: AiAgentView | null; o
                 "e.g.\nAsk which department spends the most time on manual work.\nDo not discuss pricing.\nAvoid talking about competitors."
               }
             />
-            <p className="text-xs text-slate-550">{`${f.instructions.length}/${AI_AGENT_INSTRUCTIONS_MAX}`}</p>
+            <p className={`text-xs ${instructionsOver ? "font-semibold text-crit" : "text-slate-550"}`}>{`${f.instructions.length}/${instructionsMax}`}</p>
+            {instructionsOver && (
+              <p className={`text-xs ${instructionsIssue ? "font-semibold text-crit" : "text-slate-550"}`} role={instructionsIssue ? "alert" : undefined}>
+                {instructionsIssue
+                  ? `${instructionsIssue} The published agent keeps calling as it is.`
+                  : `These saved instructions are ${(f.instructions.length - instructionsMax).toLocaleString("en-US")} characters over the ` +
+                    `current limit of ${instructionsMax.toLocaleString("en-US")} (Settings → AI agent instructions length). The agent still ` +
+                    "publishes and calls as it is, and its other settings still save; a change to the instructions must bring them within the limit."}
+              </p>
+            )}
             {placeholders.length > 0 && (
               <p className="text-xs font-semibold text-crit" role="alert">
                 Remove {placeholders.join(", ")}: this box fills in nothing, so the AI would say it as written. The AI&apos;s name comes
@@ -474,7 +491,7 @@ export function AiAgentForm({ agent, onCreated }: { agent: AiAgentView | null; o
         ) : (
           <span />
         )}
-        <button type="button" className="btn-primary" disabled={!check.success || !phonesOk || placeholders.length > 0 || save.isPending} onClick={() => save.mutate()}>
+        <button type="button" className="btn-primary" disabled={!check.success || !phonesOk || placeholders.length > 0 || !!instructionsIssue || save.isPending} onClick={() => save.mutate()}>
           {save.isPending ? "Saving…" : agent ? "Save settings" : "Create AI agent"}
         </button>
       </div>

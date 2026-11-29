@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import type { AiCallColumnMapping, AiCallLanguageInfo } from "@dispatch/shared";
+import type { AiAgentInstructionsLimit, AiCallColumnMapping, AiCallLanguageInfo } from "@dispatch/shared";
 import { api } from "./api";
 
 export interface AiCallsConfig {
@@ -21,6 +21,8 @@ export interface AiCallsConfig {
   testCallNumbers: string[];
   /** The AI call languages with pages: English always, others once set up and switched on (absent on an older API). */
   languages?: AiCallLanguageInfo[];
+  /** Settings → AI agent instructions length (absent on an older API: AI_AGENT_INSTRUCTIONS_MAX). */
+  aiAgentInstructions?: AiAgentInstructionsLimit;
 }
 
 /** Feature flag + limits — gates the "AI Call" button on the Contacts page. */

@@ -1289,3 +1289,129 @@ describe("HIDE_TAMIL_CALL_FLOWS (2026-11-28): Tamil calls use Autonomous AI Agen
     hide(false);
   });
 });
+
+describe("Settings → AI agent instructions length (2026-11-29)", () => {
+  const LIMIT = "/api/settings/ai-agent-instructions";
+  const box = (n: number) => "x".repeat(n);
+  const row = (id: string) => T("aiAgent").find((x) => x.id === id)!;
+  const config = async () =>
+    ((await (await req("GET", "/api/ai-calls/config", undefined, "EDITOR")).json()) as { aiAgentInstructions: Record<string, number> })
+      .aiAgentInstructions;
+  const setLimit = async (maxChars: unknown) => req("PUT", LIMIT, { maxChars });
+  let n = 0;
+  beforeEach(() => void (adminSub = `u-admin-limit-${++n}`));
+  afterAll(() => void (adminSub = "u-ADMIN"));
+
+  it("no row: the limit is 10,000, with its bounds, for every signed-in user", async () => {
+    expect(T("setting")).toEqual([]);
+    expect(await config()).toEqual({ max: 10000, min: 1000, ceiling: 13000, default: 10000 });
+  });
+
+  it("admins change it; editors get 403 and a request without a login 401; nothing is stored then", async () => {
+    expect((await req("PUT", LIMIT, { maxChars: 12000 }, "EDITOR")).status).toBe(403);
+    const anonymous = await fetch(base + LIMIT, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ maxChars: 12000 }) });
+    expect(anonymous.status).toBe(401);
+    expect(T("setting")).toEqual([]);
+    const r = await setLimit(12000);
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ maxChars: 12000 });
+    expect(T("setting")).toMatchObject([{ key: "aiAgentInstructionsMax", value: { maxChars: 12000 } }]);
+    expect((await config()).max).toBe(12000);
+  });
+
+  it("bounds: 1,000 to 13,000 whole numbers; 999, 13,001 and anything else is refused and changes nothing", async () => {
+    for (const bad of [999, 13001, 0, -5, 1500.5, "12000", "abc", null]) {
+      const r = await setLimit(bad);
+      expect(r.status, String(bad)).toBe(400);
+      expect(JSON.stringify(await r.json())).toContain("Enter a whole number from 1,000 to 13,000");
+    }
+    expect((await req("PUT", LIMIT, {})).status).toBe(400);
+    expect((await req("PUT", LIMIT, { maxChars: 12000, extra: 1 })).status).toBe(400);
+    expect(T("setting")).toEqual([]);
+    for (const ok of [1000, 13000]) {
+      expect((await setLimit(ok)).status).toBe(200);
+      expect((await config()).max).toBe(ok);
+    }
+  });
+
+  it("a stored value out of range or unreadable is clamped, or the default", async () => {
+    T("setting").push({ id: "s1", key: "aiAgentInstructionsMax", value: { maxChars: 99999 } });
+    expect((await config()).max).toBe(13000);
+    T("setting")[0]!.value = { maxChars: "lots" };
+    expect((await config()).max).toBe(10000);
+    T("setting")[0]!.value = "garbage";
+    expect((await config()).max).toBe(10000);
+  });
+
+  it("saves are checked against the stored value: at the limit saves, one over is refused (create and edit)", async () => {
+    expect((await setLimit(12000)).status).toBe(200);
+    expect((await req("POST", "/api/ai-agents", { language: "en", agent: { ...AGENT, instructions: box(12000) } })).status).toBe(201);
+    const over = await req("POST", "/api/ai-agents", { language: "en", agent: { ...AGENT, instructions: box(12001) } });
+    expect(over.status).toBe(400);
+    expect(await over.json()).toMatchObject({
+      error: "The instructions are 12,001 characters; the limit is 12,000. Shorten them by 1 to save.",
+      details: { fieldErrors: { instructions: [expect.stringContaining("the limit is 12,000")] } },
+    });
+    const a = await createAgent();
+    expect((await req("PUT", `/api/ai-agents/${a.id}`, { agent: { ...AGENT, instructions: box(12000) } })).status).toBe(200);
+    expect((await req("PUT", `/api/ai-agents/${a.id}`, { agent: { ...AGENT, instructions: box(12001) } })).status).toBe(400);
+    expect(row(a.id).instructions).toBe(box(12000));
+    // Lowered: the same lengths now follow the new value.
+    expect((await setLimit(8000)).status).toBe(200);
+    expect((await req("POST", "/api/ai-agents", { language: "en", agent: { ...AGENT, instructions: box(8000) } })).status).toBe(201);
+    expect((await req("POST", "/api/ai-agents", { language: "en", agent: { ...AGENT, instructions: box(8001) } })).status).toBe(400);
+  });
+
+  it("past the ceiling is refused whatever is stored: 13,001 never saves", async () => {
+    T("setting").push({ id: "s1", key: "aiAgentInstructionsMax", value: { maxChars: 99999 } });
+    expect((await req("POST", "/api/ai-agents", { language: "en", agent: { ...AGENT, instructions: box(13000) } })).status).toBe(201);
+    expect((await req("POST", "/api/ai-agents", { language: "en", agent: { ...AGENT, instructions: box(13001) } })).status).toBe(400);
+  });
+
+  it("an agent saved at 10,000, limit lowered to 8,000: opens in full, publishes, saves voice / objective; an instructions change must fit", async () => {
+    const long = "நீங்க ஒரு friendly receptionist.\n".repeat(400).slice(0, 10000);
+    expect(long).toHaveLength(10000);
+    const a = await createAgent("en", { ...AGENT, instructions: long });
+    expect((await setLimit(8000)).status).toBe(200);
+    // Opens in full.
+    const got = (await (await req("GET", `/api/ai-agents/${a.id}`)).json()) as { instructions: string };
+    expect(got.instructions).toBe(long);
+    // Publishes, with every character in the flow.
+    const pub = await req("POST", `/api/ai-agents/${a.id}/publish`);
+    expect(pub.status).toBe(200);
+    const sent = previews.at(-1)!.flow as { blocks: { id: string; text?: string }[] };
+    const parts = sent.blocks.filter((b) => b.id.startsWith("ai_instructions")).map((b) => b.text).join("");
+    expect(parts).toContain(long.split("\n").map((l) => `> ${l}`).join("\n"));
+    // Saves when only the voice and the objective change (instructions identical to the stored text).
+    const same = await req("PUT", `/api/ai-agents/${a.id}`, { agent: { ...AGENT, instructions: long, objective: "A new objective.", voiceId: "ritu" } });
+    expect(same.status).toBe(200);
+    expect(row(a.id)).toMatchObject({ objective: "A new objective.", voiceId: "ritu", instructions: long });
+    // Any change to the instructions is checked: still over is refused, within the limit saves.
+    expect((await req("PUT", `/api/ai-agents/${a.id}`, { agent: { ...AGENT, instructions: long.slice(0, -1) } })).status).toBe(400);
+    expect((await req("PUT", `/api/ai-agents/${a.id}`, { agent: { ...AGENT, instructions: long + "!" } })).status).toBe(400);
+    expect(row(a.id).instructions).toBe(long);
+    expect((await req("PUT", `/api/ai-agents/${a.id}`, { agent: { ...AGENT, instructions: long.slice(0, 8000) } })).status).toBe(200);
+    expect(row(a.id).instructions).toBe(long.slice(0, 8000));
+  });
+
+  it("an agent with no instructions saved compares as empty: an empty box always saves", async () => {
+    const a = await createAgent("en", { ...AGENT, instructions: "" });
+    expect(row(a.id).instructions).toBeNull();
+    expect((await setLimit(1000)).status).toBe(200);
+    expect((await req("PUT", `/api/ai-agents/${a.id}`, { agent: { ...AGENT, instructions: "" } })).status).toBe(200);
+  });
+
+  it.each(["ta", "en", "hi", "kn"] as const)("%s: a 13,000-character box saves and publishes at the maximum", async (language) => {
+    expect((await setLimit(13000)).status).toBe(200);
+    const instructions = "Ask about their work.\n".repeat(600).slice(0, 13000);
+    expect(instructions).toHaveLength(13000);
+    const a = await createAgent(language, { ...AGENT, name: `Max ${language}`, instructions });
+    const pub = await req("POST", `/api/ai-agents/${a.id}/publish`);
+    expect(pub.status).toBe(200);
+    const sent = previews.at(-1)! as { backend: string; flow: { blocks: { id: string; text?: string }[] } };
+    expect(sent.backend).toBe(language);
+    const parts = sent.flow.blocks.filter((b) => b.id.startsWith("ai_instructions"));
+    expect(parts.length).toBeGreaterThanOrEqual(2);
+    for (const p of parts) expect(p.text!.length).toBeLessThanOrEqual(8000);
+  });
+});

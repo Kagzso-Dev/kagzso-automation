@@ -9,8 +9,9 @@ import { SettingsPage } from "../src/pages/Settings";
 // Settings has no "AI agent industries" section any more, even for an admin with call flows on, which is the only
 // state that ever showed it. lib/api is mocked: nothing reaches the API.
 
+let role = "ADMIN";
 vi.mock("../src/lib/auth", () => ({
-  useAuth: () => ({ user: { role: "ADMIN", email: "a@example.com" }, loading: false, logout: () => undefined }),
+  useAuth: () => ({ user: { role, email: "a@example.com" }, loading: false, logout: () => undefined }),
 }));
 vi.mock("../src/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/lib/api")>()),
@@ -28,17 +29,32 @@ vi.mock("../src/components/AiCallLanguagesSection", () => ({ AiCallLanguagesSect
 
 afterEach(cleanup);
 
+const page = () =>
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <ConfirmProvider>
+        <MemoryRouter>
+          <SettingsPage />
+        </MemoryRouter>
+      </ConfirmProvider>
+    </QueryClientProvider>,
+  );
+
 describe("Settings", () => {
+  it("AI agent instructions length: an admin's section, next to the other AI sections; editors don't see it", async () => {
+    role = "ADMIN";
+    page();
+    await screen.findByText("AI agent instructions length");
+    cleanup();
+    role = "EDITOR";
+    page();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByText("AI agent instructions length")).toBeNull();
+    role = "ADMIN";
+  });
+
   it("has no AI agent industries section and never asks for the library", async () => {
-    render(
-      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <ConfirmProvider>
-          <MemoryRouter>
-            <SettingsPage />
-          </MemoryRouter>
-        </ConfirmProvider>
-      </QueryClientProvider>,
-    );
+    page();
     await screen.findByText("Languages stand-in"); // the sections around where it was have rendered
     await new Promise((r) => setTimeout(r, 50)); // and anything that loads its data has asked
     expect(screen.queryByText(/AI agent industries/)).toBeNull();

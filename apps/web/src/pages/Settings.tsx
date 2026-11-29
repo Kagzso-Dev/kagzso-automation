@@ -15,6 +15,7 @@ import { BrandingSection } from "../components/BrandingSection";
 import { CallRecordingsSection } from "../components/CallRecordingsSection";
 import { AiCallLanguagesSection } from "../components/AiCallLanguagesSection";
 import { VoiceResponseTuningSection } from "../components/VoiceResponseTuningSection";
+import { AiAgentInstructionsSection } from "../components/AiAgentInstructionsSection";
 import { Switch } from "../components/Switch";
 import { SendingDomainModeSection } from "../components/SendingDomainModeSection";
 import { SmtpSettingsSection } from "../components/SmtpSettingsSection";
@@ -197,6 +198,8 @@ export function SettingsPage() {
       {isAdmin && <AiCallLanguagesSection />}
 
       {isAdmin && <VoiceResponseTuningSection />}
+
+      {isAdmin && <AiAgentInstructionsSection />}
 
       {isAdmin && <CallRecordingsSection />}
 

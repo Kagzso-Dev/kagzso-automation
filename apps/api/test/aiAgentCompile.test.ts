@@ -6,6 +6,7 @@ import {
   AI_AGENT_DURATION_LIMITS,
   AI_AGENT_IDENTITY_OPENINGS,
   AI_AGENT_IDENTITY_PARTS,
+  AI_AGENT_INSTRUCTIONS_LIMITS,
   AI_AGENT_INSTRUCTIONS_MAX,
   AI_AGENT_OPENINGS,
   AI_AGENT_VOICE_SPEED_LIMITS,
@@ -646,6 +647,70 @@ describe("a full AI Conversation Instructions box (10,000 characters) always pub
     expect(ps.map((b) => b.id)).toEqual(["ai_instructions", "ai_instructions_2"]);
     for (const p of ps) expect(p.text.length).toBeLessThanOrEqual(8000);
     expect(parts(compiled(language, box(200, 7000))).map((b) => b.id)).toEqual(["ai_instructions"]);
+  });
+});
+
+describe("the Settings maximum (13,000 characters) publishes in every agent language, whatever the text (2026-11-29)", () => {
+  const CEILING = AI_AGENT_INSTRUCTIONS_LIMITS.max;
+  const LETTER = { ta: "க", en: "a", hi: "क", kn: "ಕ" } as const;
+  // Everything else at its longest, in the language's own script where a field allows it (3 UTF-8 bytes a letter):
+  // the most the rest of the prompt can take next to the instructions.
+  const longest = (language: keyof typeof LETTER, instructions: string) =>
+    compileAgentFlow({
+      ...input(language),
+      agent: agent({
+        name: "N".repeat(100),
+        objective: LETTER[language].repeat(500),
+        contactName: "C".repeat(100),
+        executiveName: "A".repeat(40), // Latin letters: the YOUR NAME block in ta / hi / kn
+        companyName: ("Kagzso " + LETTER[language].repeat(93)).slice(0, 100), // Kagzso: built-in facts (en / hi / kn) + kagzso.com
+        callbackNumber: "+919800012345",
+        instructions,
+      }),
+      knowledge: [],
+      voice: { id: "roopa", gender: "female" }, // a voice every backend offers by default (SARVAM_TTS_VOICES unset)
+    });
+  /** The two worst boxes of exactly `total` characters: prose lines (most bytes) and blank lines (most "> " quotes). */
+  const SHAPES = {
+    prose: (total: number, l: string) => {
+      const line = l.repeat(79);
+      let s = "";
+      while (s.length + line.length + 1 <= total) s += (s ? "\n" : "") + line;
+      return s + (s ? "\n" : "") + l.repeat(total - s.length - (s ? 1 : 0));
+    },
+    blank_lines: (total: number, l: string) => l + "\n".repeat(total - 2) + l,
+  };
+  const ids = (d: CallFlowDefinition) => d.blocks.map((b) => b.id);
+
+  it.each(["ta", "en", "hi", "kn"] as const)(
+    "%s: 13,000 characters (prose and blank lines) - blocks of at most 8,000, well under 80, every character kept; the voice backend checks the rest",
+    (language) => {
+      const flows: Record<string, CallFlowDefinition> = {};
+      for (const [shape, make] of Object.entries(SHAPES)) {
+        const text = make(CEILING, LETTER[language]);
+        expect(text).toHaveLength(CEILING);
+        const flow = longest(language, text);
+        expect(callFlowDefinition.safeParse(flow).success).toBe(true);
+        expect(flow.blocks.length).toBeLessThanOrEqual(30);
+        for (const b of flow.blocks) if ("text" in b) expect(b.text.length).toBeLessThanOrEqual(8000);
+        const parts = flow.blocks.filter((b) => b.id.startsWith("ai_instructions")) as CallFlowTextBlock[];
+        expect(parts.map((p) => p.text).join("")).toContain(text.split("\n").map((l) => `> ${l}`).join("\n"));
+        expect(ids(flow).slice(ids(flow).indexOf("agent") + 1, ids(flow).indexOf("customer_business"))).toEqual(parts.map((p) => p.id));
+        flows[shape] = flow;
+      }
+      // tests/test_instructions_ceiling.py: the voice backend accepts both, under 50,000 characters and 65,535 bytes.
+      const file = path(`kagzso-voice-backend-english/tests/fixtures/instructions_ceiling/${language}.json`);
+      const json = JSON.stringify(flows, null, 2) + "\n";
+      if (process.env.UPDATE_FIXTURES === "1") writeFileSync(file, json);
+      expect(readFileSync(file, "utf8")).toBe(json);
+    },
+  );
+
+  it("the save schema's ceiling is the Settings maximum; the default limit stays 10,000", () => {
+    expect(AI_AGENT_INSTRUCTIONS_MAX).toBe(10000);
+    expect(AI_AGENT_INSTRUCTIONS_LIMITS).toEqual({ min: 1000, max: 13000 });
+    expect(aiAgentInput.safeParse({ name: "a", objective: "o", instructions: "x".repeat(CEILING) }).success).toBe(true);
+    expect(aiAgentInput.safeParse({ name: "a", objective: "o", instructions: "x".repeat(CEILING + 1) }).success).toBe(false);
   });
 });
 

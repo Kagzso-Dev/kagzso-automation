@@ -107,8 +107,60 @@ const VOICE_SPEED_RULE = `Enter a speed from ${AI_AGENT_VOICE_SPEED_LIMITS.min.t
  * voice "svc-<uuid>" (app/core/config.py CLONED_VOICE_RE). 64 characters at most (ai_agents.voiceId).
  */
 export const AI_AGENT_VOICE_ID_RE = /^(?:[a-z][a-z0-9_]{0,63}|svc-[a-z0-9][a-z0-9-]{0,59})$/;
+/** The instructions limit when nothing is set in Settings → AI agent instructions length. */
 export const AI_AGENT_INSTRUCTIONS_MAX = 10000;
+/**
+ * The range an admin may set the instructions limit to. 13,000 is the longest box that publishes in every agent
+ * language whatever its text: at worst (a box of mostly blank lines, each quoted "> ") the instructions take three
+ * prompt characters per box character, and the rest of a Kannada agent's prompt can take 9,735 of the voice backend's
+ * 50,000 (MAX_PROMPT_CHARS): (50,000 - 9,735 - 430) / 3 = 13,279. At 13,000 a Tamil / Hindi / Kannada prompt also stays
+ * under the 65,535 bytes of the voice backend's agents.system_prompt (TEXT). The voice backend's
+ * tests/test_instructions_ceiling.py checks both.
+ */
+export const AI_AGENT_INSTRUCTIONS_LIMITS = { min: 1000, max: 13000 } as const;
 export const AI_AGENT_OBJECTIVE_MAX = 500;
+
+/** A stored limit as it applies: a whole number within AI_AGENT_INSTRUCTIONS_LIMITS; anything unreadable is the default. */
+export function clampAiAgentInstructionsMax(value: unknown): number {
+  const n = typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : NaN;
+  if (!Number.isFinite(n)) return AI_AGENT_INSTRUCTIONS_MAX;
+  return Math.min(AI_AGENT_INSTRUCTIONS_LIMITS.max, Math.max(AI_AGENT_INSTRUCTIONS_LIMITS.min, Math.round(n)));
+}
+
+/**
+ * Why these instructions can't be saved under this limit, or undefined. Counted exactly as the box and its counter
+ * count (UTF-16 length of the text as typed).
+ */
+export function aiAgentInstructionsIssue(text: string, max: number): string | undefined {
+  if (text.length <= max) return undefined;
+  return (
+    `The instructions are ${text.length.toLocaleString("en-US")} characters; the limit is ${max.toLocaleString("en-US")}. ` +
+    `Shorten them by ${(text.length - max).toLocaleString("en-US")} to save.`
+  );
+}
+
+const INSTRUCTIONS_LIMIT_RULE =
+  `Enter a whole number from ${AI_AGENT_INSTRUCTIONS_LIMITS.min.toLocaleString("en-US")} to ${AI_AGENT_INSTRUCTIONS_LIMITS.max.toLocaleString("en-US")}`;
+/** PUT /api/settings/ai-agent-instructions (admins). */
+export const aiAgentInstructionsSettingInput = z
+  .object({
+    maxChars: z
+      .number({ invalid_type_error: INSTRUCTIONS_LIMIT_RULE, required_error: INSTRUCTIONS_LIMIT_RULE })
+      .int(INSTRUCTIONS_LIMIT_RULE)
+      .min(AI_AGENT_INSTRUCTIONS_LIMITS.min, INSTRUCTIONS_LIMIT_RULE)
+      .max(AI_AGENT_INSTRUCTIONS_LIMITS.max, INSTRUCTIONS_LIMIT_RULE),
+  })
+  .strict();
+export type AiAgentInstructionsSettingInput = z.infer<typeof aiAgentInstructionsSettingInput>;
+
+/** What GET /api/ai-calls/config says about the instructions box (absent on an older API: AI_AGENT_INSTRUCTIONS_MAX). */
+export interface AiAgentInstructionsLimit {
+  /** The current limit (Settings, else the default). */
+  max: number;
+  min: number;
+  ceiling: number;
+  default: number;
+}
 
 /** Letters (any script), spaces and . ' - only: it is spoken in the greeting and kept in the training profile. */
 const PERSON_NAME_RE = /^[\p{L}\p{M}][\p{L}\p{M} .'-]*$/u;
@@ -242,8 +294,9 @@ export const aiAgentInput = z
     companyName: line(100).min(1).default(AI_AGENT_DEFAULTS.companyName),
     callbackNumber: e164.nullable().optional(),
     personality: z.enum(AI_AGENT_PERSONALITIES).default(AI_AGENT_DEFAULTS.personality),
-    // Instructions
-    instructions: multiline(AI_AGENT_INSTRUCTIONS_MAX).default(""),
+    // Instructions. Only the ceiling here: the limit in force (Settings) is checked by the save routes and the form
+    // (aiAgentInstructionsIssue), so an agent saved under a higher limit still loads, compiles and publishes.
+    instructions: multiline(AI_AGENT_INSTRUCTIONS_LIMITS.max).default(""),
     // Call settings
     targetDurationSec: z.coerce
       .number()

@@ -1,5 +1,6 @@
 import { Router } from "express";
 import {
+  aiAgentInstructionsSettingInput,
   allowedDomainInput,
   brandingInput,
   brandingResetQuery,
@@ -15,11 +16,14 @@ import type { RequestHandler } from "express";
 import { prisma } from "../../prisma.js";
 import { env } from "../../env.js";
 import {
+  getAiAgentInstructionsMax,
   getBulkSendDelays,
   getSidebarHiddenItems,
+  setAiAgentInstructionsMax,
   setBulkSendDelays,
   setSidebarHiddenItems,
 } from "../../domain/settings.js";
+import { logger } from "../../logger.js";
 import {
   clearSmtpSettings,
   getSmtpSettingsView,
@@ -67,6 +71,21 @@ settingsRouter.put(
   wrap(async (req, res) => {
     const range = bulkSendSettingsInput.parse(req.body);
     res.json(await setBulkSendDelays(range));
+  }),
+);
+
+// The most characters an AI agent's instructions may have when it is saved (every language). Admin-only; stored in
+// the Setting table. Agents saved under a higher limit keep their text, calls and publishing (see routes/aiAgents.ts).
+// The current value is read through GET /api/ai-calls/config (aiAgentInstructions).
+settingsRouter.put(
+  "/ai-agent-instructions",
+  requireRole("ADMIN"),
+  wrap(async (req, res) => {
+    const { maxChars } = aiAgentInstructionsSettingInput.parse(req.body);
+    const from = await getAiAgentInstructionsMax();
+    const saved = await setAiAgentInstructionsMax(maxChars);
+    logger.info({ from, to: saved, by: req.user!.email }, "ai agent instructions limit changed");
+    res.json({ maxChars: saved });
   }),
 );
 

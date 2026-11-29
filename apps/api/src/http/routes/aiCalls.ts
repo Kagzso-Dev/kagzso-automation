@@ -51,6 +51,7 @@ import {
 import { aiCallFormatFromFilename, readAiCallSheet } from "../../domain/aiCallImport.js";
 import { callsCountedTowardDailyCap, loadDoNotCallPhones, planAiCallRun } from "../../domain/aiCalls.js";
 import { listVoiceTuning, resetVoiceTuning, saveVoiceTuning } from "../../domain/aiCallVoiceTuning.js";
+import { getAiAgentInstructionsLimit } from "../../domain/settings.js";
 import { enqueueAiCallRun } from "../../queue/queues.js";
 import { linkCustomersToRun, syncCustomerFromLog } from "../../domain/aiCallCustomerSync.js";
 import { getVoiceReady, languageMismatch, voiceCallsBlockedReason } from "../../services/voiceBackend.js";
@@ -100,6 +101,8 @@ aiCallsRouter.get(
       hideTamilCallFlows: isTamilCallFlowsHidden(),
       testCallNumbers: isCallFlowEditorEnabled() && (req.user?.role === "ADMIN" || req.user?.role === "EDITOR") ? aiCallsConfig.flowTestNumbers.map(maskPhone) : [],
       languages,
+      // Settings → AI agent instructions length: the agent form's counter and box, and the Settings field's bounds.
+      aiAgentInstructions: await getAiAgentInstructionsLimit(),
     });
   }),
 );
