@@ -296,15 +296,18 @@ function instructionsBlock(text: string): string {
   );
 }
 
-/** Languages whose instructions may fill the whole box (2026-11-28: Tamil): see instructionsBlocks. */
-const SPLIT_LONG_INSTRUCTIONS: readonly AiCallLanguage[] = ["ta"];
+/**
+ * Languages whose instructions may fill the whole box (2026-11-28: Tamil; 2026-11-29: every language with AI Agents,
+ * for the 10,000-character box): see instructionsBlocks.
+ */
+const SPLIT_LONG_INSTRUCTIONS: readonly AiCallLanguage[] = ["ta", "en", "hi", "kn"];
 
 /**
  * The admin's instructions as flow blocks. Whatever fits one block (every agent that publishes today) is that one
- * "ai_instructions" block, exactly as before. A Tamil box too long for one block once each line is quoted (a full
- * AI_AGENT_INSTRUCTIONS_MAX box of many short lines) continues in "ai_instructions_2" (and _3), cut at a line break:
- * the voice backend joins blocks end to end (render_blocks), so the prompt reads exactly as one block would. Every
- * other language: one block, refused when too long, as before.
+ * "ai_instructions" block, exactly as before. A box too long for one block once each line is quoted (a full
+ * AI_AGENT_INSTRUCTIONS_MAX box) continues in "ai_instructions_2" (and _3), cut at a line break: the voice backend
+ * joins blocks end to end (render_blocks), so the prompt reads exactly as one block would. A language not in
+ * SPLIT_LONG_INSTRUCTIONS: one block, refused when too long, as before.
  */
 function instructionsBlocks(text: string, language: AiCallLanguage): CallFlowTextBlock[] {
   const whole = instructionsBlock(text);

@@ -578,7 +578,9 @@ describe("Tamil 6 (2026-11-28): the agent's own fixed lines (callLines) - Tamil 
   });
 });
 
-describe("a full AI Conversation Instructions box (7,000 characters) always publishes in Tamil (2026-11-28)", () => {
+describe("a full AI Conversation Instructions box (10,000 characters) always publishes in every agent language (2026-11-29)", () => {
+  /** Every language with AI Agents (AI_AGENT_OPENINGS): Tamil since 2026-11-28, English, Hindi, Kannada since 2026-11-29. */
+  const SPLIT = ["ta", "en", "hi", "kn"] as const;
   /** A box of exactly `total` characters made of lines of `lineLen` characters (Tamil letters). */
   const box = (lineLen: number, total = AI_AGENT_INSTRUCTIONS_MAX) => {
     const line = "க".repeat(lineLen - 1);
@@ -592,10 +594,11 @@ describe("a full AI Conversation Instructions box (7,000 characters) always publ
     compileAgentFlow(input(language, { agent: agent({ instructions }) }));
   const parts = (d: CallFlowDefinition) => d.blocks.filter((b) => b.id.startsWith("ai_instructions")) as CallFlowTextBlock[];
 
-  it.each([20, 10, 2])("7,000 characters in lines of %i: split at line breaks, joined back word for word", (lineLen) => {
+  it.each(SPLIT.flatMap((l) => [20, 10, 2].map((n) => [l, n] as const)))(
+    "%s: 10,000 characters in lines of %i: split at line breaks, joined back word for word", (language, lineLen) => {
     const text = box(lineLen);
-    expect(text).toHaveLength(7000);
-    const flow = compiled("ta", text);
+    expect(text).toHaveLength(10000);
+    const flow = compiled(language, text);
     expect(callFlowDefinition.safeParse(flow).success).toBe(true);
     const ps = parts(flow);
     expect(ps.length).toBeGreaterThanOrEqual(2);
@@ -612,15 +615,18 @@ describe("a full AI Conversation Instructions box (7,000 characters) always publ
   });
 
   it("the 20-character case is the one written for the voice backend to check (fixtures/autonomous/ta_long_instructions.json)", () => {
+    // The voice backend's fixture was written from a 7,000-character box and stays as it is: same box, same output.
     const file = path(`${FIXTURES}ta_long_instructions.json`);
-    const json = JSON.stringify(compiled("ta", box(20)), null, 2) + "\n";
+    const json = JSON.stringify(compiled("ta", box(20, 7000)), null, 2) + "\n";
     if (process.env.UPDATE_FIXTURES === "1") writeFileSync(file, json);
     expect(readFileSync(file, "utf8")).toBe(json);
   });
 
-  it.each([200, 50, 40])("7,000 characters in lines of %i: fits one block - exactly as before", (lineLen) => {
-    const text = box(lineLen);
-    const ps = parts(compiled("ta", text));
+  it.each(SPLIT.flatMap((l) => [200, 50, 40].map((n) => [l, n] as const)))(
+    "%s: 7,000 characters in lines of %i: fits one block - exactly as before", (language, lineLen) => {
+    // A box that fit one block before (what every agent published today has) still compiles to that one block.
+    const text = box(lineLen, 7000);
+    const ps = parts(compiled(language, text));
     expect(ps.map((b) => b.id)).toEqual(["ai_instructions"]);
     expect(ps[0]!.text).toBe(
       `${INSTRUCTIONS_HEADER}\n\n` +
@@ -633,9 +639,13 @@ describe("a full AI Conversation Instructions box (7,000 characters) always publ
     );
   });
 
-  it.each(["en", "hi", "kn"] as const)("%s: never split - a box too long for one block is refused, exactly as before", (language) => {
-    expect(() => compiled(language, box(20))).toThrow('The "ai_instructions" part is longer than 8000 characters');
-    expect(parts(compiled(language, box(200))).map((b) => b.id)).toEqual(["ai_instructions"]);
+  it.each(["en", "hi", "kn"] as const)("%s: a box too long for one block is now split, no longer refused", (language) => {
+    // Until 2026-11-29 this 7,000-character box of short lines was refused ('The "ai_instructions" part is longer
+    // than 8000 characters') in these languages; it now splits at line breaks as Tamil's does.
+    const ps = parts(compiled(language, box(20, 7000)));
+    expect(ps.map((b) => b.id)).toEqual(["ai_instructions", "ai_instructions_2"]);
+    for (const p of ps) expect(p.text.length).toBeLessThanOrEqual(8000);
+    expect(parts(compiled(language, box(200, 7000))).map((b) => b.id)).toEqual(["ai_instructions"]);
   });
 });
 
