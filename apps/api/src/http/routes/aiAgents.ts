@@ -35,6 +35,7 @@ import {
   aiAgentCallInput,
   aiAgentInput,
   aiAgentInstructionsIssue,
+  sameAiAgentInstructions,
   aiCallLanguage,
   aiCallLanguageQuery,
   aiCategoryInput,
@@ -227,12 +228,12 @@ aiAgentsRouter.get(
 
 /**
  * Settings → AI agent instructions length, checked on every save (read from the Setting table each time, no cache).
- * `stored` = the agent's saved instructions: text identical to them, character for character, always saves, so an
- * agent saved under a higher limit can still change its voice, objective and the rest. Any change to the instructions
- * is checked against the limit in force. Preview and publish never check it: they compile what is saved.
+ * `stored` = the agent's saved instructions: text identical to them (sameAiAgentInstructions: CRLF = LF, nothing
+ * trimmed) always saves, so an agent saved under a higher limit can still change its voice, objective and the rest.
+ * Any change to the instructions is checked against the limit in force. Preview and publish never check it.
  */
 async function checkInstructionsLimit(instructions: string, stored?: string | null): Promise<void> {
-  if (stored !== undefined && instructions === (stored ?? "")) return;
+  if (stored !== undefined && sameAiAgentInstructions(instructions, stored)) return;
   const issue = aiAgentInstructionsIssue(instructions, await getAiAgentInstructionsMax());
   if (issue) throw badRequest(issue, { fieldErrors: { instructions: [issue] } });
 }

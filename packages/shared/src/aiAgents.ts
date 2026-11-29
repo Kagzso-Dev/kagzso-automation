@@ -139,6 +139,16 @@ export function aiAgentInstructionsIssue(text: string, max: number): string | un
   );
 }
 
+/**
+ * Whether submitted instructions are the saved ones unchanged (an agent over the limit may then still save its other
+ * settings). Exact, except that CRLF line endings count as LF on both sides (a browser box hands back LF): nothing is
+ * trimmed, so an added space or character is a change.
+ */
+export function sameAiAgentInstructions(submitted: string, stored: string | null | undefined): boolean {
+  const lf = (s: string) => s.replace(/\r\n/g, "\n");
+  return lf(submitted) === lf(stored ?? "");
+}
+
 const INSTRUCTIONS_LIMIT_RULE =
   `Enter a whole number from ${AI_AGENT_INSTRUCTIONS_LIMITS.min.toLocaleString("en-US")} to ${AI_AGENT_INSTRUCTIONS_LIMITS.max.toLocaleString("en-US")}`;
 /** PUT /api/settings/ai-agent-instructions (admins). */

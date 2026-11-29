@@ -24,6 +24,7 @@ import {
   AI_CALL_LANGUAGE_NAMES,
   aiAgentInput,
   aiAgentInstructionsIssue,
+  sameAiAgentInstructions,
   aiAgentPureLanguageSupported,
   aiAgentLanguageSupported,
   femaleNameForMaleVoice,
@@ -153,7 +154,7 @@ export function AiAgentForm({ agent, onCreated }: { agent: AiAgentView | null; o
   // left exactly as it is always saves, as the API allows: an agent saved under a higher limit keeps working.
   const instructionsMax = callsConfig.data?.aiAgentInstructions?.max ?? AI_AGENT_INSTRUCTIONS_MAX;
   const instructionsOver = f.instructions.length > instructionsMax;
-  const instructionsUnchanged = !!agent && f.instructions === (agent.instructions ?? "");
+  const instructionsUnchanged = !!agent && sameAiAgentInstructions(f.instructions, agent.instructions);
   const instructionsIssue = instructionsUnchanged ? undefined : aiAgentInstructionsIssue(f.instructions, instructionsMax);
 
   const body: AiAgentInput = {

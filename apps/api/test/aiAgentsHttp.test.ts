@@ -1368,7 +1368,7 @@ describe("Settings → AI agent instructions length (2026-11-29)", () => {
     expect((await req("POST", "/api/ai-agents", { language: "en", agent: { ...AGENT, instructions: box(13001) } })).status).toBe(400);
   });
 
-  it("an agent saved at 10,000, limit lowered to 8,000: opens in full, publishes, saves voice / objective; an instructions change must fit", async () => {
+  it("an agent saved at 10,000, limit lowered to 8,000: opens in full, previews, publishes, saves voice / objective; an instructions change must fit", async () => {
     const long = "நீங்க ஒரு friendly receptionist.\n".repeat(400).slice(0, 10000);
     expect(long).toHaveLength(10000);
     const a = await createAgent("en", { ...AGENT, instructions: long });
@@ -1376,6 +1376,13 @@ describe("Settings → AI agent instructions length (2026-11-29)", () => {
     // Opens in full.
     const got = (await (await req("GET", `/api/ai-agents/${a.id}`)).json()) as { instructions: string };
     expect(got.instructions).toBe(long);
+    // Previews, with every character in the flow it compiles.
+    const pre = await req("POST", `/api/ai-agents/${a.id}/preview`, {});
+    expect(pre.status).toBe(200);
+    const previewed = ((await pre.json()) as { definition: { blocks: { id: string; text?: string }[] } }).definition;
+    expect(previewed.blocks.filter((b) => b.id.startsWith("ai_instructions")).map((b) => b.text).join("")).toContain(
+      long.split("\n").map((l) => `> ${l}`).join("\n"),
+    );
     // Publishes, with every character in the flow.
     const pub = await req("POST", `/api/ai-agents/${a.id}/publish`);
     expect(pub.status).toBe(200);
@@ -1392,6 +1399,30 @@ describe("Settings → AI agent instructions length (2026-11-29)", () => {
     expect(row(a.id).instructions).toBe(long);
     expect((await req("PUT", `/api/ai-agents/${a.id}`, { agent: { ...AGENT, instructions: long.slice(0, 8000) } })).status).toBe(200);
     expect(row(a.id).instructions).toBe(long.slice(0, 8000));
+  });
+
+  it("unchanged = the stored text with CRLF read as LF on both sides, nothing trimmed: an added character or trailing space is a change", async () => {
+    const crlf = "Ask about clinic appointments.\r\n".repeat(400).slice(0, 10000); // stored with CRLF (an API client)
+    const a = await createAgent("en", { ...AGENT, instructions: crlf });
+    expect(row(a.id).instructions).toBe(crlf);
+    expect((await setLimit(8000)).status).toBe(200);
+    const save = (instructions: string, objective = "Changed objective.") =>
+      req("PUT", `/api/ai-agents/${a.id}`, { agent: { ...AGENT, objective, instructions } });
+    // CRLF stored, LF submitted (what a browser box sends back): unchanged, so the other change saves.
+    const lf = crlf.replace(/\r\n/g, "\n");
+    expect(lf.length).toBeLessThan(crlf.length);
+    expect(lf.length).toBeGreaterThan(8000);
+    expect((await save(lf)).status).toBe(200);
+    expect(row(a.id).objective).toBe("Changed objective.");
+    // Stored LF now; CRLF submitted: unchanged as well.
+    expect((await save(lf.replace(/\n/g, "\r\n"), "Back again.")).status).toBe(200);
+    // One added character, or a trailing space / line break: changed, so checked against 8,000 and refused.
+    for (const changed of [lf + "x", lf + " ", lf + "\n", " " + lf]) {
+      const r = await save(changed, "Should not save.");
+      expect(r.status, JSON.stringify(changed.slice(-3))).toBe(400);
+      expect(JSON.stringify(await r.json())).toContain("the limit is 8,000");
+    }
+    expect(row(a.id).objective).toBe("Back again.");
   });
 
   it("an agent with no instructions saved compares as empty: an empty box always saves", async () => {
