@@ -116,6 +116,15 @@ export function CallFlowsPage() {
   const [mode, setMode] = useState<"simple" | "advanced">("advanced");
 
   if (config.isLoading) return <Spinner />;
+  if (language === "ta" && config.data?.hideTamilCallFlows) {
+    // HIDE_TAMIL_CALL_FLOWS: hidden, never deleted - the flows, versions and history stay as they are.
+    return (
+      <div>
+        <PageHeader title={titleFor("Call Flows", language)} />
+        <EmptyState>Tamil calls use AI Agents only. Voice Call Flows are hidden for Tamil (HIDE_TAMIL_CALL_FLOWS).</EmptyState>
+      </div>
+    );
+  }
   if (!enabled) {
     return (
       <div>

@@ -549,7 +549,8 @@ describe("the generated Call Flow is managed by its agent", () => {
     const detail = (await (await req("GET", `/api/call-flows/${flowId}`)).json()) as { managedBy: unknown };
     expect(detail.managedBy).toEqual({ agentId: a.id, agentName: "ABC Hospital - Thaara" });
     const list = (await (await req("GET", "/api/call-flows")).json()) as { items: { id: string; managedBy: unknown }[] };
-    expect(list.items.find((f) => f.id === flowId)?.managedBy).toEqual({ agentId: a.id, agentName: "ABC Hospital - Thaara" });
+    // The list also says whether the agent is Autonomous now (the Tamil agent picker, HIDE_TAMIL_CALL_FLOWS).
+    expect(list.items.find((f) => f.id === flowId)?.managedBy).toEqual({ agentId: a.id, agentName: "ABC Hospital - Thaara", autonomous: true });
   });
 
   it("an ordinary flow is not managed; an archived agent's flow becomes an ordinary flow again", async () => {
@@ -1104,5 +1105,187 @@ describe("Reply speed (Settings → AI Voice): a Tamil agent's own, read when a 
     const a = await createAgent("ta", { ...AGENT, replySpeed: MANUAL });
     expect(await put(a.id, bad)).toBe(400);
     expect((await get(a.id)).replySpeed).toEqual(MANUAL);
+  });
+});
+
+describe("Tamil agent fixed lines (callLines, 2026-11-28): saved on the agent, published with its flow", () => {
+  let n = 0;
+  beforeEach(() => void (adminSub = `u-admin-lines-${++n}`));
+  afterAll(() => void (adminSub = "u-ADMIN"));
+  type Got = { callLines: Record<string, string>; unpublishedChanges: boolean };
+  const get = async (id: string) => (await (await req("GET", `/api/ai-agents/${id}`)).json()) as Got;
+  const lastFlow = () => previews.at(-1)!.flow as { autonomous: Record<string, unknown> };
+  const DNC = "மன்னிக்கவும், இனிமேல் அழைக்க மாட்டோம்.";
+  const SILENT = "நான் பேசுறது கேக்குதா?";
+
+  it("only the typed lines are kept, in Settings (no ai_agents column), and published as autonomous.lines", async () => {
+    const a = await createAgent("ta", { ...AGENT, callLines: { dncReply: `  ${DNC} `, silenceReprompt: SILENT, silenceClosing: "   ", unheard: "" } });
+    expect((await get(a.id)).callLines).toEqual({ dncReply: DNC, silenceReprompt: SILENT });
+    expect(T("setting").find((s) => s.key === `aiAgentCallLines:${a.id}`)?.value).toEqual({ dncReply: DNC, silenceReprompt: SILENT });
+    expect(T("aiAgent").find((r) => r.id === a.id)).not.toHaveProperty("callLines");
+    expect((await req("POST", `/api/ai-agents/${a.id}/publish`)).status).toBe(200);
+    expect(lastFlow().autonomous.lines).toEqual({ dnc: DNC, silence_reprompt: SILENT });
+    expect((await get(a.id)).unpublishedChanges).toBe(false);
+    // A changed line is a change to publish.
+    await req("PUT", `/api/ai-agents/${a.id}`, { agent: { ...AGENT, callLines: { dncReply: DNC } } });
+    expect(await get(a.id)).toMatchObject({ callLines: { dncReply: DNC }, unpublishedChanges: true });
+  });
+
+  it("empty fields: nothing stored, no lines in the flow (the voice backend's defaults speak), the hash as before", async () => {
+    const a = await createAgent("ta");
+    expect((await req("POST", `/api/ai-agents/${a.id}/publish`)).status).toBe(200);
+    expect(lastFlow().autonomous).not.toHaveProperty("lines");
+    await req("PUT", `/api/ai-agents/${a.id}`, { agent: { ...AGENT, callLines: { dncReply: "", silenceReprompt: " " } } });
+    expect(await get(a.id)).toMatchObject({ callLines: {}, unpublishedChanges: false });
+    expect(T("setting").some((s) => s.key === `aiAgentCallLines:${a.id}`)).toBe(false);
+    // Clearing typed lines removes them.
+    const b = await createAgent("ta", { ...AGENT, callLines: { unheard: "திரும்ப சொல்லுங்க." } });
+    await req("PUT", `/api/ai-agents/${b.id}`, { agent: { ...AGENT, callLines: { unheard: "" } } });
+    expect(T("setting").some((s) => s.key === `aiAgentCallLines:${b.id}`)).toBe(false);
+    // An older client that leaves the field out keeps what is saved.
+    const c = await createAgent("ta", { ...AGENT, callLines: { unheard: "திரும்ப சொல்லுங்க." } });
+    await req("PUT", `/api/ai-agents/${c.id}`, { agent: AGENT });
+    expect((await get(c.id)).callLines).toEqual({ unheard: "திரும்ப சொல்லுங்க." });
+  });
+
+  it.each([
+    ["English letters only", "Sorry, we will not call again.", "Write it in Tamil script"],
+    ["two sentences", "மன்னிக்கவும். இனி அழைக்க மாட்டோம்.", "One sentence only"],
+    ["over 150 characters", "அ".repeat(151), "At most 150 characters"],
+    ["a variable", "வணக்கம் {{customer_name}}.", "No {{ }} or [[ ]] markers"],
+  ])("refuses %s, and the saved lines stay", async (_what, line, message) => {
+    const a = await createAgent("ta", { ...AGENT, callLines: { dncReply: DNC } });
+    const r = await req("PUT", `/api/ai-agents/${a.id}`, { agent: { ...AGENT, callLines: { silenceClosing: line } } });
+    expect(r.status).toBe(400);
+    expect(JSON.stringify(await r.json())).toContain(message);
+    expect((await get(a.id)).callLines).toEqual({ dncReply: DNC });
+  });
+
+  it.each(["en", "hi", "kn"])("%s: no such fields - lines sent anyway are not kept or published", async (language) => {
+    const a = await createAgent(language, { ...AGENT, callLines: { dncReply: DNC } });
+    expect((await get(a.id)).callLines).toEqual({});
+    expect(T("setting").some((s) => s.key === `aiAgentCallLines:${a.id}`)).toBe(false);
+    if (language !== "kn") {
+      expect((await req("POST", `/api/ai-agents/${a.id}/publish`)).status).toBe(200);
+      expect(lastFlow().autonomous).not.toHaveProperty("lines");
+    }
+  });
+});
+
+describe("Identity opening text (identityText, 2026-11-28): the greeting and identity question on the agent", () => {
+  let n = 0;
+  beforeEach(() => void (adminSub = `u-admin-idtext-${++n}`));
+  afterAll(() => void (adminSub = "u-ADMIN"));
+  type Got = { identityText: Record<string, string>; identityOpening: boolean; unpublishedChanges: boolean };
+  const get = async (id: string) => (await (await req("GET", `/api/ai-agents/${id}`)).json()) as Got;
+  const lastFlow = () => previews.at(-1)!.flow as { greeting: { text: string }; autonomous: Record<string, unknown> };
+  const GREETING = "வணக்கம். {{time_greeting}}, {{title_to_use}}. நான் {agent}, {company}-ல இருந்து.";
+  const QUESTION = "நான் {{customer_name}} கிட்ட பேசுறேனா?";
+
+  it("only typed parts are kept, in Settings (no ai_agents column), and published as the greeting", async () => {
+    const a = await createAgent("ta", { ...AGENT, identityOpening: true, identityText: { greeting: ` ${GREETING} `, question: "  " } });
+    expect((await get(a.id)).identityText).toEqual({ greeting: GREETING });
+    expect(T("setting").find((s) => s.key === `aiAgentIdentityText:${a.id}`)?.value).toEqual({ greeting: GREETING });
+    expect(T("aiAgent").find((r) => r.id === a.id)).not.toHaveProperty("identityText");
+    expect((await req("POST", `/api/ai-agents/${a.id}/publish`)).status).toBe(200);
+    expect(lastFlow().greeting.text.endsWith("-ல இருந்து. Am I speaking with {{customer_name}}, {{title_to_use}}?")).toBe(true);
+    expect(lastFlow().autonomous.fixed_greeting).toBe(true);
+    expect((await get(a.id)).unpublishedChanges).toBe(false);
+    // A changed part is a change to publish.
+    await req("PUT", `/api/ai-agents/${a.id}`, { agent: { ...AGENT, identityOpening: true, identityText: { greeting: GREETING, question: QUESTION } } });
+    expect(await get(a.id)).toMatchObject({ identityText: { greeting: GREETING, question: QUESTION }, unpublishedChanges: true });
+  });
+
+  it("hashed only when typed and the opening is on: empty, or typed with it off, leaves a published agent published", async () => {
+    const a = await createAgent("ta", { ...AGENT, identityOpening: true });
+    expect((await req("POST", `/api/ai-agents/${a.id}/publish`)).status).toBe(200);
+    await req("PUT", `/api/ai-agents/${a.id}`, { agent: { ...AGENT, identityOpening: true, identityText: { greeting: "", question: " " } } });
+    expect(await get(a.id)).toMatchObject({ identityText: {}, unpublishedChanges: false });
+    expect(T("setting").some((s) => s.key === `aiAgentIdentityText:${a.id}`)).toBe(false);
+    const off = await createAgent("ta");
+    expect((await req("POST", `/api/ai-agents/${off.id}/publish`)).status).toBe(200);
+    await req("PUT", `/api/ai-agents/${off.id}`, { agent: { ...AGENT, identityText: { question: QUESTION } } });
+    expect(await get(off.id)).toMatchObject({ identityText: { question: QUESTION }, identityOpening: false, unpublishedChanges: false });
+    // An older client that leaves the field out keeps what is saved.
+    await req("PUT", `/api/ai-agents/${off.id}`, { agent: AGENT });
+    expect((await get(off.id)).identityText).toEqual({ question: QUESTION });
+  });
+
+  it.each([
+    ["a question without the name", { question: "Am I speaking with the owner?" }, "Must contain {{customer_name}}"],
+    ["an unknown marker", { greeting: "Hello {{phone_number}}." }, "Only {{time_greeting}}"],
+    ["a greeting over 300 characters", { greeting: "அ".repeat(301) }, "At most 300 characters"],
+  ])("refuses %s, and the saved text stays", async (_what, identityText, message) => {
+    const a = await createAgent("ta", { ...AGENT, identityOpening: true, identityText: { question: QUESTION } });
+    const r = await req("PUT", `/api/ai-agents/${a.id}`, { agent: { ...AGENT, identityOpening: true, identityText } });
+    expect(r.status).toBe(400);
+    expect(JSON.stringify(await r.json())).toContain(message);
+    expect((await get(a.id)).identityText).toEqual({ question: QUESTION });
+  });
+
+  it.each(["en", "hi", "kn"])("%s: no such fields - text sent anyway is not kept", async (language) => {
+    const a = await createAgent(language, { ...AGENT, identityOpening: true, identityText: { question: QUESTION } });
+    expect((await get(a.id)).identityText).toEqual({});
+    expect(T("setting").some((s) => s.key === `aiAgentIdentityText:${a.id}`)).toBe(false);
+  });
+});
+
+describe("HIDE_TAMIL_CALL_FLOWS (2026-11-28): Tamil calls use Autonomous AI Agents only", () => {
+  let n = 0;
+  beforeEach(() => {
+    adminSub = `u-admin-hide-${++n}`;
+    T("callFlow").push({ id: "ta_script", name: "Tamil script", base: "nila", language: "ta", archivedAt: null });
+    T("callFlowVersion").push({ id: "v_ts", flowId: "ta_script", version: 1, status: "PUBLISHED", definition: { language: "ta" } });
+  });
+  afterAll(() => {
+    adminSub = "u-ADMIN";
+    delete process.env.HIDE_TAMIL_CALL_FLOWS;
+  });
+  const hide = (on: boolean) => {
+    if (on) process.env.HIDE_TAMIL_CALL_FLOWS = "true";
+    else delete process.env.HIDE_TAMIL_CALL_FLOWS;
+  };
+  const GUIDED = { ...AGENT, name: "Guided ta", mode: "guided", guidedFlowId: "ta_script" };
+  const hidden = async () => ((await (await req("GET", "/api/ai-calls/config")).json()) as { hideTamilCallFlows: boolean }).hideTamilCallFlows;
+
+  it("off (default): config says so, and a Tamil Guided agent is created exactly as before", async () => {
+    hide(false);
+    expect(await hidden()).toBe(false);
+    expect((await req("POST", "/api/ai-agents", { language: "ta", agent: GUIDED })).status).toBe(201);
+  });
+
+  it("on: no new Tamil Guided agent and no switch to Guided; one that is Guided already keeps saving as Guided", async () => {
+    hide(false);
+    const existing = await createAgent("ta", GUIDED);
+    const autonomous = await createAgent("ta");
+    hide(true);
+    expect(await hidden()).toBe(true);
+    const created = await req("POST", "/api/ai-agents", { language: "ta", agent: GUIDED });
+    expect(created.status).toBe(400);
+    expect(JSON.stringify(await created.json())).toContain("Guided mode is hidden for Tamil agents");
+    expect((await req("PUT", `/api/ai-agents/${autonomous.id}`, { agent: GUIDED })).status).toBe(400);
+    expect((await req("PUT", `/api/ai-agents/${existing.id}`, { agent: { ...GUIDED, name: "Renamed" } })).status).toBe(200);
+    expect(T("aiAgent").find((r) => r.id === existing.id)!.mode).toBe("GUIDED"); // never converted
+    // Other languages: as before.
+    T("callFlow").push({ id: "kn_g", name: "Kannada", base: "nila", language: "kn", archivedAt: null });
+    T("callFlowVersion").push({ id: "v_kn_g", flowId: "kn_g", version: 1, status: "PUBLISHED", definition: { language: "kn" } });
+    expect((await req("POST", "/api/ai-agents", { language: "kn", agent: { ...GUIDED, guidedFlowId: "kn_g" } })).status).toBe(201);
+    hide(false);
+  });
+
+  it("the run guard: on, a Tamil call takes only a live Autonomous agent's flow; off or another language, any flow", async () => {
+    const { tamilAgentOnlyReason } = await import("../src/domain/callFlows.js");
+    const a = await createAgent("ta");
+    T("aiAgent").find((r) => r.id === a.id)!.callFlowId = "flow_ta_agent";
+    hide(false);
+    expect(await tamilAgentOnlyReason("ta_script", "ta")).toBeNull();
+    hide(true);
+    expect(await tamilAgentOnlyReason("flow_ta_agent", "ta")).toBeNull();
+    expect(await tamilAgentOnlyReason("ta_script", "ta")).toMatch(/^Tamil calls use a published Autonomous AI Agent only/);
+    expect(await tamilAgentOnlyReason(null, "ta")).not.toBeNull();
+    expect(await tamilAgentOnlyReason("ta_script", "kn")).toBeNull();
+    T("aiAgent").find((r) => r.id === a.id)!.archivedAt = new Date(); // a removed agent's flow is not used either
+    expect(await tamilAgentOnlyReason("flow_ta_agent", "ta")).not.toBeNull();
+    hide(false);
   });
 });

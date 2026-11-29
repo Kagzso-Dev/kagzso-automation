@@ -37,7 +37,8 @@ import {
 import { prisma } from "../../prisma.js";
 import { logger } from "../../logger.js";
 import { aiCallsConfig, isCallFlowEditorEnabled, voiceBackendFor } from "../../config/aiCalls.js";
-import { CallFlowError, versionForNewRun } from "../../domain/callFlows.js";
+import { CallFlowError, tamilAgentOnlyReason, versionForNewRun } from "../../domain/callFlows.js";
+import { isTamilCallFlowsHidden } from "../../config/tamilCallFlows.js";
 import {
   AiCallLanguageError,
   aiCallLanguageBlockedReason,
@@ -95,6 +96,8 @@ aiCallsRouter.get(
       defaultGapSec: Math.max(DEFAULT_GAP_SEC, aiCallsConfig.minGapSec),
       defaultCountryCode: aiCallsConfig.defaultCountryCode,
       flowEditor: isCallFlowEditorEnabled(),
+      // HIDE_TAMIL_CALL_FLOWS: Tamil pages hide Voice Call Flows, Guided mode and the flow picker (agents instead).
+      hideTamilCallFlows: isTamilCallFlowsHidden(),
       testCallNumbers: isCallFlowEditorEnabled() && (req.user?.role === "ADMIN" || req.user?.role === "EDITOR") ? aiCallsConfig.flowTestNumbers.map(maskPhone) : [],
       languages,
     });
@@ -154,6 +157,9 @@ export async function planAndStartAiCallRun(
     if (!isCallFlowEditorEnabled()) throw badRequest("Call flows are disabled (ENABLE_CALL_FLOW_EDITOR)");
     try {
       flowVersion = await versionForNewRun(body.flowId, language);
+      // HIDE_TAMIL_CALL_FLOWS: a Tamil run calls with an Autonomous AI Agent only (off / other languages: null).
+      const agentOnly = await tamilAgentOnlyReason(body.flowId, language);
+      if (agentOnly) throw new AppError(400, agentOnly, "bad_request");
     } catch (err) {
       if (err instanceof CallFlowError) {
         throw new AppError(err.status, err.message, err.status === 404 ? "not_found" : err.status === 409 ? "conflict" : "bad_request");

@@ -16,6 +16,7 @@ import {
   type AiCallLanguage,
   type CallFlowDefinition,
 } from "@dispatch/shared";
+import { isTamilCallFlowsHidden } from "../config/tamilCallFlows.js";
 import { prisma } from "../prisma.js";
 import type { PinnedFlow } from "../services/voiceBackend.js";
 import { asAiCallLanguage } from "./aiCallLanguages.js";
@@ -218,6 +219,22 @@ export async function agentCallAgainTarget(
     if (!(err instanceof CallFlowError)) throw err;
     return { version: null, reason: `${who} has no published version — publish it again, then approve a new follow-up. ${again}` };
   }
+}
+
+/**
+ * HIDE_TAMIL_CALL_FLOWS on, a Tamil call: why `flowId` can't be used (it isn't a live Autonomous AI Agent's flow - an
+ * ordinary Call Flow, a Guided agent's flow, a removed agent's), or null. Off, or any other language: always null,
+ * exactly as before.
+ */
+export async function tamilAgentOnlyReason(flowId: string | null | undefined, language: AiCallLanguage): Promise<string | null> {
+  if (language !== "ta" || !isTamilCallFlowsHidden()) return null;
+  const agent = flowId
+    ? await prisma.aiAgent.findFirst({ where: { callFlowId: flowId, language, archivedAt: null, mode: "AUTONOMOUS" }, select: { id: true } })
+    : null;
+  return agent
+    ? null
+    : "Tamil calls use a published Autonomous AI Agent only (HIDE_TAMIL_CALL_FLOWS) — pick one of the AI Agents. " +
+        "Call Flows and Guided agents are not used.";
 }
 
 /** What an admin types to remove a live (published) flow. */

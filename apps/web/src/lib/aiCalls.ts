@@ -15,6 +15,8 @@ export interface AiCallsConfig {
   defaultCountryCode: string;
   /** ENABLE_CALL_FLOW_EDITOR (with ENABLE_AI_CALLS): Call Flows page + flow picker. */
   flowEditor: boolean;
+  /** HIDE_TAMIL_CALL_FLOWS: Tamil pages hide Voice Call Flows, Guided mode and the flow picker (absent on an older API). */
+  hideTamilCallFlows?: boolean;
   /** Masked AI_CALL_FLOW_TEST_NUMBERS (admins and editors), e.g. "+91******3210". */
   testCallNumbers: string[];
   /** The AI call languages with pages: English always, others once set up and switched on (absent on an older API). */

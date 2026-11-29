@@ -143,7 +143,9 @@ function SetupFlow({
   const english = isEnglish(language);
   const [flowId, setFlowIdState] = useState("");
   const flows = useCallFlows(config.flowEditor, language);
-  const publishedFlows = (flows.data?.items ?? []).filter((f) => f.published);
+  // HIDE_TAMIL_CALL_FLOWS: a Tamil run picks a published Autonomous AI Agent (its own flow), never a Call Flow.
+  const agentPicker = language === "ta" && !!config.hideTamilCallFlows;
+  const publishedFlows = (flows.data?.items ?? []).filter((f) => f.published && (!agentPicker || f.managedBy?.autonomous));
   const chosenFlow = publishedFlows.find((f) => f.id === flowId) ?? null;
   const pendingDraft = unpublishedDraft(chosenFlow);
   const flowPicked = useRef(false);
@@ -610,23 +612,25 @@ function SetupFlow({
 
       {config.flowEditor && (
         <div className="mb-4 max-w-md">
-          <label className="label">Call flow</label>
-          <select className="input" value={flowId} onChange={(e) => setFlowId(e.target.value)}>
+          <label className="label">{agentPicker ? "AI Agent" : "Call flow"}</label>
+          <select className="input" aria-label={agentPicker ? "AI Agent" : "Call flow"} value={flowId} onChange={(e) => setFlowId(e.target.value)}>
             {english ? (
               <option value="">Default flow (server agent, not a Voice Call Flow)</option>
             ) : (
               <option value="" disabled>
-                Pick a {languageName} call flow
+                {agentPicker ? `Pick a ${languageName} AI Agent` : `Pick a ${languageName} call flow`}
               </option>
             )}
             {publishedFlows.map((f) => (
               <option key={f.id} value={f.id}>
-                {f.name} — v{f.published!.version}
+                {agentPicker ? `${f.managedBy!.agentName} — v${f.published!.version}` : `${f.name} — v${f.published!.version}`}
               </option>
             ))}
           </select>
           <span className="text-xs text-slate-550">
-            Only published flows are listed. The version is fixed when the run starts.
+            {agentPicker
+              ? "Only published Autonomous AI Agents are listed (Call Flows and Guided agents are hidden). The version is fixed when the run starts."
+              : "Only published flows are listed. The version is fixed when the run starts."}
           </span>
           {english && flowId === "" && publishedFlows.length > 0 && (
             <p className="mt-1 text-xs text-warn">

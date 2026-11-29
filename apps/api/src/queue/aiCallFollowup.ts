@@ -14,7 +14,7 @@ import { logger } from "../logger.js";
 import { aiCallsConfig } from "../config/aiCalls.js";
 import { callsCountedTowardDailyCap, loadDoNotCallPhones } from "../domain/aiCalls.js";
 import { aiCallLanguageBlockedReason, asAiCallLanguage, languageName, runInProgressReason } from "../domain/aiCallLanguages.js";
-import { agentCallAgainTarget, agentVersionForCallAgain, flowVersionForCallAgain } from "../domain/callFlows.js";
+import { agentCallAgainTarget, agentVersionForCallAgain, flowVersionForCallAgain, tamilAgentOnlyReason } from "../domain/callFlows.js";
 import { addCustomerEvent } from "../domain/aiCallFollowups.js";
 import { linkCustomersToRun } from "../domain/aiCallCustomerSync.js";
 import { isHardStopEnabled } from "../config/hardStop.js";
@@ -56,6 +56,9 @@ export async function processAiCallFollowup(payload: Record<string, unknown>): P
     if (agent && agent.version === null) return fail(f.id, c.id, "FAILED", agent.reason);
     const version = agent?.version ?? (await flowVersionForCallAgain(c.id, language));
     if (!version) return fail(f.id, c.id, "FAILED", `No published ${languageName(language)} call flow to call again with`);
+    // HIDE_TAMIL_CALL_FLOWS: a Tamil follow-up calls with an Autonomous AI Agent only, never a Call Flow in its place.
+    const agentOnly = await tamilAgentOnlyReason(version.flowId, language);
+    if (agentOnly) return fail(f.id, c.id, "FAILED", agentOnly);
     flowVersionId = version.id;
   } else {
     // English: a follow-up from an AI Agent's call calls again with that agent's published version; any other (Nila,

@@ -78,6 +78,7 @@ from app.services.twilio_service import TwilioService, get_twilio_service
 from app.services.sarvam_stt import SarvamSTT, STTError, STTProvider, STTStream, create_stt_provider
 from app.services.session_store import SessionStore, get_session_store
 from app.services import reply_speed as rs
+from app.services import tamil_agent_only as tao
 from app.services import turn_tuning
 from app.services import voice_focus as vf
 
@@ -508,8 +509,11 @@ def greets_by_name(first_message: str) -> bool:
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 _TITLE_TO_USE_RE = re.compile(r"\{\{\s*title_to_use\s*\}\}")
+# The title slot with the comma and spaces before it ("Good morning, {{title_to_use}}." -> "Good morning.").
+_TITLE_SLOT_RE = re.compile(r"[ \t]*,?[ \t]*\{\{\s*title_to_use\s*\}\}")
 # The identity opening's title, as the user wrote it (2026-11-27): from the contact's given gender only, Sir when it is
-# not specified or unknown (never guessed from the name), whatever CALL_DEFAULT_TITLE says.
+# not specified or unknown (never guessed from the name), whatever CALL_DEFAULT_TITLE says. Under TAMIL_AGENT_ONLY an
+# unknown gender gets no title instead (2026-11-28, identity_opening_text).
 IDENTITY_OPENING_TITLES = {"male": "Sir", "female": "Madam"}
 IDENTITY_OPENING_DEFAULT_TITLE = "Sir"
 
@@ -518,8 +522,13 @@ def identity_opening_text(first_message: str, variables: Mapping[str, Any]) -> s
     """An agent's identity opening before rendering: its own title in place of {{title_to_use}}, and without the
     sentences that name the customer when there is no name (the greeting stays, the question goes)."""
     safe = safe_variables(variables)
-    title = IDENTITY_OPENING_TITLES.get(safe["gender"], IDENTITY_OPENING_DEFAULT_TITLE)
-    text = _TITLE_TO_USE_RE.sub(title, first_message.strip())
+    if variables.get(tao.VARIABLE) == "true" and safe["gender"] not in IDENTITY_OPENING_TITLES:
+        # TAMIL_AGENT_ONLY with no gender given (2026-11-28): no title at all, as the prompt's data and lock rule 8 say
+        # ("Hello. Good morning. ... Am I speaking with Ragul?"), never Sir by default.
+        text = _TITLE_SLOT_RE.sub("", first_message.strip()).strip()
+    else:
+        title = IDENTITY_OPENING_TITLES.get(safe["gender"], IDENTITY_OPENING_DEFAULT_TITLE)
+        text = _TITLE_TO_USE_RE.sub(title, first_message.strip())
     if not safe["customer_name"]:
         text = " ".join(p for p in _SENTENCE_SPLIT_RE.split(text) if not greets_by_name(p))
     return text
@@ -853,6 +862,10 @@ async def start_outbound_call(db: AsyncSession, req: OutboundCallRequest, cfg: S
     time_limit: Optional[int] = None
     flow_voice: Optional[str] = None  # the voice picked in the call flow (wins over SARVAM_TTS_SPEAKER)
     guided = guided_call.guided_requested(req.flow, req.flow_schema)
+    agent_only = tao.enabled(cfg)  # TAMIL_AGENT_ONLY: a published Autonomous AI Agent or nothing
+    if agent_only and (guided or req.flow_id is None):
+        log.warning("Call refused (TAMIL_AGENT_ONLY): %s", "a Guided flow" if guided else "no AI agent flow")
+        raise CallError(409, tao.NO_AGENT_FLOW, "agent_only")
     if guided:
         # A guided flow runs exactly the version sent, or the call is refused - never another flow or agent.
         try:
@@ -878,8 +891,8 @@ async def start_outbound_call(db: AsyncSession, req: OutboundCallRequest, cfg: S
         try:
             resolved = await resolve_flow_agent(db, req.flow_id, req.flow_version or 0, req.flow_draft, req.flow)
         except FlowError as exc:
-            if (cfg.TAMIL_AGENT_IGNORE_CALL_FLOWS and cfg.call_language == "ta"
-                    and isinstance(req.flow, Mapping) and isinstance(req.flow.get("autonomous"), Mapping)):
+            if agent_only or (cfg.TAMIL_AGENT_IGNORE_CALL_FLOWS and cfg.call_language == "ta"
+                              and isinstance(req.flow, Mapping) and isinstance(req.flow.get("autonomous"), Mapping)):
                 # An AI agent's call is that agent or nothing: never the built-in agent's script, voice or facts.
                 log.warning("AI agent flow %s v%s refused (%s) - call not placed", req.flow_id, req.flow_version, exc.reason)
                 raise CallError(409, f"The AI agent's flow was refused by the voice backend ({exc.reason}) - "
@@ -889,6 +902,9 @@ async def start_outbound_call(db: AsyncSession, req: OutboundCallRequest, cfg: S
             flow_vars = {"flow_id": req.flow_id, "flow_version": str(req.flow_version), "flow_fallback": exc.reason}
             flow_event = ("flow:fallback", {**flow_vars, "agent_id": agent.id, "errors": exc.errors[:5]})
         else:
+            if agent_only and (reason := tao.refusal(resolved.flow)):
+                log.warning("Call flow %s v%s refused (TAMIL_AGENT_ONLY): %s", req.flow_id, req.flow_version, reason)
+                raise CallError(409, reason, "agent_only")
             agent = resolved.agent
             flow_voice = offered_voice(resolved.flow.voice_id)
             flow_vars = {**resolved.info, "flow_silence_reprompt": resolved.flow.silence.reprompt,
@@ -941,6 +957,22 @@ async def start_outbound_call(db: AsyncSession, req: OutboundCallRequest, cfg: S
             # Training switched on with Active entries: compiled into each reply's prompt (llm_service.training_block).
             if training := runtime_json(resolved.flow.training, resolved.flow.language, resolved.flow.language_style):
                 flow_vars["flow_training"] = training
+            if agent_only:
+                # The agent's own prompt and fixed lines; nothing the flow's blocks or base lines say is used.
+                lines = tao.own_lines(resolved.flow)
+                # (The flow's identity question / re-ask go; the agent's own identity opening stays: it is its greeting.)
+                for key in [k for k in flow_vars if k.startswith(("flow_key_", "flow_identity_"))
+                            and k != IDENTITY_OPENING_VARIABLE] + ["flow_recording_notice"]:
+                    flow_vars.pop(key, None)
+                flow_vars.update({
+                    tao.VARIABLE: "true",
+                    tao.PROMPT_VARIABLE: tao.agent_prompt(resolved.flow),
+                    "flow_silence_reprompt": lines["silence_reprompt"],
+                    "flow_silence_closing": lines["silence_closing"],
+                    "flow_dnc_line": lines["dnc"],
+                    tao.UNHEARD_VARIABLE: lines["unheard"],
+                    tao.FAILURE_CLOSE_VARIABLE: lines["failure_close"],
+                })
             time_limit = min(resolved.flow.limits.max_duration_sec, cfg.MAX_CALL_DURATION_SECONDS)
             flow_event = ("flow:selected", {**resolved.info, "agent_id": agent.id, "time_limit": time_limit})
 
@@ -1343,6 +1375,11 @@ class CallContextData:
     # An Autonomous AI Agent with natural lines: no fixed greeting (first_message None); the LLM opens the call
     # and says the silence lines in its own words. The do-not-call and fallback lines stay fixed.
     natural_lines: bool = False
+    # TAMIL_AGENT_ONLY: the silence, "didn't hear" and failure lines are the agent's own fixed lines (never the LLM's),
+    # an LLM failure closes the call with failure_close, and no reply-length cut applies.
+    agent_only: bool = False
+    unheard_line: Optional[str] = None
+    failure_close: Optional[str] = None
 
 
 @dataclass
@@ -1752,6 +1789,8 @@ class CallSession:
             lines += self.ack_lines()
         if self.dnc_enforced and self.ctx.dnc_line:
             lines.append(self.ctx.dnc_line)
+        if self.ctx.agent_only:  # the agent's own "didn't hear" and failure lines
+            lines += [self.ctx.unheard_line, self.ctx.failure_close, tao.LLM_RETRY_LINE]
         if self._tuning is not None and not self.ctx.natural_lines:  # an agent answers a sound in its own words
             lines += list(self._tuning.rules.checkin_lines)  # ready to play at once
         return list(dict.fromkeys(line for line in lines if line))
@@ -2625,7 +2664,8 @@ class CallSession:
                 idle =time.monotonic() - max(self._last_activity, self._playback_until)
                 if idle < self.cfg.SILENCE_REPROMPT_SECONDS:
                     continue
-                natural = self.ctx.natural_lines  # the LLM says these in its own words (agents only)
+                # The LLM says these in its own words (agents only); TAMIL_AGENT_ONLY: the agent's own fixed lines.
+                natural = self.ctx.natural_lines and not self.ctx.agent_only
                 if self._silence_prompts == 0:
                     self._silence_prompts = 1
                     log.info("Customer silent for %.0fs - re-prompting", idle)
@@ -3148,7 +3188,8 @@ class CallSession:
                     sentence = held_back[-1]  # the marker came alone: what it followed is the goodbye, so that is said
                 if not sentence:
                     return
-                if self._tuning is not None and st.scripted is None and not end and not self._tuning.speaks(st.spoken, sentence):
+                if (self._tuning is not None and not self.ctx.agent_only and st.scripted is None and not end
+                        and not self._tuning.speaks(st.spoken, sentence)):
                     held_back.append(sentence)  # enough said: the rest is read for the marker, never spoken or remembered
                     return
                 if (st.scripted is None and self.cfg.REPEAT_QUESTION_GUARD and st.spoken
@@ -3199,7 +3240,7 @@ class CallSession:
                 raw_parts: List[str] = []  # REPLY_GUARD: the model's text as sent, only read afterwards
                 # A tuned call's short-reply reminder goes with this request only: the history keeps the customer's words.
                 user_text = st.user_text
-                if self._tuning is not None and user_text:
+                if self._tuning is not None and user_text and not self.ctx.agent_only:  # TAMIL_AGENT_ONLY: no length rule
                     user_text += self._tuning.rules.reply_reminder
                 try:
                     async for delta in self.providers.llm.stream_response(
@@ -3405,13 +3446,20 @@ class CallSession:
         log.warning("Fallback line spoken (reason=%s, in a row=%d)%s", reason, self._fallback_streak,
                     " - closing the call" if close else "")
         self._event("fallback_line", {"turn": self.turn_index, "reason": reason, "close": close})
+        if self.ctx.agent_only:
+            if not reason.startswith("stt"):  # the AI itself failed, not the customer's audio: never "didn't hear"
+                if close:  # a second failure in a row: the agent's failure close, then the call ends
+                    return self.ctx.failure_close or tao.LINE_DEFAULTS["failure_close"], True
+                return tao.LLM_RETRY_LINE, False  # once, as today: asked again before closing
+            if not close:
+                return self.ctx.unheard_line or tao.LINE_DEFAULTS["unheard"], False
         if close:
             return self.ctx.silence_closing or silence_closing(self.cfg.CALL_LANGUAGE), True
         return fallback_reply(self.cfg.CALL_LANGUAGE), False
 
     async def _speak_fallback(self, st: _TurnState, reason: str) -> None:
         text, close = self._next_fallback_line(reason)
-        if self.ctx.natural_lines and reason.startswith("stt"):
+        if self.ctx.natural_lines and not self.ctx.agent_only and reason.startswith("stt"):
             # An agent that says its own lines asks again (or says goodbye) in its own words: the customer's words were
             # lost (speech recognition failed), the LLM still works. The fixed line only if that fails too.
             text = await self._agent_line(AGENT_UNHEARD_CLOSE_INSTRUCTION if close else AGENT_UNHEARD_INSTRUCTION) or text
@@ -3580,9 +3628,14 @@ async def load_call_context(call_id: str) -> Optional[CallContextData]:
                       for key in ("reprompt", "closing") if variables.get(f"flow_silence_{key}")}
         natural = variables.get("flow_natural_lines") == "true"
         fixed_greeting = variables.get(FIXED_GREETING_VARIABLE) == "true"  # AGENT_FIXED_GREETING
+        agent_only = variables.get(tao.VARIABLE) == "true"  # the agent's own prompt, saved on the call
         return CallContextData(
             call_id=call.id,
-            agent_prompt=call.agent.system_prompt,
+            agent_prompt=(variables.get(tao.PROMPT_VARIABLE) or call.agent.system_prompt) if agent_only
+            else call.agent.system_prompt,
+            agent_only=agent_only,
+            unheard_line=variables.get(tao.UNHEARD_VARIABLE) or None if agent_only else None,
+            failure_close=variables.get(tao.FAILURE_CLOSE_VARIABLE) or None if agent_only else None,
             first_message=None if natural and not fixed_greeting else call.agent.first_message,
             natural_lines=natural,
             variables=variables,

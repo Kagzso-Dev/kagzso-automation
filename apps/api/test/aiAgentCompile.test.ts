@@ -4,11 +4,14 @@ import { describe, expect, it } from "vitest";
 import {
   AI_AGENT_DEFAULTS,
   AI_AGENT_DURATION_LIMITS,
+  AI_AGENT_IDENTITY_OPENINGS,
+  AI_AGENT_IDENTITY_PARTS,
   AI_AGENT_INSTRUCTIONS_MAX,
   AI_AGENT_OPENINGS,
   AI_AGENT_VOICE_SPEED_LIMITS,
   AI_AGENT_VOICE_SPEEDS,
   AI_CALL_BUSINESS_MAX,
+  aiAgentIdentityTextIssue,
   aiAgentInput,
   businessDisplayName,
   callFlowDefinition,
@@ -225,13 +228,11 @@ describe.each(["en", "ta", "hi", "kn"] as const)("compiled agent flow (%s)", (la
 describe("one set of system rules for every language", () => {
   it("the same blocks in English, Tamil, Hindi and Kannada; only the own-name script line differs", () => {
     const ids = (language: AiCallLanguage) =>
-      compileAgentFlow(input(language))
-        .blocks.map((b) => b.id)
-        .filter((id) => id !== "speaking_style" && id !== "reply_length");
+      compileAgentFlow(input(language)).blocks.map((b) => b.id).filter((id) => id !== "speaking_style");
     for (const language of ["ta", "hi", "kn"] as const) expect(ids(language)).toEqual(ids("en"));
     // The system text is the same apart from the language's own do-not-call line, its name rule and Tamil's
-    // no-team-confirm truthfulness lines, own-knowledge-only facts and reply length (below): no other
-    // language-specific rule is compiled in.
+    // no-team-confirm truthfulness lines and own-knowledge-only facts (below): no other language-specific rule is
+    // compiled in.
     const strip = (language: AiCallLanguage, skip: string[] = []) => {
       const flow = compileAgentFlow(input(language));
       return flow.blocks
@@ -239,7 +240,7 @@ describe("one set of system rules for every language", () => {
         .map((b) => ("text" in b ? b.text : `locked:${b.locked}`));
     };
     for (const language of ["hi", "kn"] as const) expect(strip(language)).toEqual(strip("en"));
-    expect(strip("ta", ["company_facts", "reply_length"])).toEqual(strip("en", ["company_facts"]));
+    expect(strip("ta", ["company_facts"])).toEqual(strip("en", ["company_facts"]));
   });
 
   it("an agent's own instructions reach its flow unchanged, in any language and any script", () => {
@@ -510,30 +511,70 @@ describe("compiler 5: every agent shows unpublished changes until it is publishe
     expect(aiAgentCompilerVersion("en")).toBe(5);
     expect(aiAgentCompilerVersion("hi")).toBe(5);
     expect(aiAgentCompilerVersion("kn")).toBe(5);
-    expect(aiAgentCompilerVersion("ta")).toBe("5.ta5");
+    expect(aiAgentCompilerVersion("ta")).toBe("5.ta6");
   });
 });
 
-describe("Tamil 5 (2026-11-28): a reply is up to four short sentences, ending with one question - Tamil only", () => {
-  it("a Tamil agent's flow says it once, as a rule block between the rules and the voice block", () => {
-    const flow = compileAgentFlow(input("ta"));
-    const ids = flow.blocks.map((b) => b.id);
-    expect(text(flow, "reply_length")).toBe(
-      "# REPLY LENGTH\n\nA reply is up to four short sentences. Its last sentence is one question, so the customer " +
-        "knows it is their turn to speak. A goodbye has no question.\n\n---\n\n",
-    );
-    expect(flow.blocks.find((b) => b.id === "reply_length")).toMatchObject({ group: "rules" });
-    expect(ids.indexOf("reply_length")).toBe(ids.indexOf("voice_delivery") - 1);
-    expect(ids.indexOf("reply_length")).toBeGreaterThan(ids.indexOf("rules"));
-    // No other sentence limit for a normal reply anywhere in the flow (the goodbyes keep their own, shorter ones).
-    const others = flow.blocks.filter((b) => !["reply_length", "busy", "not_interested", "end_call_request"].includes(b.id));
-    expect(others.map((b) => ("text" in b ? b.text : "")).join("\n")).not.toMatch(/\b(one|two|three|four|1|2|3|4)\b[^.\n]*sentences?/i);
-  });
-
-  it.each(["en", "hi", "kn"] as const)("%s: no reply-length block; its flow is byte-for-byte as before (fixture)", (language) => {
+describe("Tamil 6 (2026-11-28): no reply-length block (Tamil 5 dropped) - Tamil only", () => {
+  it.each(["ta", "en", "hi", "kn"] as const)("%s: no reply-length block and no sentence limit for a normal reply", (language) => {
     const flow = compileAgentFlow(input(language));
     expect(flow.blocks.some((b) => b.id === "reply_length")).toBe(false);
     expect(allText(flow)).not.toContain("REPLY LENGTH");
+    // The goodbyes keep their own, shorter ones.
+    const others = flow.blocks.filter((b) => !["busy", "not_interested", "end_call_request"].includes(b.id));
+    expect(others.map((b) => ("text" in b ? b.text : "")).join("\n")).not.toMatch(/\b(one|two|three|four|1|2|3|4)\b[^.\n]*sentences?/i);
+  });
+});
+
+describe("Tamil 6 (2026-11-28): the greeting says the company exactly as typed - Tamil only", () => {
+  it.each(["KAGZSO TECHNOLOGY SERVICES", "kagzso technology", "ABC hms Hospital"])("%s: as typed in the greeting, re-cased elsewhere", (typed) => {
+    const flow = compileAgentFlow(input("ta", { agent: agent({ companyName: typed }) }));
+    expect(flow.greeting.text).toBe(`வணக்கம் {{title}}. நான் Thaara, ${typed}-ல இருந்து பேசறேன்.`);
+    expect(text(flow, "agent")).toContain(`**${businessDisplayName(typed)}**`); // the rest of the flow: as before
+    const identity = compileAgentFlow(input("ta", { agent: agent({ companyName: typed, identityOpening: true }) }));
+    expect(identity.greeting.text).toContain(`நான் Thaara, ${typed}-ல இருந்து பேசுறேன்.`);
+  });
+
+  it.each(["en", "hi", "kn"] as const)("%s: the greeting keeps the readable casing, as before", (language) => {
+    const flow = compileAgentFlow(input(language, { agent: agent({ companyName: "KAGZSO TECHNOLOGY SERVICES" }) }));
+    expect(flow.greeting.text).toContain("Kagzso Technology Services");
+    expect(flow.greeting.text).not.toContain("KAGZSO");
+  });
+});
+
+describe("Tamil 6 (2026-11-28): the agent's own fixed lines (callLines) - Tamil only", () => {
+  const LINES = {
+    dncReply: "மன்னிக்கவும், இனி அழைக்க மாட்டோம்.",
+    silenceReprompt: "கேக்குதா sir?",
+    silenceClosing: "சரி, நன்றி.",
+    unheard: "திரும்ப சொல்லுங்க.",
+    failureClose: "மன்னிக்கவும், நன்றி.",
+  };
+
+  it("every typed line is compiled into autonomous.lines, word for word; nothing else in the flow changes", () => {
+    const before = compileAgentFlow(input("ta"));
+    const out = compileAgentFlow(input("ta", { agent: agent({ callLines: LINES }) }));
+    expect(callFlowDefinition.safeParse(out).success).toBe(true);
+    expect(out.autonomous!.lines).toEqual({
+      dnc: LINES.dncReply,
+      silence_reprompt: LINES.silenceReprompt,
+      silence_closing: LINES.silenceClosing,
+      unheard: LINES.unheard,
+      failure_close: LINES.failureClose,
+    });
+    const { lines: _lines, ...rest } = out.autonomous!;
+    expect({ ...out, autonomous: rest }).toEqual(before);
+  });
+
+  it("only the typed ones; blank ones and none at all leave the flow exactly as before (the defaults speak)", () => {
+    const some = compileAgentFlow(input("ta", { agent: agent({ callLines: { dncReply: "  சரி, நன்றி.  ", silenceReprompt: "   " } }) }));
+    expect(some.autonomous!.lines).toEqual({ dnc: "சரி, நன்றி." });
+    expect(compileAgentFlow(input("ta", { agent: agent({ callLines: { silenceClosing: "" } }) }))).toEqual(compileAgentFlow(input("ta")));
+    expect(compileAgentFlow(input("ta")).autonomous).not.toHaveProperty("lines");
+  });
+
+  it.each(["en", "hi", "kn"] as const)("%s: no such fields - lines sent anyway change nothing", (language) => {
+    expect(compileAgentFlow(input(language, { agent: agent({ callLines: LINES }) }))).toEqual(compileAgentFlow(input(language)));
   });
 });
 
@@ -648,7 +689,8 @@ describe("F: the company name reads the same whatever its capitals", () => {
       const before = saved.companyName;
       const flow = compileAgentFlow(input("ta", { agent: saved }));
       expect(text(flow, "agent")).toContain("an AI calling assistant for **Kagzso Technology Services**");
-      expect(flow.greeting.text).toContain("Kagzso Technology Services");
+      // Tamil 6: the greeting says it as typed (spaces tidied), never re-cased.
+      expect(flow.greeting.text).toContain(`நான் Thaara, ${typed.trim().replace(/\s+/g, " ")}-ல இருந்து`);
       expect(flow.training!.persona!.company).toBe("Kagzso Technology Services");
       // Tamil: its own approved knowledge only (Tamil 4), under the readable name.
       expect(text(flow, "company_facts")).toContain("# APPROVED COMPANY FACTS (Kagzso Technology Services)");
@@ -725,6 +767,73 @@ describe("identity opening (2026-11-27): only an agent that switches it on, Tami
 
   it.each(["en", "hi", "kn"] as const)("%s has no identity opening: switching it on changes nothing", (language) => {
     expect(withIt(language)).toEqual(compileAgentFlow(input(language)));
+  });
+
+  describe("its own greeting and identity question (identityText, 2026-11-28)", () => {
+    const GREETING = "வணக்கம். {{time_greeting}}, {{title_to_use}}. நான் {agent}, {company} சார்பா பேசுறேன், {agent} தான்.";
+    const QUESTION = "நான் {{customer_name}} கிட்ட பேசுறேனா?";
+    const DEFAULT_QUESTION = "Am I speaking with {{customer_name}}, {{title_to_use}}?";
+
+    it("both typed: one line, greeting then question, names filled in everywhere; only the greeting changes", () => {
+      const before = withIt("ta");
+      const out = withIt("ta", { identityText: { greeting: `  ${GREETING} `, question: QUESTION } });
+      expect(callFlowDefinition.safeParse(out).success).toBe(true);
+      expect(out.greeting.text).toBe(
+        "வணக்கம். {{time_greeting}}, {{title_to_use}}. நான் Thaara, Kagzso Technology Services சார்பா பேசுறேன், Thaara தான். " + QUESTION,
+      );
+      expect({ ...out, greeting: before.greeting }).toEqual(before); // fixed_greeting and everything else as before
+    });
+
+    it("a blank part is the built-in one; both blank (or left out) is exactly today's identity opening", () => {
+      expect(withIt("ta", { identityText: { greeting: GREETING.replaceAll("{agent}", "Anu") } }).greeting.text).toBe(
+        GREETING.replaceAll("{agent}", "Anu").replace("{company}", "Kagzso Technology Services") + " " + DEFAULT_QUESTION,
+      );
+      expect(withIt("ta", { identityText: { question: QUESTION } }).greeting.text).toBe(TAMIL_LINE.replace(DEFAULT_QUESTION, QUESTION));
+      expect(withIt("ta", { identityText: { greeting: " ", question: "" } })).toEqual(withIt("ta"));
+      expect(withIt("ta", { identityText: {} })).toEqual(withIt("ta"));
+      expect(withIt("ta").greeting.text).toBe(TAMIL_LINE);
+    });
+
+    it("compiled only with the identity opening on: off, typed text changes nothing", () => {
+      const typed = { identityText: { greeting: GREETING, question: QUESTION } };
+      expect(compileAgentFlow(input("ta", { agent: agent({ identityOpening: false, ...typed }) }))).toEqual(compileAgentFlow(input("ta")));
+    });
+
+    it("too long with the names filled in: refused with a message about the two fields", () => {
+      const long = { identityText: { greeting: "அ".repeat(200) + " {agent} {company}", question: "அ".repeat(100) + " {{customer_name}}?" } };
+      expect(() => withIt("ta", long)).toThrow(/greeting and identity question.*300 characters/);
+    });
+
+    it.each(["en", "hi", "kn"] as const)("%s: typed text changes nothing", (language) => {
+      expect(withIt(language, { identityText: { greeting: GREETING, question: QUESTION } })).toEqual(compileAgentFlow(input(language)));
+    });
+  });
+});
+
+describe("identity text checks (aiAgentIdentityTextIssue)", () => {
+  it.each([
+    ["greeting", "", null],
+    ["greeting", "Hello. {{time_greeting}}, {{title_to_use}}. நான் {agent}, {company}.", null],
+    ["question", "Am I speaking with {{ customer_name }}?", null],
+    ["greeting", "அ".repeat(301), "At most 300 characters"],
+    ["question", "அ".repeat(140) + "{{customer_name}}", "At most 150 characters"],
+    ["question", "Am I speaking with the owner?", "Must contain {{customer_name}}"],
+    ["greeting", "Hello {{customer_name}}.", "Put {{customer_name}} in the identity question, not the greeting"],
+    ["greeting", "Hello {{phone_number}}.", "Only {{time_greeting}}, {{title_to_use}} and {{customer_name}} are filled in"],
+    ["greeting", "Hello {agent_name}.", "Only {agent} and {company} are filled in (in single braces)"],
+    ["greeting", "Hello [[pause]].", "No [[ ]] markers"],
+  ] as const)("%s %j -> %s", (key, text, issue) => {
+    expect(aiAgentIdentityTextIssue(key, text)).toBe(issue);
+  });
+
+  it("the built-in parts pass their own checks and join into the built-in line", () => {
+    const parts = AI_AGENT_IDENTITY_PARTS.ta!;
+    expect(aiAgentIdentityTextIssue("greeting", parts.greeting)).toBeNull();
+    expect(aiAgentIdentityTextIssue("question", parts.question)).toBeNull();
+    expect(AI_AGENT_IDENTITY_OPENINGS.ta).toBe(
+      "Hello. {{time_greeting}}, {{title_to_use}}. நான் {agent}, {company}-ல இருந்து பேசுறேன். Am I speaking with {{customer_name}}, {{title_to_use}}?",
+    );
+    expect(Object.keys(AI_AGENT_IDENTITY_OPENINGS)).toEqual(["ta"]);
   });
 });
 

@@ -164,6 +164,26 @@ class FlowPauses(_Strict):
     long_ms: int = Field(1200, ge=0, le=3000)
 
 
+class FlowAgentLines(_Strict):
+    """A Tamil agent's own fixed lines (its form's fields, only the typed ones). Spoken word for word under
+    TAMIL_AGENT_ONLY; an absent one is the code default (tamil_agent_only.LINE_DEFAULTS). One line each, no
+    variables."""
+    dnc: Optional[str] = Field(None, min_length=1, max_length=200)
+    silence_reprompt: Optional[str] = Field(None, min_length=1, max_length=200)
+    silence_closing: Optional[str] = Field(None, min_length=1, max_length=200)
+    unheard: Optional[str] = Field(None, min_length=1, max_length=200)
+    failure_close: Optional[str] = Field(None, min_length=1, max_length=200)
+
+    @field_validator("dnc", "silence_reprompt", "silence_closing", "unheard", "failure_close")
+    @classmethod
+    def _line(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        if "{{" in v or "}}" in v:
+            raise ValueError("must not contain variables")
+        return check_text(v, multiline=False)
+
+
 class FlowAutonomous(_Strict):
     """An Autonomous AI Agent's flow (Dispatch "AI Agents", compiled into a base "executive" flow). None = a
     normal flow, exactly as before. With it, the call (only this call):
@@ -191,6 +211,8 @@ class FlowAutonomous(_Strict):
     contact_business: bool = False
     instructions_lead: bool = False
     fixed_greeting: bool = False
+    # The agent's own fixed lines (Dispatch's Tamil call-line fields); None = none typed. Read only under TAMIL_AGENT_ONLY.
+    lines: Optional[FlowAgentLines] = None
 
 
 class FlowTransfer(_Strict):

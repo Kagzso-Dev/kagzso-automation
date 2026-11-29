@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
+  AI_AGENT_CALL_LINE_DEFAULTS,
+  AI_AGENT_CALL_LINE_KEYS,
+  AI_AGENT_CALL_LINE_LABELS,
+  AI_AGENT_CALL_LINE_MAX,
+  aiAgentCallLinesSupported,
   AI_AGENT_DEFAULT_VOICE,
   AI_AGENT_DEFAULTS,
   AI_AGENT_DURATION_LIMITS,
@@ -11,7 +16,11 @@ import {
   AI_AGENT_OBJECTIVE_MAX,
   AI_AGENT_PERSONALITIES,
   AI_AGENT_PERSONALITY_LABELS,
-  AI_AGENT_IDENTITY_OPENINGS,
+  AI_AGENT_IDENTITY_PARTS,
+  AI_AGENT_IDENTITY_TEXT_KEYS,
+  AI_AGENT_IDENTITY_TEXT_LABELS,
+  AI_AGENT_IDENTITY_TEXT_MAX,
+  aiAgentIdentityOpening,
   AI_CALL_LANGUAGE_NAMES,
   aiAgentInput,
   aiAgentPureLanguageSupported,
@@ -26,6 +35,7 @@ import {
 import { api } from "../lib/api";
 import { useAiCallLanguage } from "../lib/aiCallLanguage";
 import { AGENT_QUERY_KEYS } from "../lib/aiAgents";
+import { useAiCallsConfig } from "../lib/aiCalls";
 import { useCallFlowCatalog, useCallFlows } from "../lib/callFlows";
 import { agentDefaultVoice, AiAgentVoice } from "./AiAgentVoice";
 import { PhoneInput, phoneInputOk } from "./PhoneInput";
@@ -83,8 +93,24 @@ function initial(a: AiAgentView | null, autonomousOk: boolean, language: AiCallL
     replySpeed: a?.replySpeed ?? null,
     identityOpening: a?.identityOpening ?? false,
     pureLanguage: a?.pureLanguage ?? false,
+    // Tamil: the agent's own fixed lines; blank = the default (shown as the placeholder).
+    callLines: a?.callLines ?? {},
+    // Tamil: the identity opening's own greeting / question; blank = the built-in part (shown as the placeholder).
+    identityText: a?.identityText ?? {},
   };
 }
+
+/**
+ * When a call says each of the agent's fixed lines. Spoken by the voice backend under TAMIL_AGENT_ONLY; until then the
+ * AI says these moments in its own words, as before.
+ */
+const CALL_LINE_HELP: Record<(typeof AI_AGENT_CALL_LINE_KEYS)[number], string> = {
+  dncReply: "Said when the customer asks not to be called again. The system always ends the call and records do-not-call, whatever this says.",
+  silenceReprompt: "Said once when the customer is silent.",
+  silenceClosing: "Said when the customer is still silent; the call then ends.",
+  unheard: "Said when the customer's words did not come through (speech recognition failed).",
+  failureClose: "Said when the AI itself fails (a technical problem); the call then ends.",
+};
 
 const fmt = (sec: number) => (sec % 60 ? `${Math.floor(sec / 60)} min ${sec % 60} s` : `${sec / 60} min`);
 
@@ -111,7 +137,13 @@ export function AiAgentForm({ agent, onCreated }: { agent: AiAgentView | null; o
   }, [startVoice]);
 
   const published = (flows.data?.items ?? []).filter((x) => x.published);
-  const autonomousOnly = !agent && autonomousOk && NEW_AGENTS_AUTONOMOUS_ONLY.includes(language);
+  // HIDE_TAMIL_CALL_FLOWS: no Guided mode for a Tamil agent, except one that is Guided already (never converted here).
+  const callsConfig = useAiCallsConfig();
+  const guidedHidden = language === "ta" && !!callsConfig.data?.hideTamilCallFlows && agent?.mode !== "guided";
+  const autonomousOnly = autonomousOk && ((!agent && NEW_AGENTS_AUTONOMOUS_ONLY.includes(language)) || guidedHidden);
+  const callLinesOn = aiAgentCallLinesSupported(language);
+  const identityParts = AI_AGENT_IDENTITY_PARTS[language];
+  const lineDefaults = AI_AGENT_CALL_LINE_DEFAULTS[language];
   const modes = autonomousOnly ? (["autonomous"] as const) : (["autonomous", "guided"] as const);
   // A male AI Voice with a known female executive name (the default Thaara, Sara, Nila): flagged at the name too.
   const voiceGender = offeredVoices?.find((v) => v.id === f.voiceId)?.gender;
@@ -130,19 +162,27 @@ export function AiAgentForm({ agent, onCreated }: { agent: AiAgentView | null; o
     replySpeed: f.mode === "autonomous" ? f.replySpeed : (agent?.replySpeed ?? null),
     identityOpening: f.mode === "autonomous" ? f.identityOpening : (agent?.identityOpening ?? false),
     pureLanguage: f.mode === "autonomous" ? f.pureLanguage : (agent?.pureLanguage ?? false),
+    // Only a language that has them; a Guided agent leaves its saved lines as they are.
+    callLines: callLinesOn && f.mode === "autonomous" ? f.callLines : undefined,
+    // Likewise the identity opening's text (only a language with an identity opening).
+    identityText: identityParts && f.mode === "autonomous" ? f.identityText : undefined,
   };
   const check = aiAgentInput.safeParse(body);
   const fieldError = (k: string) => (!check.success ? check.error.issues.find((i) => i.path[0] === k)?.message : undefined);
+  const lineError = (k: string) =>
+    !check.success ? check.error.issues.find((i) => i.path[0] === "callLines" && i.path[1] === k)?.message : undefined;
   const phonesOk = phoneInputOk(f.contactPhone) && phoneInputOk(f.callbackNumber);
   // Tamil agents: "{agent_name}" and the like are read by the AI as written (the box fills nothing), so saving waits.
   const placeholders = language === "ta" && f.mode === "autonomous" ? instructionPlaceholders(f.instructions) : [];
   // The identity opening as the agent would say it (only a language that has one shows the switch).
-  const identityLine = AI_AGENT_IDENTITY_OPENINGS[language]
-    ?.replace("{agent}", f.executiveName.trim() || "…")
-    .replace("{company}", f.companyName.trim() || "…")
-    .replace("{{time_greeting}}", "Good morning")
-    .replace(/\{\{title_to_use\}\}/g, "Sir")
-    .replace("{{customer_name}}", "Kumar");
+  const identityLine = aiAgentIdentityOpening(language, f.identityText)
+    ?.replaceAll("{agent}", f.executiveName.trim() || "…")
+    .replaceAll("{company}", f.companyName.trim() || "…")
+    .replace(/\{\{\s*time_greeting\s*\}\}/g, "Good morning")
+    .replace(/\{\{\s*title_to_use\s*\}\}/g, "Sir")
+    .replace(/\{\{\s*customer_name\s*\}\}/g, "Kumar");
+  const identityError = (k: string) =>
+    !check.success ? check.error.issues.find((i) => i.path[0] === "identityText" && i.path[1] === k)?.message : undefined;
 
   const save = useMutation({
     mutationFn: () =>
@@ -321,11 +361,33 @@ export function AiAgentForm({ agent, onCreated }: { agent: AiAgentView | null; o
                   <span className="font-medium">Open every call with the fixed identity greeting</span>
                   <span className="block text-xs text-slate-550">
                     Said word for word, e.g. “{identityLine}” Good morning / afternoon / evening follows India time; Sir or Madam follows the
-                    contact&apos;s gender (sir when it is not specified, never guessed from the name). Without a customer name the question is left
-                    out. The AI never repeats the introduction. Takes effect once the agent is published again.
+                    contact&apos;s gender, never guessed from the name (not specified: Sir, or no title at all on the Tamil agent-only
+                    backend). Without a customer name the question is left out. The AI never repeats the introduction. Takes effect once
+                    the agent is published again.
                   </span>
                 </span>
               </label>
+            )}
+            {identityLine && identityParts && f.identityOpening && (
+              <div className="space-y-2 pl-6">
+                <p className="text-xs text-slate-550">
+                  Your own wording, spoken together as one line: greeting, then identity question. Leave one blank to use the default shown in
+                  it. Filled in on the call: {"{agent}"}, {"{company}"}, {"{{time_greeting}}"}, {"{{title_to_use}}"} (Sir / Madam) and{" "}
+                  {"{{customer_name}}"} (the question must have it).
+                </p>
+                {AI_AGENT_IDENTITY_TEXT_KEYS.map((k) => (
+                  <Field key={k} label={AI_AGENT_IDENTITY_TEXT_LABELS[k]} error={identityError(k)}>
+                    <input
+                      className="input"
+                      aria-label={AI_AGENT_IDENTITY_TEXT_LABELS[k]}
+                      maxLength={AI_AGENT_IDENTITY_TEXT_MAX[k]}
+                      value={f.identityText[k] ?? ""}
+                      placeholder={identityParts[k]}
+                      onChange={(e) => set("identityText", { ...f.identityText, [k]: e.target.value })}
+                    />
+                  </Field>
+                ))}
+              </div>
             )}
             {aiAgentPureLanguageSupported(language) && (
               <label className="flex items-start gap-2 text-sm">
@@ -344,6 +406,28 @@ export function AiAgentForm({ agent, onCreated }: { agent: AiAgentView | null; o
                   </span>
                 </span>
               </label>
+            )}
+            {callLinesOn && (
+              <div className="space-y-2 border-t border-line pt-3">
+                <p className="font-medium">Fixed lines (said word for word)</p>
+                <p className="text-xs text-slate-550">
+                  One sentence each, in {AI_CALL_LANGUAGE_NAMES[language]} script, at most {AI_AGENT_CALL_LINE_MAX} characters. Leave one blank
+                  to use the default shown in it. Takes effect once the agent is published again.
+                </p>
+                {AI_AGENT_CALL_LINE_KEYS.map((k) => (
+                  <Field key={k} label={AI_AGENT_CALL_LINE_LABELS[k]} error={lineError(k)}>
+                    <input
+                      className="input"
+                      aria-label={AI_AGENT_CALL_LINE_LABELS[k]}
+                      maxLength={AI_AGENT_CALL_LINE_MAX}
+                      value={f.callLines[k] ?? ""}
+                      placeholder={lineDefaults?.[k]}
+                      onChange={(e) => set("callLines", { ...f.callLines, [k]: e.target.value })}
+                    />
+                    <span className="text-xs text-slate-550">{CALL_LINE_HELP[k]}</span>
+                  </Field>
+                ))}
+              </div>
             )}
           </Section>
 

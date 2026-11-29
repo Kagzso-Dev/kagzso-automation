@@ -125,6 +125,104 @@ const multiline = (max: number) => z.string().max(max).refine((v) => !/[\u0000-\
  */
 const retired = (max: number) => z.string().max(max).nullable().optional();
 
+/* ------------------------------------------------------------------ the agent's own fixed lines (Tamil) */
+/**
+ * The few lines a Tamil agent's call says word for word, typed by the admin on the agent form (2026-11-28). Saved on
+ * the agent, compiled into its flow (autonomous.lines) and published with it. The voice backend speaks them only
+ * under its TAMIL_AGENT_ONLY switch, and an empty one is its short code default (AI_AGENT_CALL_LINE_DEFAULTS), never
+ * silence. Safety stays in code: a do-not-call request ends the call and is recorded whatever the reply says.
+ */
+export const AI_AGENT_CALL_LINE_KEYS = ["dncReply", "silenceReprompt", "silenceClosing", "unheard", "failureClose"] as const;
+export type AiAgentCallLineKey = (typeof AI_AGENT_CALL_LINE_KEYS)[number];
+export type AiAgentCallLines = Partial<Record<AiAgentCallLineKey, string>>;
+export const AI_AGENT_CALL_LINE_MAX = 150;
+export const AI_AGENT_CALL_LINE_LABELS: Record<AiAgentCallLineKey, string> = {
+  dncReply: "Do-not-call reply",
+  silenceReprompt: "Silence re-prompt",
+  silenceClosing: "Silence closing",
+  unheard: "Didn't hear (words lost)",
+  failureClose: "Technical-failure close",
+};
+/** The languages whose agents have these fields. */
+export const AI_AGENT_CALL_LINE_LANGUAGES: readonly AiCallLanguage[] = ["ta"];
+export function aiAgentCallLinesSupported(language: AiCallLanguage): boolean {
+  return AI_AGENT_CALL_LINE_LANGUAGES.includes(language);
+}
+/**
+ * What an empty field says. Kept identical to the voice backend's AGENT_LINE_DEFAULTS_TA (call_service.py), which is
+ * what is actually spoken: these are shown on the form as the placeholder. The do-not-call line is the user's wording
+ * of 2026-11-26, joined into one sentence; the other four are proposals awaiting the user's review.
+ */
+export const AI_AGENT_CALL_LINE_DEFAULTS: Partial<Record<AiCallLanguage, Record<AiAgentCallLineKey, string>>> = {
+  ta: {
+    dncReply: "மன்னிக்கவும், இனிமேல் உங்களைத் தொடர்புகொள்ள மாட்டோம், நன்றி.",
+    silenceReprompt: "நான் பேசுறது உங்களுக்கு கேக்குதா?",
+    silenceClosing: "இப்போ பேச முடியலன்னு நினைக்கிறேன், உங்க நேரத்துக்கு நன்றி.",
+    unheard: "மன்னிக்கவும், நீங்க சொன்னது சரியா கேக்கல, கொஞ்சம் திரும்ப சொல்லுவீங்களா?",
+    failureClose: "மன்னிக்கவும், ஒரு technical பிரச்சனையால இந்த call-ஐ முடிக்கிறேன், உங்க நேரத்துக்கு நன்றி.",
+  },
+};
+
+const TAMIL_LETTER_RE = /[஀-௿]/u;
+// A sentence end (. ? ! ।) with more text after it: a second sentence.
+const SECOND_SENTENCE_RE = /[.?!।]+["')\]]?\s+\S/u;
+
+/** Why a typed line can't be used, or null. Empty is fine (the default is spoken). */
+export function aiAgentCallLineIssue(text: string): string | null {
+  const t = text.trim();
+  if (!t) return null;
+  if (t.length > AI_AGENT_CALL_LINE_MAX) return `At most ${AI_AGENT_CALL_LINE_MAX} characters`;
+  if (!TAMIL_LETTER_RE.test(t)) return "Write it in Tamil script";
+  if (SECOND_SENTENCE_RE.test(t)) return "One sentence only";
+  if (/\{\{|\}\}|\[\[|\]\]/.test(t)) return "No {{ }} or [[ ]] markers";
+  return null;
+}
+
+/* ------------------------------------------------------------------ the identity opening's own text (Tamil) */
+/**
+ * The two parts of the identity opening (identityOpening) an admin can type on the agent form (2026-11-28): the
+ * greeting and the identity question, spoken together as the call's one fixed first line. Saved on the agent, compiled
+ * into its flow's greeting and published with it; a blank part is the built-in one (AI_AGENT_IDENTITY_PARTS). Hashed
+ * only when one is typed and the identity opening is on, so every other agent stays published.
+ */
+export const AI_AGENT_IDENTITY_TEXT_KEYS = ["greeting", "question"] as const;
+export type AiAgentIdentityTextKey = (typeof AI_AGENT_IDENTITY_TEXT_KEYS)[number];
+export type AiAgentIdentityText = Partial<Record<AiAgentIdentityTextKey, string>>;
+export const AI_AGENT_IDENTITY_TEXT_MAX: Record<AiAgentIdentityTextKey, number> = { greeting: 300, question: 150 };
+export const AI_AGENT_IDENTITY_TEXT_LABELS: Record<AiAgentIdentityTextKey, string> = {
+  greeting: "Greeting",
+  question: "Identity question",
+};
+/** What the voice backend fills in when the call is placed; {agent} / {company} are filled in when it is compiled. */
+const IDENTITY_TEXT_MARKERS = ["time_greeting", "title_to_use", "customer_name"];
+const CUSTOMER_NAME_RE = /\{\{\s*customer_name\s*\}\}/;
+
+/** Why a typed part can't be used, or null. Empty is fine (the built-in part is spoken). */
+export function aiAgentIdentityTextIssue(key: AiAgentIdentityTextKey, text: string): string | null {
+  const t = text.trim();
+  if (!t) return null;
+  const max = AI_AGENT_IDENTITY_TEXT_MAX[key];
+  if (t.length > max) return `At most ${max} characters`;
+  for (const m of t.matchAll(/\{\{\s*([^{}]*?)\s*\}\}/g)) {
+    if (!IDENTITY_TEXT_MARKERS.includes(m[1] ?? "")) return "Only {{time_greeting}}, {{title_to_use}} and {{customer_name}} are filled in";
+  }
+  const rest = t.replace(/\{\{[^{}]*\}\}/g, "").replace(/\{(agent|company)\}/g, "");
+  if (/[{}]/.test(rest)) return "Only {agent} and {company} are filled in (in single braces)";
+  if (/\[\[|\]\]/.test(t)) return "No [[ ]] markers";
+  // Without a customer name the voice backend leaves out each sentence that names the customer: the question only.
+  if (key === "greeting" && CUSTOMER_NAME_RE.test(t)) return "Put {{customer_name}} in the identity question, not the greeting";
+  if (key === "question" && !CUSTOMER_NAME_RE.test(t)) return "Must contain {{customer_name}}";
+  return null;
+}
+
+const identityTextField = z.string().max(AI_AGENT_IDENTITY_TEXT_MAX.greeting + 50).regex(SINGLE_LINE_RE, "Must be a single line").optional();
+const identityTextInput = z
+  .object({ greeting: identityTextField, question: identityTextField })
+  .strict();
+
+const callLineField = z.string().max(AI_AGENT_CALL_LINE_MAX + 50).regex(SINGLE_LINE_RE, "Must be a single line").optional();
+const callLinesInput = z.object(Object.fromEntries(AI_AGENT_CALL_LINE_KEYS.map((k) => [k, callLineField])) as Record<AiAgentCallLineKey, typeof callLineField>).strict();
+
 export const aiAgentInput = z
   .object({
     name: line(100).min(1, "Give the agent a name"),
@@ -183,9 +281,27 @@ export const aiAgentInput = z
      * words people only say in English, and never a whole reply in English. Absent / false = as before (mixed).
      */
     pureLanguage: z.boolean().optional(),
+    /**
+     * Autonomous, in a language in AI_AGENT_CALL_LINE_LANGUAGES (Tamil): the agent's own fixed lines. Absent = unchanged
+     * (an older client); a blank field = the code default.
+     */
+    callLines: callLinesInput.optional(),
+    /**
+     * Autonomous, in a language with an identity opening (Tamil): the admin's own greeting and identity question for
+     * it. Absent = unchanged (an older client); a blank part = the built-in one.
+     */
+    identityText: identityTextInput.optional(),
   })
   .strict()
   .superRefine((a, ctx) => {
+    for (const key of AI_AGENT_IDENTITY_TEXT_KEYS) {
+      const issue = aiAgentIdentityTextIssue(key, a.identityText?.[key] ?? "");
+      if (issue) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["identityText", key], message: issue });
+    }
+    for (const key of AI_AGENT_CALL_LINE_KEYS) {
+      const issue = aiAgentCallLineIssue(a.callLines?.[key] ?? "");
+      if (issue) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["callLines", key], message: issue });
+    }
     // A maximum out of range has its own error: no reason to blame the target while "150" is being typed.
     if (a.targetDurationSec > a.maxDurationSec && a.maxDurationSec >= AI_AGENT_DURATION_LIMITS.minMax) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["targetDurationSec"], message: "The target must not exceed the maximum" });
@@ -382,11 +498,27 @@ export const AI_AGENT_OPENINGS: Partial<Record<AiCallLanguage, AiAgentOpening>> 
  * name) and {{customer_name}}. A contact without a name gets the line without its last sentence (the question).
  * Tamil: the user's own wording (2026-11-27).
  */
-export const AI_AGENT_IDENTITY_OPENINGS: Partial<Record<AiCallLanguage, string>> = {
-  ta:
-    "Hello. {{time_greeting}}, {{title_to_use}}. நான் {agent}, {company}-ல இருந்து பேசுறேன். " +
-    "Am I speaking with {{customer_name}}, {{title_to_use}}?",
+export const AI_AGENT_IDENTITY_PARTS: Partial<Record<AiCallLanguage, Record<AiAgentIdentityTextKey, string>>> = {
+  ta: {
+    greeting: "Hello. {{time_greeting}}, {{title_to_use}}. நான் {agent}, {company}-ல இருந்து பேசுறேன்.",
+    question: "Am I speaking with {{customer_name}}, {{title_to_use}}?",
+  },
 };
+
+/**
+ * The identity opening as one line: the agent's typed greeting / question (identityText), each blank one the built-in
+ * part, joined by a space. Nothing typed = exactly the line as before the fields existed. Undefined: no opening.
+ */
+export function aiAgentIdentityOpening(language: AiCallLanguage, text?: AiAgentIdentityText | null): string | undefined {
+  const parts = AI_AGENT_IDENTITY_PARTS[language];
+  if (!parts) return undefined;
+  return `${text?.greeting?.trim() || parts.greeting} ${text?.question?.trim() || parts.question}`;
+}
+
+/** The built-in identity opening per language (nothing typed). */
+export const AI_AGENT_IDENTITY_OPENINGS: Partial<Record<AiCallLanguage, string>> = Object.fromEntries(
+  (Object.keys(AI_AGENT_IDENTITY_PARTS) as AiCallLanguage[]).map((l) => [l, aiAgentIdentityOpening(l)]),
+);
 
 /** The languages whose agents can speak only that language (pureLanguage). */
 export const AI_AGENT_PURE_LANGUAGES: readonly AiCallLanguage[] = ["ta"];

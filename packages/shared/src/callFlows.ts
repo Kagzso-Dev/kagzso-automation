@@ -149,6 +149,11 @@ const identityLine = flowText(200, { multiline: false }).refine((v) => /\{\{\s*(
   message: "Must contain {{customer_name}}",
 });
 
+// An AI agent's own fixed line (autonomous.lines): one line, no variables, spoken word for word.
+const autonomousLine = flowText(200, { multiline: false })
+  .refine((v) => !/\{\{|\}\}/.test(v), { message: "Must not contain variables" })
+  .optional();
+
 const blockId = z.string().regex(/^[a-z0-9_]{1,40}$/, "Use 1-40 lowercase letters, digits or _");
 
 export const callFlowTextBlock = z
@@ -221,6 +226,18 @@ export const callFlowDefinition = z
         // The greeting is spoken word for word as the call's first line (an agent's identity opening), whatever the
         // voice backend's AGENT_FIXED_GREETING says. Absent = as before.
         fixed_greeting: z.boolean().optional(),
+        // A Tamil agent's own fixed lines (its form's call-line fields): only the ones the admin typed. The voice
+        // backend speaks them under TAMIL_AGENT_ONLY; an absent one is its code default. Absent = as before.
+        lines: z
+          .object({
+            dnc: autonomousLine,
+            silence_reprompt: autonomousLine,
+            silence_closing: autonomousLine,
+            unheard: autonomousLine,
+            failure_close: autonomousLine,
+          })
+          .strict()
+          .optional(),
       })
       .strict()
       .optional(),

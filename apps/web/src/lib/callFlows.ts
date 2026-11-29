@@ -35,6 +35,8 @@ export interface CallFlowListItem {
 export interface CallFlowManagedBy {
   agentId: string;
   agentName: string;
+  /** The agent is Autonomous now (flow list only; absent on an older API or a single flow). */
+  autonomous?: boolean;
 }
 
 export interface CallFlowVersion extends CallFlowVersionSummary {

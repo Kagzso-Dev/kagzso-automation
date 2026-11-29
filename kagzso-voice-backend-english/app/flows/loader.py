@@ -82,6 +82,10 @@ def flow_hash(flow: CallFlow) -> str:
         data["autonomous"].pop("instructions_lead", None)  # likewise
     if isinstance(data.get("autonomous"), dict) and not data["autonomous"].get("fixed_greeting"):
         data["autonomous"].pop("fixed_greeting", None)  # likewise
+    if isinstance(data.get("autonomous"), dict) and data["autonomous"].get("lines") is None:
+        data["autonomous"].pop("lines", None)  # likewise
+    elif isinstance(data.get("autonomous"), dict):  # only the typed lines, as Dispatch sent them
+        data["autonomous"]["lines"] = {k: v for k, v in data["autonomous"]["lines"].items() if v is not None}
     canonical = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 

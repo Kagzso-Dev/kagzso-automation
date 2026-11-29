@@ -8,11 +8,16 @@ import { createHash } from "node:crypto";
 import { Prisma, type AiAgent, type AiAgentKnowledgeItem } from "@prisma/client";
 import {
   AI_AGENT_DEFAULTS,
+  AI_AGENT_CALL_LINE_KEYS,
+  AI_AGENT_IDENTITY_TEXT_KEYS,
   AI_KNOWLEDGE_MAX_APPROVED,
+  aiAgentCallLinesSupported,
   aiAgentIdentityOpeningSupported,
   aiAgentPureLanguageSupported,
   aiCallLanguage,
   callFlowDefinition,
+  type AiAgentCallLines,
+  type AiAgentIdentityText,
   type AiAgentConfig,
   type AiAgentView,
   type AiAgentVoiceGender,
@@ -22,6 +27,7 @@ import {
   type AiKnowledgeStatus,
   type CallFlowDefinition,
 } from "@dispatch/shared";
+import { isTamilCallFlowsHidden } from "../config/tamilCallFlows.js";
 import { prisma } from "../prisma.js";
 import { aiAgentCompilerVersion, compileAgentFlow, type CompileKnowledgeItem } from "./aiAgentCompile.js";
 import { itemIssues, type Extraction } from "./aiAgentKnowledge.js";
@@ -102,6 +108,65 @@ async function savePureLanguage(agentId: string, language: AiCallLanguage, on: b
   else await prisma.setting.deleteMany({ where: { key: pureLanguageKey(agentId) } });
 }
 
+/**
+ * A Tamil agent's own fixed lines (callLines): in Settings as { key: text } with only the typed ones; absent = none,
+ * so every line is the voice backend's default. Only a language in AI_AGENT_CALL_LINE_LANGUAGES has them.
+ */
+const callLinesKey = (agentId: string) => `aiAgentCallLines:${agentId}`;
+
+/** Only the non-blank lines, trimmed. */
+function typedCallLines(lines: AiAgentCallLines | undefined): AiAgentCallLines {
+  const out: AiAgentCallLines = {};
+  for (const key of AI_AGENT_CALL_LINE_KEYS) {
+    const text = lines?.[key]?.trim();
+    if (text) out[key] = text;
+  }
+  return out;
+}
+
+async function agentCallLines(a: AiAgent): Promise<AiAgentCallLines> {
+  if (!aiAgentCallLinesSupported(aiCallLanguage.parse(a.language))) return {};
+  const saved = await getSetting<unknown>(callLinesKey(a.id), {});
+  return typedCallLines(saved && typeof saved === "object" ? (saved as AiAgentCallLines) : {});
+}
+
+/** Left out (an older client) = unchanged; all blank, or a language without them, removes them. */
+async function saveCallLines(agentId: string, language: AiCallLanguage, lines: AiAgentCallLines | undefined): Promise<void> {
+  if (lines === undefined) return;
+  const typed = typedCallLines(lines);
+  if (Object.keys(typed).length && aiAgentCallLinesSupported(language)) await setSetting(callLinesKey(agentId), typed);
+  else await prisma.setting.deleteMany({ where: { key: callLinesKey(agentId) } });
+}
+
+/**
+ * The identity opening's typed greeting / question (identityText): in Settings as { key: text } with only the typed
+ * ones; absent = none, so the built-in opening. Only a language with an identity opening has them.
+ */
+const identityTextKey = (agentId: string) => `aiAgentIdentityText:${agentId}`;
+
+function typedIdentityText(text: AiAgentIdentityText | undefined): AiAgentIdentityText {
+  const out: AiAgentIdentityText = {};
+  for (const key of AI_AGENT_IDENTITY_TEXT_KEYS) {
+    const t = text?.[key]?.trim();
+    if (t) out[key] = t;
+  }
+  return out;
+}
+
+async function agentIdentityText(a: AiAgent): Promise<AiAgentIdentityText> {
+  if (!aiAgentIdentityOpeningSupported(aiCallLanguage.parse(a.language))) return {};
+  const saved = await getSetting<unknown>(identityTextKey(a.id), {});
+  return typedIdentityText(saved && typeof saved === "object" ? (saved as AiAgentIdentityText) : {});
+}
+
+/** Left out (an older client) = unchanged; both blank, or a language without an identity opening, removes them. */
+async function saveIdentityText(agentId: string, language: AiCallLanguage, text: AiAgentIdentityText | undefined): Promise<void> {
+  if (text === undefined) return;
+  const typed = typedIdentityText(text);
+  if (Object.keys(typed).length && aiAgentIdentityOpeningSupported(language)) await setSetting(identityTextKey(agentId), typed);
+  else await prisma.setting.deleteMany({ where: { key: identityTextKey(agentId) } });
+}
+
 async function agentConfig(a: AiAgent): Promise<AiAgentConfig> {
   return {
     ...configFromRow(a),
@@ -109,6 +174,8 @@ async function agentConfig(a: AiAgent): Promise<AiAgentConfig> {
     replySpeed: await agentReplySpeed(a.id, a.language),
     identityOpening: await agentIdentityOpening(a),
     pureLanguage: await agentPureLanguage(a),
+    callLines: await agentCallLines(a),
+    identityText: await agentIdentityText(a),
   };
 }
 
@@ -203,6 +270,16 @@ async function view(a: AiAgent): Promise<AiAgentView> {
   };
 }
 
+/**
+ * HIDE_TAMIL_CALL_FLOWS on: no Tamil agent becomes Guided (a new one, or an Autonomous one switched). An agent that is
+ * Guided already stays Guided when saved: nothing is converted without the admin. Off / other languages: as before.
+ */
+function noNewGuided(language: AiCallLanguage, mode: AiAgentConfig["mode"], before: AiAgent["mode"] | null): void {
+  if (language === "ta" && mode === "guided" && before !== "GUIDED" && isTamilCallFlowsHidden()) {
+    throw new AiAgentError("Guided mode is hidden for Tamil agents (HIDE_TAMIL_CALL_FLOWS) — use Autonomous", 400);
+  }
+}
+
 export async function listAgents(language: AiCallLanguage): Promise<AiAgentView[]> {
   const rows = await prisma.aiAgent.findMany({ where: { language, archivedAt: null }, orderBy: { updatedAt: "desc" } });
   return Promise.all(rows.map(view));
@@ -219,12 +296,15 @@ export async function createAgent(
   lookupVoice: AgentVoiceLookup,
 ): Promise<AiAgentView> {
   await checkRefs(c, language);
+  noNewGuided(language, c.mode, null);
   const voice = await voiceData(c.voiceId, null, language, lookupVoice);
   const a = await prisma.aiAgent.create({ data: { ...rowData(c), ...voice, language, createdById: user.id, createdByEmail: user.email } });
   await setSetting(voiceSpeedKey(a.id), c.voiceSpeed);
   await saveAgentReplySpeed(a.id, language, c.replySpeed);
   await saveIdentityOpening(a.id, language, c.identityOpening);
   await savePureLanguage(a.id, language, c.pureLanguage);
+  await saveCallLines(a.id, language, c.callLines);
+  await saveIdentityText(a.id, language, c.identityText);
   return view(a);
 }
 
@@ -232,6 +312,7 @@ export async function updateAgent(id: string, c: AiAgentConfig, lookupVoice: Age
   const before = await getAgentRow(id);
   const language = aiCallLanguage.parse(before.language);
   await checkRefs(c, language);
+  noNewGuided(language, c.mode, before.mode);
   // The backend is asked only when the voice changed: saving other settings never needs it.
   const voice = await voiceData(c.voiceId, before.voiceId ?? null, language, lookupVoice);
   const a = await prisma.aiAgent.update({ where: { id }, data: { ...rowData(c), ...voice } });
@@ -239,6 +320,8 @@ export async function updateAgent(id: string, c: AiAgentConfig, lookupVoice: Age
   await saveAgentReplySpeed(a.id, language, c.replySpeed);
   await saveIdentityOpening(a.id, language, c.identityOpening);
   await savePureLanguage(a.id, language, c.pureLanguage);
+  await saveCallLines(a.id, language, c.callLines);
+  await saveIdentityText(a.id, language, c.identityText);
   return view(a);
 }
 
@@ -474,7 +557,7 @@ async function approvedKnowledge(agentId: string): Promise<CompileKnowledgeItem[
 /**
  * True when the flow's latest published version is an AI Agent's with the identity opening (autonomous.fixed_greeting,
  * compiled only from identityOpening). Its Voicecall Contacts calls send a "Not specified" gender as unknown (the
- * opening then says Sir by its own rule) instead of the Male default; every other flow calls exactly as before.
+ * opening then says Sir by its own rule, or no title on a TAMIL_AGENT_ONLY backend) instead of the Male default; every other flow calls exactly as before.
  */
 export async function flowHasIdentityOpening(flowId: string | null | undefined): Promise<boolean> {
   if (!flowId) return false;
@@ -488,8 +571,10 @@ export async function agentInputsHash(a: AiAgent): Promise<string> {
   const knowledge = await approvedKnowledge(a.id);
   // No voice picked: hashed exactly as before that setting existed. The reply speed is read when a call is dialled, not
   // published, so it stays out: hashing it would show every published agent as changed.
-  // Likewise the identity opening: off, an agent is hashed exactly as before it existed.
-  const { voiceId, replySpeed: _dialTimeOnly, identityOpening, pureLanguage, ...config } = await agentConfig(a);
+  // Likewise the identity opening: off, an agent is hashed exactly as before it existed. And the call lines: none typed,
+  // hashed as before they existed. The identity opening's typed text: only when typed and the opening is on (it is
+  // compiled only then).
+  const { voiceId, replySpeed: _dialTimeOnly, identityOpening, pureLanguage, callLines, identityText, ...config } = await agentConfig(a);
   return definitionHash({
     // A language's own compiler revision (Tamil) changes only that language's hash: English agents stay published.
     compiler: aiAgentCompilerVersion(a.language),
@@ -498,6 +583,8 @@ export async function agentInputsHash(a: AiAgent): Promise<string> {
       ...(voiceId ? { voiceId } : {}),
       ...(identityOpening ? { identityOpening } : {}),
       ...(pureLanguage ? { pureLanguage } : {}),
+      ...(callLines && Object.keys(callLines).length ? { callLines } : {}),
+      ...(identityOpening && identityText && Object.keys(identityText).length ? { identityText } : {}),
     },
     knowledge: knowledge.map((k) => [k.kind, k.topic, k.text, k.questions, k.always]),
   });

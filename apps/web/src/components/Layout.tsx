@@ -264,9 +264,11 @@ export function Layout({ children }: { children: ReactNode }) {
     ).map((g) => ({
       ...g,
       items: g.items.filter((n) => {
-        const page = splitAiCallLanguagePath(n.to).path; // "/ta/call-flows" follows "/call-flows"
+        const { path: page, language: navLanguage } = splitAiCallLanguagePath(n.to); // "/ta/call-flows" follows "/call-flows"
         return (
           (page !== "/call-flows" || showCallFlows) &&
+          // HIDE_TAMIL_CALL_FLOWS: Tamil has no Voice Call Flows page (its calls use AI Agents only).
+          !(page === "/call-flows" && navLanguage === "ta" && aiCalls.data?.hideTamilCallFlows) &&
           (page !== "/ai-agents" || showCallFlows) &&
           (page !== "/ai-call-customers" || showAiCustomers) &&
           (n.to !== "/whatsapp-inbox" || user?.role === "ADMIN") && // customer messages: admins only

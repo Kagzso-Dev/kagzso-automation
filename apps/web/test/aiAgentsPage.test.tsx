@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { AI_CALL_LANGUAGES, aiAgentLanguageSupported, type AiAgentView, type AiCallLanguage } from "@dispatch/shared";
+import { AI_AGENT_CALL_LINE_DEFAULTS, AI_AGENT_CALL_LINE_KEYS, AI_CALL_LANGUAGES, aiAgentLanguageSupported, type AiAgentView, type AiCallLanguage } from "@dispatch/shared";
 import { AiAgentsPage } from "../src/pages/AiAgents";
 import { AiAgentForm } from "../src/components/AiAgentForm";
 import { ConfirmProvider } from "../src/components/confirm";
@@ -15,16 +15,18 @@ import { AiCallLanguageProvider } from "../src/lib/aiCallLanguage";
 const posts: { url: string; body: Record<string, unknown> }[] = [];
 const RETIRED = ["categoryId", "customCategory", "industryId", "customIndustry", "businessName"];
 let flowItems: unknown[] = [];
+let hideTamil = false; // HIDE_TAMIL_CALL_FLOWS as the API reports it
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
 beforeEach(() => {
   posts.length = 0;
   flowItems = [];
+  hideTamil = false;
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init: { method?: string; body?: string } = {}) => {
       if (url === "/api/ai-calls/config") {
-        return json({ enabled: true, configured: true, canStart: true, flowEditor: true, languages: [{ code: "ta", name: "Tamil", configured: true, enabled: true }] });
+        return json({ enabled: true, configured: true, canStart: true, flowEditor: true, hideTamilCallFlows: hideTamil, languages: [{ code: "ta", name: "Tamil", configured: true, enabled: true }] });
       }
       if (url.startsWith("/api/ai-agents/library")) throw new Error("the form must not load the industry library");
       if (url.startsWith("/api/call-flows")) return json({ items: flowItems });
@@ -189,6 +191,30 @@ describe("AI Agents page", () => {
     expect(screen.queryByRole("checkbox", { name: /fixed identity greeting/ })).toBeNull();
   });
 
+  it("identity opening text: Greeting and Identity question appear once it is ticked, blank = the built-in part, sent as typed", async () => {
+    page("ta");
+    fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+    expect(screen.queryByRole("textbox", { name: "Greeting" })).toBeNull(); // only with the opening on
+    fireEvent.click(screen.getByRole("checkbox", { name: /Open every call with the fixed identity greeting/ }));
+    const greeting = screen.getByRole("textbox", { name: "Greeting" }) as HTMLInputElement;
+    const question = screen.getByRole("textbox", { name: "Identity question" }) as HTMLInputElement;
+    expect(greeting.value).toBe("");
+    expect(greeting.placeholder).toBe("Hello. {{time_greeting}}, {{title_to_use}}. நான் {agent}, {company}-ல இருந்து பேசுறேன்.");
+    expect(question.placeholder).toBe("Am I speaking with {{customer_name}}, {{title_to_use}}?");
+    fireEvent.change(question, { target: { value: "Am I speaking with the owner?" } });
+    expect(await screen.findByText("Must contain {{customer_name}}")).toBeTruthy();
+    fireEvent.change(question, { target: { value: "நான் {{customer_name}} கிட்ட பேசுறேனா?" } });
+    // The example line follows what is typed.
+    expect(screen.getByText(/நான் Kumar கிட்ட பேசுறேனா\?/)).toBeTruthy();
+    fireEvent.change(field("Agent name"), { target: { value: "Kayal" } });
+    fireEvent.change(field("Calling objective"), { target: { value: "Introduce AI and automation." } });
+    const create = screen.getByRole("button", { name: "Create AI agent" }) as HTMLButtonElement;
+    await waitFor(() => expect(create.disabled).toBe(false));
+    fireEvent.click(create);
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect((posts[0]!.body.agent as Record<string, unknown>).identityText).toEqual({ question: "நான் {{customer_name}} கிட்ட பேசுறேனா?" });
+  });
+
   it("speak only Tamil: a Tamil agent's own switch, off by default and sent when ticked; English has none", async () => {
     page("ta");
     fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
@@ -292,5 +318,74 @@ describe.each(AI_CALL_LANGUAGES)("the %s section", (language) => {
     expect(sent.guidedFlowId ?? null).toBe(autonomous ? null : "flow1");
     for (const k of RETIRED) expect(sent).not.toHaveProperty(k);
     expect(console.error).not.toHaveBeenCalled();
+  });
+});
+
+describe("Tamil agent fixed lines and HIDE_TAMIL_CALL_FLOWS (2026-11-28)", () => {
+  const LABELS = ["Do-not-call reply", "Silence re-prompt", "Silence closing", "Didn't hear (words lost)", "Technical-failure close"];
+
+  /** The agent form alone, for a saved agent. */
+  function form(agent: AiAgentView, language: AiCallLanguage) {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <ToastProvider>
+          <ConfirmProvider>
+            <AiCallLanguageProvider language={language}>
+              <AiAgentForm agent={agent} onCreated={() => {}} />
+            </AiCallLanguageProvider>
+          </ConfirmProvider>
+        </ToastProvider>
+      </QueryClientProvider>,
+    );
+  }
+
+  it("a Tamil agent has the five fields, blank with the default as placeholder; a typed line is sent", async () => {
+    page("ta");
+    fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+    const defaults = AI_AGENT_CALL_LINE_DEFAULTS.ta!;
+    const boxes = LABELS.map((l) => screen.getByRole("textbox", { name: l }) as HTMLInputElement);
+    expect(boxes.map((b) => b.value)).toEqual(["", "", "", "", ""]);
+    expect(boxes.map((b) => b.placeholder)).toEqual(AI_AGENT_CALL_LINE_KEYS.map((k) => defaults[k]));
+    fireEvent.change(boxes[0]!, { target: { value: "மன்னிக்கவும், இனி அழைக்க மாட்டோம்." } });
+    fireEvent.change(field("Agent name"), { target: { value: "Kayal" } });
+    fireEvent.change(field("Calling objective"), { target: { value: "Introduce AI and automation." } });
+    const create = screen.getByRole("button", { name: "Create AI agent" }) as HTMLButtonElement;
+    await waitFor(() => expect(create.disabled).toBe(false));
+    fireEvent.click(create);
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect((posts[0]!.body.agent as Record<string, unknown>).callLines).toEqual({ dncReply: "மன்னிக்கவும், இனி அழைக்க மாட்டோம்." });
+  });
+
+  it("a line in English letters or of two sentences shows why and keeps Create disabled", async () => {
+    page("ta");
+    fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+    fireEvent.change(field("Agent name"), { target: { value: "Kayal" } });
+    fireEvent.change(field("Calling objective"), { target: { value: "Introduce AI and automation." } });
+    const box = screen.getByRole("textbox", { name: "Silence closing" });
+    fireEvent.change(box, { target: { value: "Thank you, bye." } });
+    expect(await screen.findByText("Write it in Tamil script")).toBeTruthy();
+    fireEvent.change(box, { target: { value: "சரி. நன்றி." } });
+    expect(await screen.findByText("One sentence only")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Create AI agent" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it.each(["en", "hi", "kn"] as const)("%s: no such fields", async (language) => {
+    page(language);
+    fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+    for (const l of LABELS) expect(screen.queryByRole("textbox", { name: l })).toBeNull();
+  });
+
+  it("switch on: a saved Autonomous Tamil agent has no Guided button; a Guided one keeps its mode; off: both, as before", async () => {
+    const autonomous = { ...oldAgent("ta"), mode: "autonomous" } as AiAgentView;
+    form(autonomous, "ta");
+    expect(await screen.findByRole("button", { name: /Guided \(existing Call Flow\)/ })).toBeTruthy(); // off
+    cleanup();
+    hideTamil = true;
+    form(autonomous, "ta");
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Guided \(existing Call Flow\)/ })).toBeNull());
+    cleanup();
+    form({ ...oldAgent("ta"), mode: "guided", guidedFlowId: "flow1" } as AiAgentView, "ta");
+    expect(await screen.findByRole("button", { name: /Guided \(existing Call Flow\)/ })).toBeTruthy(); // never converted
   });
 });

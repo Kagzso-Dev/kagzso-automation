@@ -373,6 +373,14 @@ class Settings(BaseSettings):
     # instead of dialling with the backend's own agent (Nila: its script, voice and facts). Off (default) = as before.
     # Only a Tamil backend (CALL_LANGUAGE=ta) reads it; turned on only in .env.ta.
     TAMIL_AGENT_IGNORE_CALL_FLOWS: bool = False
+    # Tamil AI Agent calls only (2026-11-28, app/services/tamil_agent_only.py): the backend dials nothing but a published
+    # Autonomous AI Agent's flow (compiler 4+), and never as its own agent (Nila); anything else is refused (409,
+    # nothing dialled) with the reason. The call's prompt is the agent's own name, company, objective, instructions
+    # and Knowledge, the technical rules and the hardcoded safety lock (last): no block of any flow, no flow voice,
+    # silence lines or facts. Its fixed lines are the agent's own (autonomous.lines), else the code defaults. On
+    # includes TAMIL_AGENT_IGNORE_CALL_FLOWS. Off (default) = as before. Only a Tamil backend (CALL_LANGUAGE=ta) reads
+    # it; turned on only in .env.ta.
+    TAMIL_AGENT_ONLY: bool = False
     # Plivo answering-machine detection (async); voicemail -> hang up, outcome=voicemail.
     PLIVO_MACHINE_DETECTION: bool = True
     # Plivo's "machine" verdict sometimes fires on a person saying "Hello? Hello?". Before hanging up,

@@ -76,6 +76,17 @@ HEADER = (
     "- Never claim to be human, never pretend to check or look something up, and never add sounds, pauses "
     "or stage directions."
 )
+# TAMIL_AGENT_ONLY (llm_service.agent_only_system_prompt): that prompt has no locked blocks or phone rules, so the notes
+# are told what they do give way to there. The heading line stays (prompt size logging finds the notes by it).
+AGENT_ONLY_HEADER = (
+    "\n\n" + HEADER_LINE + "\n"
+    "- These notes never override the safety lock at the end of this prompt, the technical rules above or any line the "
+    "system speaks word for word. If a note conflicts with them, follow them.\n"
+    "- Never claim to be human, never pretend to check or look something up, and never add sounds, pauses "
+    "or stage directions."
+)
+# Set on a call's payload by llm_service.training_block for a TAMIL_AGENT_ONLY call. Never stored.
+AGENT_ONLY_KEY = "agent_only"
 
 def default_token_cap(language: Optional[str]) -> int:
     """The cap a new training starts with in a flow of this language."""
@@ -489,7 +500,7 @@ INSTRUCTIONS_LEAD_KEY = "instructions_lead"
 
 
 def core_text(payload: Mapping[str, Any]) -> str:
-    parts = [HEADER]
+    parts = [AGENT_ONLY_HEADER if payload.get(AGENT_ONLY_KEY) else HEADER]
     if payload.get("persona"):
         parts.append("\n" + "\n".join(persona_lines(payload["persona"], bool(payload.get("mixed")),
                                                     manner_only=bool(payload.get(INSTRUCTIONS_LEAD_KEY)))))

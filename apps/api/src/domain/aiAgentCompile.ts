@@ -35,10 +35,13 @@
 // itself enforces do-not-call and the time limit whatever the LLM says.
 
 import {
-  AI_AGENT_IDENTITY_OPENINGS,
+  aiAgentIdentityOpening,
   AI_AGENT_OPENINGS,
+  AI_AGENT_CALL_LINE_KEYS,
   AI_AGENT_PERSONALITY_TONE,
+  aiAgentCallLinesSupported,
   aiAgentPureLanguageSupported,
+  type AiAgentCallLineKey,
   AI_KNOWLEDGE_MAX_APPROVED,
   businessDisplayName,
   CALL_FLOW_MAX_BLOCK_CHARS,
@@ -86,9 +89,13 @@ export const AI_AGENT_COMPILER_VERSION = 5;
  * Version 5 (2026-11-26, every language): the company name is written with readable casing (businessDisplayName).
  * Tamil 4 (2026-11-28): company facts come only from the agent's approved knowledge (OWN_FACTS_ONLY), never from the
  * built-in executive flow.
- * Tamil 5 (2026-11-28): a reply is up to four short sentences ending with one question (REPLY_LENGTH_BLOCKS).
+ * Tamil 5 (2026-11-28): a reply is up to four short sentences ending with one question (a "reply_length" block).
+ * Tamil 6 (2026-11-28): that block is gone again (how long a reply is belongs to the admin's instructions), the
+ * greeting says the company exactly as typed in "Calling on behalf of" (GREETING_COMPANY_AS_TYPED), and the agent's
+ * own fixed lines are compiled (autonomous.lines). A new number, not 5 again: an agent published with the block must
+ * show unpublished changes.
  */
-export const AI_AGENT_COMPILER_LANGUAGE_REVISION: Partial<Record<AiCallLanguage, number>> = { ta: 5 };
+export const AI_AGENT_COMPILER_LANGUAGE_REVISION: Partial<Record<AiCallLanguage, number>> = { ta: 6 };
 
 /** What agentInputsHash hashes as the compiler: AI_AGENT_COMPILER_VERSION itself for a language without a revision. */
 export function aiAgentCompilerVersion(language: string): number | string {
@@ -265,18 +272,6 @@ export function voiceIdentityLines(gender: "female" | "male"): string {
   );
 }
 
-/**
- * How long a reply is, per language (Tamil revision 5, 2026-11-28: the full reply the LLM writes, up to four short
- * sentences ending with one question). A language without an entry gets no such block: its flow is as before. The
- * voice backend's spoken limit for Tamil agents follows TAMIL_AGENT_REPLY_SENTENCES.
- */
-export const REPLY_LENGTH_BLOCKS: Partial<Record<AiCallLanguage, string>> = {
-  ta:
-    "# REPLY LENGTH\n\n" +
-    "A reply is up to four short sentences. Its last sentence is one question, so the customer knows it is their turn " +
-    "to speak. A goodbye has no question.\n\n---\n\n",
-};
-
 function voiceDeliveryBlock(voice: CompileInput["voice"]): string {
   if (!voice?.gender) return VOICE_DELIVERY_BLOCK;
   const end = "\n\n---\n\n";
@@ -408,6 +403,36 @@ function doNotCallBlock(text: string, line: string): string {
   return text.replace(BUILTIN_DNC_QUOTE, `"${line}"`);
 }
 
+/**
+ * Languages whose greeting says the company exactly as typed in "Calling on behalf of" (Tamil revision 6): no
+ * readable-casing rewrite (businessDisplayName). The spoken Kagzso -> Kexo swap is the voice backend's and stays.
+ * Everywhere else in the flow, and in every other language, the company is written as before.
+ */
+const GREETING_COMPANY_AS_TYPED: readonly AiCallLanguage[] = ["ta"];
+
+type FlowLines = NonNullable<NonNullable<CallFlowDefinition["autonomous"]>["lines"]>;
+const LINE_KEYS: Record<AiAgentCallLineKey, keyof FlowLines> = {
+  dncReply: "dnc",
+  silenceReprompt: "silence_reprompt",
+  silenceClosing: "silence_closing",
+  unheard: "unheard",
+  failureClose: "failure_close",
+};
+
+/**
+ * The agent's own fixed lines (Tamil: callLines) as the flow carries them, only the typed ones; undefined when none
+ * or the language has no such fields. The voice backend speaks them under TAMIL_AGENT_ONLY.
+ */
+function ownLines(agent: AiAgentConfig, language: AiCallLanguage): FlowLines | undefined {
+  if (!aiAgentCallLinesSupported(language) || !agent.callLines) return undefined;
+  const out: FlowLines = {};
+  for (const key of AI_AGENT_CALL_LINE_KEYS) {
+    const text = oneLine(agent.callLines[key]);
+    if (text) out[LINE_KEYS[key]] = text;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 function fill(template: string, exec: string, company: string): string {
   return template.replace("{agent}", exec).replace("{company}", company);
 }
@@ -422,10 +447,22 @@ export function compileAgentFlow(input: CompileInput): CallFlowDefinition {
   if (!opening) throw new AgentCompileError("AI Agents have no reviewed opening lines in this language yet");
   const exec = oneLine(agent.executiveName);
   const company = companyName(agent);
-  // The agent's identity opening (identityOpening, Tamil only): the call's one fixed line, said word for word.
-  const identityOpening = agent.identityOpening ? AI_AGENT_IDENTITY_OPENINGS[language] : undefined;
-  const greeting = fill(identityOpening ?? opening.greeting, exec, company);
-  if (greeting.length > 300) throw new AgentCompileError("The agent and company names make the opening longer than 300 characters");
+  // The agent's identity opening (identityOpening, Tamil only): the call's one fixed line, said word for word - the
+  // admin's typed greeting and identity question (identityText), each blank one the built-in part.
+  const identityOpening = agent.identityOpening ? aiAgentIdentityOpening(language, agent.identityText) : undefined;
+  const typedIdentity = !!identityOpening && !!(agent.identityText?.greeting?.trim() || agent.identityText?.question?.trim());
+  const greetingCompany = GREETING_COMPANY_AS_TYPED.includes(language) ? oneLine(agent.companyName) : company;
+  // Typed text may name the agent or the company more than once: each is filled in. (The built-in lines name each once.)
+  const greeting = typedIdentity
+    ? identityOpening!.replaceAll("{agent}", exec).replaceAll("{company}", greetingCompany)
+    : fill(identityOpening ?? opening.greeting, exec, greetingCompany);
+  if (greeting.length > 300) {
+    throw new AgentCompileError(
+      typedIdentity
+        ? "The greeting and identity question, with the agent and company names, are longer than 300 characters together"
+        : "The agent and company names make the opening longer than 300 characters",
+    );
+  }
   if (input.knowledge.length > AI_KNOWLEDGE_MAX_APPROVED) {
     throw new AgentCompileError(`At most ${AI_KNOWLEDGE_MAX_APPROVED} approved knowledge items per agent — reject or merge some`);
   }
@@ -459,8 +496,6 @@ export function compileAgentFlow(input: CompileInput): CallFlowDefinition {
       blocks.push({ id: "customer_business", group: "main_script", text: businessBlock(input) });
     }
   }
-  const replyLength = REPLY_LENGTH_BLOCKS[language];
-  if (replyLength) blocks.push({ id: "reply_length", group: "rules", text: replyLength });
   blocks.push({ id: "voice_delivery", group: "tone", text: voiceDeliveryBlock(input.voice) });
   blocks.push({ id: "call_length", group: "rules", text: callLengthBlock(agent.targetDurationSec, agent.maxDurationSec) });
   for (const b of blocks) {
@@ -470,6 +505,7 @@ export function compileAgentFlow(input: CompileInput): CallFlowDefinition {
   }
 
   const tone = AI_AGENT_PERSONALITY_TONE[agent.personality];
+  const lines = ownLines(agent, language);
   const { identity: _noIdentityQuestion, ...baseSettings } = base;
   const definition: CallFlowDefinition = {
     ...baseSettings,
@@ -492,6 +528,8 @@ export function compileAgentFlow(input: CompileInput): CallFlowDefinition {
       instructions_lead: true,
       // Only with the identity opening: the voice backend speaks the greeting above as the first line.
       ...(identityOpening ? { fixed_greeting: true } : {}),
+      // Only the lines the admin typed (Tamil): the voice backend's default speaks for the rest.
+      ...(lines ? { lines } : {}),
     },
     training: {
       enabled: true,
