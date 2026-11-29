@@ -534,6 +534,33 @@ def identity_opening_text(first_message: str, variables: Mapping[str, Any]) -> s
     return text
 
 
+# The identity question an AI Agent's identity opening ends with ("Am I speaking with {{customer_name}}, ...?").
+_IDENTITY_QUESTION_START_RE = re.compile(r"\bam\s+i\s+speaking\s+with\b", re.IGNORECASE)
+
+
+def identity_opening_parts(first_message: Optional[str], variables: Mapping[str, Any]) -> Optional[Tuple[str, str]]:
+    """An AI Agent's identity opening split into (greeting, identity question), both templates, when the customer has a
+    name (2026-11-29): the greeting is spoken alone, then the question once, after the customer's first words or a
+    pause (CallSession). The question starts at the last "Am I speaking with", else it is the last sentence that names
+    the customer. None = no split: the opening is said as one line, as before."""
+    if variables.get(IDENTITY_OPENING_VARIABLE) != "true" or not safe_variables(variables)["customer_name"]:
+        return None
+    text = (first_message or "").strip()
+    starts = list(_IDENTITY_QUESTION_START_RE.finditer(text))
+    if starts:
+        cut = starts[-1].start()
+        greeting, question = text[:cut].strip(), text[cut:].strip()
+    else:
+        sentences = _SENTENCE_SPLIT_RE.split(text)
+        named = [i for i, s in enumerate(sentences) if greets_by_name(s)]
+        if not named:
+            return None
+        greeting, question = " ".join(sentences[:named[-1]]).strip(), " ".join(sentences[named[-1]:]).strip()
+    if not greeting or not question.endswith("?") or not greets_by_name(question):
+        return None
+    return greeting, question
+
+
 def opening_line(first_message: str, variables: Mapping[str, Any]) -> str:
     """The greeting as spoken: rendered as before, or NO_NAME_GREETING when it names the customer
     and the customer has no name (never "Hello , ..." or a blank). An agent's identity opening: see
@@ -1066,7 +1093,8 @@ async def start_outbound_call(db: AsyncSession, req: OutboundCallRequest, cfg: S
         # An agent's call renders its greeting too when it opens with it (AGENT_FIXED_GREETING).
         if (cfg.GREETING_PRERENDER and agent.first_message
                 and (variables.get("flow_natural_lines") != "true" or variables.get(FIXED_GREETING_VARIABLE) == "true")):
-            greeting = opening_line(agent.first_message, variables)
+            parts = identity_opening_parts(agent.first_message, variables)  # the greeting alone, when split
+            greeting = opening_line(parts[0] if parts else agent.first_message, variables)
             if greeting:
                 agent_voice = variables.get("flow_voice_profile") == AGENT_VOICE_PROFILE
                 schedule_greeting_prerender(call.id, greeting, call.voice_id or agent.voice_id,
@@ -1583,6 +1611,9 @@ class CallSession:
         self._greeted = not ctx.first_message  # agents without a fixed greeting skip this step
         self._identity_reasked = False
         self._identity_asked = False  # IDENTITY_QUESTION spoken (time-of-day openings only)
+        # An AI Agent's identity opening said as two lines (identity_opening_parts): the greeting, then the identity
+        # question once - never re-asked, never repeated on silence. None = as before.
+        self._identity_split = identity_opening_parts(ctx.first_message, ctx.variables or {})
         self._identity_silence_repeats = 0  # IDENTITY_QUESTION repeated because of silence (max 1)
         self._identity_silence_over = False  # the customer spoke after the identity question
         self._silence_turn: Optional[int] = None  # turn index of a silence-triggered repeat / re-prompt
@@ -1637,7 +1668,7 @@ class CallSession:
             self._greet_at_delay() if self.greeting_delay is not None  # Dispatch "AI Greeting Delay"
             else self._greet_after_first_wait() if self._first_speech_mode else self._greet_if_silent())
         self._silence_task = asyncio.create_task(self._watch_silence())
-        if identity_after_greeting(self.ctx.first_message):
+        if self._identity_follows_greeting():
             self._spawn(self._ask_identity_after_pause())
         self._prewarm()
         if self.cfg.PRERENDER_FIXED_LINES:
@@ -1779,9 +1810,11 @@ class CallSession:
         if self.recording_notice_text():
             lines.append(self.recording_notice_text())
         first = (self.ctx.first_message or "").strip()
-        if "customer_name" in first and first.endswith("?") and self.identity_reask_text():
+        if self._identity_split is None and "customer_name" in first and first.endswith("?") and self.identity_reask_text():
             lines.append(self.identity_reask_text())
-        if identity_after_greeting(first) and self.identity_question_text():
+        if self._identity_split is not None and self.identity_question_text():
+            lines.append(self.identity_question_text())  # never re-asked: no re-ask line
+        elif identity_after_greeting(first) and self.identity_question_text():
             lines += [self.identity_question_text(), self.identity_reask_text()]
         if self.cfg.KEY_LINES_SCRIPTED:
             lines += list(self.key_lines())
@@ -2217,7 +2250,7 @@ class CallSession:
                 return
             # Over a time-of-day opening or its identity question any words are held (never
             # discarded, never talked over) - except do-not-call / AI questions, which interrupt.
-            held_ok = is_filler(result["text"]) or (identity_after_greeting(self.ctx.first_message)
+            held_ok = is_filler(result["text"]) or (self._identity_follows_greeting()
                                                      and not needs_script_at_opening(result["text"])
                                                      and not (self.dnc_enforced and is_do_not_call(result["text"])))
             if self.ai_busy and held_ok and self._identity_question_playing():
@@ -2417,12 +2450,17 @@ class CallSession:
 
     # ------------------------------------------------------------------ turns
     def greeting_text(self) -> str:
+        if self._identity_split is not None:  # the greeting alone; the identity question follows it
+            return opening_line(self._identity_split[0], self.ctx.variables)
         return opening_line(self.ctx.first_message or "", self.ctx.variables)
 
     def identity_reask_text(self) -> Optional[str]:
         return identity_lines(self.ctx.variables, self.ctx.identity_question, self.ctx.identity_reask)[1]
 
     def identity_question_text(self) -> Optional[str]:
+        if self._identity_split is not None:  # the opening's own question, with the opening's own title
+            q = identity_opening_text(self._identity_split[1], self.ctx.variables)
+            return render_first_message(q, self.ctx.variables) or None
         return identity_lines(self.ctx.variables, self.ctx.identity_question, self.ctx.identity_reask)[0]
 
     def _last_assistant_line(self) -> Optional[str]:
@@ -2431,10 +2469,14 @@ class CallSession:
 
     def _at_opening(self) -> bool:
         """Time-of-day opening spoken, identity question not asked yet."""
-        if self._identity_asked or not identity_after_greeting(self.ctx.first_message):
+        if self._identity_asked or not self._identity_follows_greeting():
             return False
         last = self._last_assistant_line()
         return bool(last and last.startswith(self.greeting_text()))
+
+    def _identity_follows_greeting(self) -> bool:
+        """The identity question is its own line after the greeting: a time-of-day opening, or a split identity opening."""
+        return self._identity_split is not None or identity_after_greeting(self.ctx.first_message)
 
     def _should_ask_identity(self, text: str) -> bool:
         """Anything the customer says to the time-of-day opening (any word, any language) is
@@ -2472,6 +2514,8 @@ class CallSession:
         """Only once, only right after the identity question - the opening line
         ("Hi, is this {{customer_name}}?") or IDENTITY_QUESTION after a time-of-day
         opening - and only when the reply is nothing but a greeting."""
+        if self._identity_split is not None:
+            return False  # the identity question is asked once, never again
         greeting_only = is_greeting_only(text) or (self._focus_enforce and vf.is_lone_filler(text))  # "ம்" too
         if self._identity_reasked or self.identity_reask_text() is None or not greeting_only:
             return False
@@ -2488,7 +2532,7 @@ class CallSession:
         question, re-ask) and no other reply is being prepared, i.e. it is busy only because
         that line is playing. A "Yes" / "Hello" said over it is the answer, not filler."""
         first = (self.ctx.first_message or "").strip()
-        new_opening = identity_after_greeting(first)
+        new_opening = self._identity_follows_greeting()
         if not new_opening and ("customer_name" not in first or not first.endswith("?")):
             return False
         if self._turn_task is not None and not self._turn_task.done():
@@ -2687,7 +2731,8 @@ class CallSession:
     def _identity_silence_active(self) -> bool:
         """The system's identity question (time-of-day opening) was the last line, the customer
         has not spoken since, and the repeat / re-prompt have not both been used."""
-        if (not identity_after_greeting(self.ctx.first_message) or not self._identity_asked
+        if (self._identity_split is not None  # silence after it: the normal re-prompt, then the closing
+                or not identity_after_greeting(self.ctx.first_message) or not self._identity_asked
                 or self._identity_silence_over or self._silence_prompts > 0):
             return False
         last = self._last_assistant_line()
@@ -2886,6 +2931,8 @@ class CallSession:
                     elif self._should_ask_identity(text):
                         st.scripted = self.identity_question_text()
                         self._identity_asked = True
+                        if self._identity_split is not None:  # a pickup sound ("Hello", "ஆ"): never an answer
+                            st.record_user, self._pending_user_text = False, ""
                     elif self._should_reask_identity(text):
                         st.scripted = self.identity_reask_text()
                         self._identity_reasked = True
