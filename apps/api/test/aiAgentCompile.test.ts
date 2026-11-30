@@ -574,7 +574,8 @@ describe("Tamil 6 (2026-11-28): the agent's own fixed lines (callLines) - Tamil 
     expect(compileAgentFlow(input("ta")).autonomous).not.toHaveProperty("lines");
   });
 
-  it.each(["en", "hi", "kn"] as const)("%s: no such fields - lines sent anyway change nothing", (language) => {
+  // English has them since 2026-11-30 (see "English agent-only"); the other languages still don't.
+  it.each(["hi", "kn"] as const)("%s: no such fields - lines sent anyway change nothing", (language) => {
     expect(compileAgentFlow(input(language, { agent: agent({ callLines: LINES }) }))).toEqual(compileAgentFlow(input(language)));
   });
 });
@@ -840,7 +841,7 @@ describe("identity opening (2026-11-27): only an agent that switches it on, Tami
     expect(compileAgentFlow(input("ta")).autonomous).not.toHaveProperty("fixed_greeting");
   });
 
-  it.each(["en", "hi", "kn"] as const)("%s has no identity opening: switching it on changes nothing", (language) => {
+  it.each(["hi", "kn"] as const)("%s has no identity opening: switching it on changes nothing", (language) => {
     expect(withIt(language)).toEqual(compileAgentFlow(input(language)));
   });
 
@@ -879,7 +880,7 @@ describe("identity opening (2026-11-27): only an agent that switches it on, Tami
       expect(() => withIt("ta", long)).toThrow(/greeting and identity question.*300 characters/);
     });
 
-    it.each(["en", "hi", "kn"] as const)("%s: typed text changes nothing", (language) => {
+    it.each(["hi", "kn"] as const)("%s: typed text changes nothing", (language) => {
       expect(withIt(language, { identityText: { greeting: GREETING, question: QUESTION } })).toEqual(compileAgentFlow(input(language)));
     });
   });
@@ -908,7 +909,7 @@ describe("identity text checks (aiAgentIdentityTextIssue)", () => {
     expect(AI_AGENT_IDENTITY_OPENINGS.ta).toBe(
       "Hello. {{time_greeting}}, {{title_to_use}}. நான் {agent}, {company}-ல இருந்து பேசுறேன். Am I speaking with {{customer_name}}, {{title_to_use}}?",
     );
-    expect(Object.keys(AI_AGENT_IDENTITY_OPENINGS)).toEqual(["ta"]);
+    expect(Object.keys(AI_AGENT_IDENTITY_OPENINGS)).toEqual(["ta", "en"]); // English since 2026-11-30
   });
 });
 

@@ -12,7 +12,10 @@ The compiled flow itself is untouched (it stays the transport and the agent row'
 
 llm_service.agent_only_system_prompt then adds the technical rules, the data and Knowledge, and SAFETY_LOCK last.
 Off, or any other language: nothing here is used, and every prompt is byte for byte as before
-(tests/test_agent_only_off.py)."""
+(tests/test_agent_only_off.py).
+
+ENGLISH_AGENT_ONLY (2026-11-30): the same on an English backend (CALL_LANGUAGE=en), with English fixed lines
+(LINE_DEFAULTS_EN, LLM_RETRY_LINE_EN) and English refusal reasons. Everything Tamil above is unchanged."""
 from __future__ import annotations
 
 import re
@@ -63,12 +66,29 @@ LINE_DEFAULTS: Dict[str, str] = {
 # Awaiting the user's review, like the defaults above.
 LLM_RETRY_LINE = "மன்னிக்கவும், ஒரு நிமிஷம், நீங்க சொன்னதை இன்னொரு தடவை சொல்லுவீங்களா?"
 
+# English (ENGLISH_AGENT_ONLY, 2026-11-30): what an empty English agent field says (Dispatch shows the same text as
+# the placeholder: AI_AGENT_CALL_LINE_DEFAULTS.en). Written after the user's Tamil lines; awaiting the user's review.
+LINE_DEFAULTS_EN: Dict[str, str] = {
+    "dnc": "Understood, we will not call you again, and your request has been recorded.",
+    "silence_reprompt": "Hello, can you hear me?",
+    "silence_closing": "I can't hear a reply, thank you for your time, have a nice day.",
+    "unheard": "Sorry, I didn't hear that clearly, could you say it once more?",
+    "failure_close": "Sorry, because of a technical problem I have to end this call here, have a nice day.",
+}
+LLM_RETRY_LINE_EN = "Sorry, could you please say that once more?"
+
 NO_AGENT_FLOW = ("This Tamil voice backend calls with a published Autonomous AI Agent only (TAMIL_AGENT_ONLY) - "
                  "pick an AI Agent; Call Flows, Guided agents and the default agent are not used")
 NOT_AN_AGENT = ("This flow is not an Autonomous AI Agent's - Tamil calls use a published AI Agent only "
                 "(TAMIL_AGENT_ONLY)")
 REPUBLISH = ("This AI agent was published before the current compiler - publish the agent again, then call "
              "(TAMIL_AGENT_ONLY)")
+NO_AGENT_FLOW_EN = ("This English voice backend calls with a published Autonomous AI Agent only (ENGLISH_AGENT_ONLY) - "
+                    "pick an AI Agent; Call Flows, Guided agents and the default agent are not used")
+NOT_AN_AGENT_EN = ("This flow is not an Autonomous AI Agent's - English calls use a published AI Agent only "
+                   "(ENGLISH_AGENT_ONLY)")
+REPUBLISH_EN = ("This AI agent was published before the current compiler - publish the agent again, then call "
+                "(ENGLISH_AGENT_ONLY)")
 
 # The compiler's agent block (aiAgentCompile.agentBlock): the objective is the text between these two.
 _OBJECTIVE_RE = re.compile(r"\*\*Calling objective:\*\* (.*?)\n\nYou are having a real conversation\.", re.S)
@@ -76,8 +96,31 @@ _INSTRUCTION_BLOCK_RE = re.compile(r"^ai_instructions(?:_\d+)?$")
 
 
 def enabled(cfg: Settings) -> bool:
-    """The switch, on a Tamil backend only."""
+    """The switch: TAMIL_AGENT_ONLY on a Tamil backend, ENGLISH_AGENT_ONLY on an English backend."""
+    if cfg.call_language == "en":
+        return bool(getattr(cfg, "ENGLISH_AGENT_ONLY", False))
     return bool(cfg.TAMIL_AGENT_ONLY) and cfg.call_language == "ta"
+
+
+def _english(language: Optional[str]) -> bool:
+    return (language or "").split("-")[0].strip().lower() == "en"
+
+
+def line_defaults(language: Optional[str] = "ta") -> Dict[str, str]:
+    """The fixed lines an empty agent field falls back to: English on an English call, else Tamil (as before)."""
+    return LINE_DEFAULTS_EN if _english(language) else LINE_DEFAULTS
+
+
+def llm_retry_line(language: Optional[str] = "ta") -> str:
+    return LLM_RETRY_LINE_EN if _english(language) else LLM_RETRY_LINE
+
+
+def no_agent_flow(language: Optional[str] = "ta") -> str:
+    return NO_AGENT_FLOW_EN if _english(language) else NO_AGENT_FLOW
+
+
+def switch_name(language: Optional[str] = "ta") -> str:
+    return "ENGLISH_AGENT_ONLY" if _english(language) else "TAMIL_AGENT_ONLY"
 
 
 def _instructions(flow: CallFlow) -> str:
@@ -109,21 +152,22 @@ def agent_prompt(flow: CallFlow) -> str:
     return text
 
 
-def refusal(flow: CallFlow) -> Optional[str]:
+def refusal(flow: CallFlow, language: Optional[str] = "ta") -> Optional[str]:
     """Why this flow can't make the call, or None."""
+    english = _english(language)
     a = flow.autonomous
     if a is None:
-        return NOT_AN_AGENT
+        return NOT_AN_AGENT_EN if english else NOT_AN_AGENT
     if not (a.natural_lines and a.instructions_lead):
-        return REPUBLISH
+        return REPUBLISH_EN if english else REPUBLISH
     try:
         agent_prompt(flow)
     except ValueError:
-        return REPUBLISH
+        return REPUBLISH_EN if english else REPUBLISH
     return None
 
 
-def own_lines(flow: CallFlow) -> Dict[str, str]:
-    """The call's fixed lines: the agent's typed ones, else the defaults."""
+def own_lines(flow: CallFlow, language: Optional[str] = "ta") -> Dict[str, str]:
+    """The call's fixed lines: the agent's typed ones, else the defaults (English on an English call)."""
     typed = flow.autonomous.lines.model_dump(exclude_none=True) if flow.autonomous and flow.autonomous.lines else {}
-    return {**LINE_DEFAULTS, **{k: v for k, v in typed.items() if v and v.strip()}}
+    return {**line_defaults(language), **{k: v for k, v in typed.items() if v and v.strip()}}

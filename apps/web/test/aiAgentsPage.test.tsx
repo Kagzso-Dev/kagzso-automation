@@ -16,17 +16,19 @@ const posts: { url: string; body: Record<string, unknown> }[] = [];
 const RETIRED = ["categoryId", "customCategory", "industryId", "customIndustry", "businessName"];
 let flowItems: unknown[] = [];
 let hideTamil = false; // HIDE_TAMIL_CALL_FLOWS as the API reports it
+let hideEnglish = false; // HIDE_ENGLISH_CALL_FLOWS as the API reports it
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
 beforeEach(() => {
   posts.length = 0;
   flowItems = [];
   hideTamil = false;
+  hideEnglish = false;
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init: { method?: string; body?: string } = {}) => {
       if (url === "/api/ai-calls/config") {
-        return json({ enabled: true, configured: true, canStart: true, flowEditor: true, hideTamilCallFlows: hideTamil, languages: [{ code: "ta", name: "Tamil", configured: true, enabled: true }] });
+        return json({ enabled: true, configured: true, canStart: true, flowEditor: true, hideTamilCallFlows: hideTamil, hideEnglishCallFlows: hideEnglish, languages: [{ code: "ta", name: "Tamil", configured: true, enabled: true }] });
       }
       if (url.startsWith("/api/ai-agents/library")) throw new Error("the form must not load the industry library");
       if (url.startsWith("/api/call-flows")) return json({ items: flowItems });
@@ -186,7 +188,7 @@ describe("AI Agents page", () => {
     await waitFor(() => expect(posts).toHaveLength(1));
     expect((posts[0]!.body.agent as Record<string, unknown>).identityOpening).toBe(true);
     cleanup();
-    page("en");
+    page("hi"); // English has its own since 2026-11-30 (see "English agent settings")
     fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
     expect(screen.queryByRole("checkbox", { name: /fixed identity greeting/ })).toBeNull();
   });
@@ -370,7 +372,7 @@ describe("Tamil agent fixed lines and HIDE_TAMIL_CALL_FLOWS (2026-11-28)", () =>
     expect((screen.getByRole("button", { name: "Create AI agent" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it.each(["en", "hi", "kn"] as const)("%s: no such fields", async (language) => {
+  it.each(["hi", "kn"] as const)("%s: no such fields", async (language) => {
     page(language);
     fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
     for (const l of LABELS) expect(screen.queryByRole("textbox", { name: l })).toBeNull();
@@ -387,5 +389,45 @@ describe("Tamil agent fixed lines and HIDE_TAMIL_CALL_FLOWS (2026-11-28)", () =>
     cleanup();
     form({ ...oldAgent("ta"), mode: "guided", guidedFlowId: "flow1" } as AiAgentView, "ta");
     expect(await screen.findByRole("button", { name: /Guided \(existing Call Flow\)/ })).toBeTruthy(); // never converted
+  });
+
+  it("English agent settings (2026-11-30): the five fields with English defaults; Tamil script refused; a typed line is sent", async () => {
+    page("en");
+    fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+    const defaults = AI_AGENT_CALL_LINE_DEFAULTS.en!;
+    const boxes = LABELS.map((l) => screen.getByRole("textbox", { name: l }) as HTMLInputElement);
+    expect(boxes.map((b) => b.placeholder)).toEqual(AI_AGENT_CALL_LINE_KEYS.map((k) => defaults[k]));
+    fireEvent.change(field("Agent name"), { target: { value: "Sara" } });
+    fireEvent.change(field("Calling objective"), { target: { value: "Introduce AI and automation." } });
+    const create = screen.getByRole("button", { name: "Create AI agent" }) as HTMLButtonElement;
+    fireEvent.change(boxes[2]!, { target: { value: "சரி, நன்றி." } });
+    expect(await screen.findByText("Write it in English letters")).toBeTruthy();
+    expect(create.disabled).toBe(true);
+    fireEvent.change(boxes[2]!, { target: { value: "" } });
+    fireEvent.change(boxes[0]!, { target: { value: "Okay, we will never call you again." } });
+    await waitFor(() => expect(create.disabled).toBe(false));
+    fireEvent.click(create);
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect((posts[0]!.body.agent as Record<string, unknown>).callLines).toEqual({ silenceClosing: "", dncReply: "Okay, we will never call you again." }); // blank = default
+  });
+
+  it("English agent settings: the identity greeting switch, off by default, with the English line it would say", async () => {
+    page("en");
+    fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
+    const box = screen.getByRole("checkbox", { name: /Open every call with the fixed identity greeting/ }) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect(
+      screen.getByText(/Hello\. Good morning, Sir\. My name is Thaara, calling from Kagzso Technology Services\. Am I speaking with Kumar, Sir\?/),
+    ).toBeTruthy();
+    expect(screen.queryByRole("checkbox", { name: /Speak only/ })).toBeNull(); // Tamil only
+  });
+
+  it("HIDE_ENGLISH_CALL_FLOWS on: a saved Autonomous English agent has no Guided button; a Tamil one keeps both", async () => {
+    hideEnglish = true;
+    form({ ...oldAgent("en"), mode: "autonomous" } as AiAgentView, "en");
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Guided \(existing Call Flow\)/ })).toBeNull());
+    cleanup();
+    form({ ...oldAgent("ta"), mode: "autonomous" } as AiAgentView, "ta");
+    expect(await screen.findByRole("button", { name: /Guided \(existing Call Flow\)/ })).toBeTruthy(); // Tamil: its own switch
   });
 });

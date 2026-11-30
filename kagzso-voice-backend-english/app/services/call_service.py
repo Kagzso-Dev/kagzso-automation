@@ -907,10 +907,12 @@ async def start_outbound_call(db: AsyncSession, req: OutboundCallRequest, cfg: S
     time_limit: Optional[int] = None
     flow_voice: Optional[str] = None  # the voice picked in the call flow (wins over SARVAM_TTS_SPEAKER)
     guided = guided_call.guided_requested(req.flow, req.flow_schema)
-    agent_only = tao.enabled(cfg)  # TAMIL_AGENT_ONLY: a published Autonomous AI Agent or nothing
+    # TAMIL_AGENT_ONLY (Tamil) / ENGLISH_AGENT_ONLY (English): a published Autonomous AI Agent or nothing
+    agent_only = tao.enabled(cfg)
     if agent_only and (guided or req.flow_id is None):
-        log.warning("Call refused (TAMIL_AGENT_ONLY): %s", "a Guided flow" if guided else "no AI agent flow")
-        raise CallError(409, tao.NO_AGENT_FLOW, "agent_only")
+        log.warning("Call refused (%s): %s", tao.switch_name(cfg.call_language),
+                    "a Guided flow" if guided else "no AI agent flow")
+        raise CallError(409, tao.no_agent_flow(cfg.call_language), "agent_only")
     if guided:
         # A guided flow runs exactly the version sent, or the call is refused - never another flow or agent.
         try:
@@ -947,8 +949,9 @@ async def start_outbound_call(db: AsyncSession, req: OutboundCallRequest, cfg: S
             flow_vars = {"flow_id": req.flow_id, "flow_version": str(req.flow_version), "flow_fallback": exc.reason}
             flow_event = ("flow:fallback", {**flow_vars, "agent_id": agent.id, "errors": exc.errors[:5]})
         else:
-            if agent_only and (reason := tao.refusal(resolved.flow)):
-                log.warning("Call flow %s v%s refused (TAMIL_AGENT_ONLY): %s", req.flow_id, req.flow_version, reason)
+            if agent_only and (reason := tao.refusal(resolved.flow, cfg.call_language)):
+                log.warning("Call flow %s v%s refused (%s): %s", req.flow_id, req.flow_version,
+                            tao.switch_name(cfg.call_language), reason)
                 raise CallError(409, reason, "agent_only")
             agent = resolved.agent
             flow_voice = offered_voice(resolved.flow.voice_id)
@@ -1004,7 +1007,7 @@ async def start_outbound_call(db: AsyncSession, req: OutboundCallRequest, cfg: S
                 flow_vars["flow_training"] = training
             if agent_only:
                 # The agent's own prompt and fixed lines; nothing the flow's blocks or base lines say is used.
-                lines = tao.own_lines(resolved.flow)
+                lines = tao.own_lines(resolved.flow, cfg.call_language)
                 # (The flow's identity question / re-ask go; the agent's own identity opening stays: it is its greeting.)
                 for key in [k for k in flow_vars if k.startswith(("flow_key_", "flow_identity_"))
                             and k != IDENTITY_OPENING_VARIABLE] + ["flow_recording_notice"]:
@@ -1841,7 +1844,7 @@ class CallSession:
         if self.dnc_enforced and self.ctx.dnc_line:
             lines.append(self.ctx.dnc_line)
         if self.ctx.agent_only:  # the agent's own "didn't hear" and failure lines
-            lines += [self.ctx.unheard_line, self.ctx.failure_close, tao.LLM_RETRY_LINE]
+            lines += [self.ctx.unheard_line, self.ctx.failure_close, tao.llm_retry_line(self.cfg.CALL_LANGUAGE)]
         if self._tuning is not None and not self.ctx.natural_lines:  # an agent answers a sound in its own words
             lines += list(self._tuning.rules.checkin_lines)  # ready to play at once
         return list(dict.fromkeys(line for line in lines if line))
@@ -3525,10 +3528,10 @@ class CallSession:
         if self.ctx.agent_only:
             if not reason.startswith("stt"):  # the AI itself failed, not the customer's audio: never "didn't hear"
                 if close:  # a second failure in a row: the agent's failure close, then the call ends
-                    return self.ctx.failure_close or tao.LINE_DEFAULTS["failure_close"], True
-                return tao.LLM_RETRY_LINE, False  # once, as today: asked again before closing
+                    return self.ctx.failure_close or tao.line_defaults(self.cfg.CALL_LANGUAGE)["failure_close"], True
+                return tao.llm_retry_line(self.cfg.CALL_LANGUAGE), False  # once, as today: asked before closing
             if not close:
-                return self.ctx.unheard_line or tao.LINE_DEFAULTS["unheard"], False
+                return self.ctx.unheard_line or tao.line_defaults(self.cfg.CALL_LANGUAGE)["unheard"], False
         if close:
             return self.ctx.silence_closing or silence_closing(self.cfg.CALL_LANGUAGE), True
         return fallback_reply(self.cfg.CALL_LANGUAGE), False

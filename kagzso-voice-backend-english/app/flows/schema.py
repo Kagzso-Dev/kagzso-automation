@@ -165,9 +165,9 @@ class FlowPauses(_Strict):
 
 
 class FlowAgentLines(_Strict):
-    """A Tamil agent's own fixed lines (its form's fields, only the typed ones). Spoken word for word under
-    TAMIL_AGENT_ONLY; an absent one is the code default (tamil_agent_only.LINE_DEFAULTS). One line each, no
-    variables."""
+    """A Tamil or English agent's own fixed lines (its form's fields, only the typed ones). Spoken word for word under
+    TAMIL_AGENT_ONLY / ENGLISH_AGENT_ONLY; an absent one is the code default (tamil_agent_only.LINE_DEFAULTS /
+    LINE_DEFAULTS_EN). One line each, no variables."""
     dnc: Optional[str] = Field(None, min_length=1, max_length=200)
     silence_reprompt: Optional[str] = Field(None, min_length=1, max_length=200)
     silence_closing: Optional[str] = Field(None, min_length=1, max_length=200)

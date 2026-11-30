@@ -1,5 +1,8 @@
 // Minimal env so `src/env.ts` validates in unit tests that import domain code.
 process.env.NODE_ENV = "test";
+// HIDE_ENGLISH_CALL_FLOWS: off in tests whatever the developer's .env says (dotenv never overrides a set value);
+// the tests that need it on set it themselves.
+process.env.HIDE_ENGLISH_CALL_FLOWS = "false";
 process.env.JWT_ACCESS_SECRET ||= "test-access-secret";
 process.env.JWT_REFRESH_SECRET ||= "test-refresh-secret";
 process.env.LINK_SIGNING_SECRET ||= "test-link-secret";

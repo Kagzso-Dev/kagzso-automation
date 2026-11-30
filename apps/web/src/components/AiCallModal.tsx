@@ -20,6 +20,7 @@ import type {
   AiCallStatus,
   AiCallsConfig,
 } from "../lib/aiCalls";
+import { callFlowsHidden } from "../lib/aiCalls";
 import { initialFlowChoice, rememberedFlowChoice, rememberFlowChoice, unpublishedDraft, useCallFlows } from "../lib/callFlows";
 import { isEnglish, titleFor, useAiCallLanguage, withLanguage } from "../lib/aiCallLanguage";
 import { AI_CALL_LANGUAGE_NAMES } from "@dispatch/shared";
@@ -143,8 +144,10 @@ function SetupFlow({
   const english = isEnglish(language);
   const [flowId, setFlowIdState] = useState("");
   const flows = useCallFlows(config.flowEditor, language);
-  // HIDE_TAMIL_CALL_FLOWS: a Tamil run picks a published Autonomous AI Agent (its own flow), never a Call Flow.
-  const agentPicker = language === "ta" && !!config.hideTamilCallFlows;
+  // HIDE_TAMIL_CALL_FLOWS / HIDE_ENGLISH_CALL_FLOWS: the run picks a published Autonomous AI Agent (its own flow),
+  // never a Call Flow - and in English never the default agent either.
+  const agentPicker = callFlowsHidden(language, config);
+  const defaultAgentOffered = english && !agentPicker;
   const publishedFlows = (flows.data?.items ?? []).filter((f) => f.published && (!agentPicker || f.managedBy?.autonomous));
   const chosenFlow = publishedFlows.find((f) => f.id === flowId) ?? null;
   const pendingDraft = unpublishedDraft(chosenFlow);
@@ -281,8 +284,12 @@ function SetupFlow({
   });
 
   const languageName = AI_CALL_LANGUAGE_NAMES[language];
-  const formProblem = !english && !flowId
-    ? publishedFlows.length
+  const formProblem = !defaultAgentOffered && !flowId
+    ? english // (English only gets here with HIDE_ENGLISH_CALL_FLOWS)
+      ? publishedFlows.length
+        ? "Pick an English AI Agent below."
+        : "Publish an English AI Agent first (English → AI Agents): English calls use one only."
+      : publishedFlows.length
       ? `Pick a ${languageName} call flow below.`
       : `Publish a ${languageName} call flow first (${languageName} → Voice Call Flows): ${languageName} calls always use one.`
     : !mapping?.phone
@@ -614,7 +621,7 @@ function SetupFlow({
         <div className="mb-4 max-w-md">
           <label className="label">{agentPicker ? "AI Agent" : "Call flow"}</label>
           <select className="input" aria-label={agentPicker ? "AI Agent" : "Call flow"} value={flowId} onChange={(e) => setFlowId(e.target.value)}>
-            {english ? (
+            {defaultAgentOffered ? (
               <option value="">Default flow (server agent, not a Voice Call Flow)</option>
             ) : (
               <option value="" disabled>
@@ -632,7 +639,7 @@ function SetupFlow({
               ? "Only published Autonomous AI Agents are listed (Call Flows and Guided agents are hidden). The version is fixed when the run starts."
               : "Only published flows are listed. The version is fixed when the run starts."}
           </span>
-          {english && flowId === "" && publishedFlows.length > 0 && (
+          {defaultAgentOffered && flowId === "" && publishedFlows.length > 0 && (
             <p className="mt-1 text-xs text-warn">
               These calls won't use any flow from Voice Call Flows — pick one above to call with your edited script.
             </p>

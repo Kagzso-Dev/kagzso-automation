@@ -39,6 +39,7 @@ import { logger } from "../../logger.js";
 import { aiCallsConfig, isCallFlowEditorEnabled, voiceBackendFor } from "../../config/aiCalls.js";
 import { CallFlowError, tamilAgentOnlyReason, versionForNewRun } from "../../domain/callFlows.js";
 import { isTamilCallFlowsHidden } from "../../config/tamilCallFlows.js";
+import { isEnglishCallFlowsHidden } from "../../config/englishCallFlows.js";
 import {
   AiCallLanguageError,
   aiCallLanguageBlockedReason,
@@ -99,6 +100,7 @@ aiCallsRouter.get(
       flowEditor: isCallFlowEditorEnabled(),
       // HIDE_TAMIL_CALL_FLOWS: Tamil pages hide Voice Call Flows, Guided mode and the flow picker (agents instead).
       hideTamilCallFlows: isTamilCallFlowsHidden(),
+      hideEnglishCallFlows: isEnglishCallFlowsHidden(),
       testCallNumbers: isCallFlowEditorEnabled() && (req.user?.role === "ADMIN" || req.user?.role === "EDITOR") ? aiCallsConfig.flowTestNumbers.map(maskPhone) : [],
       languages,
       // Settings → AI agent instructions length: the agent form's counter and box, and the Settings field's bounds.
@@ -172,6 +174,11 @@ export async function planAndStartAiCallRun(
   } else if (language !== DEFAULT_AI_CALL_LANGUAGE) {
     const name = AI_CALL_LANGUAGE_NAMES[language];
     throw badRequest(`Pick a ${name} call flow — ${name} calls always use one (publish one in ${name} → Voice Call Flows)`);
+  } else if (isEnglishCallFlowsHidden()) {
+    // HIDE_ENGLISH_CALL_FLOWS: an English run without a flow would call as the default agent - refused instead
+    // (off: not asked, the default agent as before).
+    const agentOnly = await tamilAgentOnlyReason(null, language);
+    if (agentOnly) throw badRequest(agentOnly);
   }
 
   const plan = planAiCallRun(body, {

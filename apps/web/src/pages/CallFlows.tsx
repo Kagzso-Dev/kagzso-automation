@@ -125,6 +125,15 @@ export function CallFlowsPage() {
       </div>
     );
   }
+  if (language === "en" && config.data?.hideEnglishCallFlows) {
+    // HIDE_ENGLISH_CALL_FLOWS: likewise for English - hidden, never deleted.
+    return (
+      <div>
+        <PageHeader title={titleFor("Call Flows", language)} />
+        <EmptyState>English calls use AI Agents only. Voice Call Flows are hidden for English (HIDE_ENGLISH_CALL_FLOWS).</EmptyState>
+      </div>
+    );
+  }
   if (!enabled) {
     return (
       <div>

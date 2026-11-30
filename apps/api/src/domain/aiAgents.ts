@@ -9,8 +9,10 @@ import { Prisma, type AiAgent, type AiAgentKnowledgeItem } from "@prisma/client"
 import {
   AI_AGENT_DEFAULTS,
   AI_AGENT_CALL_LINE_KEYS,
+  AI_AGENT_CALL_LINE_LABELS,
   AI_AGENT_IDENTITY_TEXT_KEYS,
   AI_KNOWLEDGE_MAX_APPROVED,
+  aiAgentCallLineIssue,
   aiAgentCallLinesSupported,
   aiAgentIdentityOpeningSupported,
   aiAgentPureLanguageSupported,
@@ -28,6 +30,7 @@ import {
   type CallFlowDefinition,
 } from "@dispatch/shared";
 import { isTamilCallFlowsHidden } from "../config/tamilCallFlows.js";
+import { isEnglishCallFlowsHidden } from "../config/englishCallFlows.js";
 import { prisma } from "../prisma.js";
 import { aiAgentCompilerVersion, compileAgentFlow, type CompileKnowledgeItem } from "./aiAgentCompile.js";
 import { itemIssues, type Extraction } from "./aiAgentKnowledge.js";
@@ -109,7 +112,7 @@ async function savePureLanguage(agentId: string, language: AiCallLanguage, on: b
 }
 
 /**
- * A Tamil agent's own fixed lines (callLines): in Settings as { key: text } with only the typed ones; absent = none,
+ * A Tamil or English agent's own fixed lines (callLines): in Settings as { key: text } with only the typed ones; absent = none,
  * so every line is the voice backend's default. Only a language in AI_AGENT_CALL_LINE_LANGUAGES has them.
  */
 const callLinesKey = (agentId: string) => `aiAgentCallLines:${agentId}`;
@@ -128,6 +131,17 @@ async function agentCallLines(a: AiAgent): Promise<AiAgentCallLines> {
   if (!aiAgentCallLinesSupported(aiCallLanguage.parse(a.language))) return {};
   const saved = await getSetting<unknown>(callLinesKey(a.id), {});
   return typedCallLines(saved && typeof saved === "object" ? (saved as AiAgentCallLines) : {});
+}
+
+/**
+ * The lines' script, which aiAgentInput can't check (it doesn't know the language): English letters for an English
+ * agent (2026-11-30), Tamil script for every other language, exactly as aiAgentInput checked it before.
+ */
+function checkCallLineScript(language: AiCallLanguage, lines: AiAgentCallLines | undefined): void {
+  for (const key of AI_AGENT_CALL_LINE_KEYS) {
+    const issue = aiAgentCallLineIssue(lines?.[key] ?? "", language === "en" ? "en" : "ta");
+    if (issue) throw new AiAgentError(`${AI_AGENT_CALL_LINE_LABELS[key]}: ${issue}`, 400);
+  }
 }
 
 /** Left out (an older client) = unchanged; all blank, or a language without them, removes them. */
@@ -278,6 +292,10 @@ function noNewGuided(language: AiCallLanguage, mode: AiAgentConfig["mode"], befo
   if (language === "ta" && mode === "guided" && before !== "GUIDED" && isTamilCallFlowsHidden()) {
     throw new AiAgentError("Guided mode is hidden for Tamil agents (HIDE_TAMIL_CALL_FLOWS) — use Autonomous", 400);
   }
+  // HIDE_ENGLISH_CALL_FLOWS (2026-11-30): the same for English agents.
+  if (language === "en" && mode === "guided" && before !== "GUIDED" && isEnglishCallFlowsHidden()) {
+    throw new AiAgentError("Guided mode is hidden for English agents (HIDE_ENGLISH_CALL_FLOWS) — use Autonomous", 400);
+  }
 }
 
 export async function listAgents(language: AiCallLanguage): Promise<AiAgentView[]> {
@@ -297,6 +315,7 @@ export async function createAgent(
 ): Promise<AiAgentView> {
   await checkRefs(c, language);
   noNewGuided(language, c.mode, null);
+  checkCallLineScript(language, c.callLines);
   const voice = await voiceData(c.voiceId, null, language, lookupVoice);
   const a = await prisma.aiAgent.create({ data: { ...rowData(c), ...voice, language, createdById: user.id, createdByEmail: user.email } });
   await setSetting(voiceSpeedKey(a.id), c.voiceSpeed);
@@ -313,6 +332,7 @@ export async function updateAgent(id: string, c: AiAgentConfig, lookupVoice: Age
   const language = aiCallLanguage.parse(before.language);
   await checkRefs(c, language);
   noNewGuided(language, c.mode, before.mode);
+  checkCallLineScript(language, c.callLines);
   // The backend is asked only when the voice changed: saving other settings never needs it.
   const voice = await voiceData(c.voiceId, before.voiceId ?? null, language, lookupVoice);
   const a = await prisma.aiAgent.update({ where: { id }, data: { ...rowData(c), ...voice } });

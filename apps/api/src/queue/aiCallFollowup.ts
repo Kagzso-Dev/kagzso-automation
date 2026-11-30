@@ -15,6 +15,7 @@ import { aiCallsConfig } from "../config/aiCalls.js";
 import { callsCountedTowardDailyCap, loadDoNotCallPhones } from "../domain/aiCalls.js";
 import { aiCallLanguageBlockedReason, asAiCallLanguage, languageName, runInProgressReason } from "../domain/aiCallLanguages.js";
 import { agentCallAgainTarget, agentVersionForCallAgain, flowVersionForCallAgain, tamilAgentOnlyReason } from "../domain/callFlows.js";
+import { isEnglishCallFlowsHidden } from "../config/englishCallFlows.js";
 import { addCustomerEvent } from "../domain/aiCallFollowups.js";
 import { linkCustomersToRun } from "../domain/aiCallCustomerSync.js";
 import { isHardStopEnabled } from "../config/hardStop.js";
@@ -63,7 +64,14 @@ export async function processAiCallFollowup(payload: Record<string, unknown>): P
   } else {
     // English: a follow-up from an AI Agent's call calls again with that agent's published version; any other (Nila,
     // an ordinary Call Flow, a manual follow-up) with the default agent, exactly as before.
-    flowVersionId = (await agentVersionForCallAgain(f.sourceCallLogId))?.id ?? null;
+    const version = await agentVersionForCallAgain(f.sourceCallLogId);
+    flowVersionId = version?.id ?? null;
+    // HIDE_ENGLISH_CALL_FLOWS: an English follow-up calls again with an Autonomous AI Agent only - never the default
+    // agent or a Call Flow in its place. Off: not even asked, exactly as before.
+    if (isEnglishCallFlowsHidden()) {
+      const agentOnly = await tamilAgentOnlyReason(version?.flowId ?? null, language);
+      if (agentOnly) return fail(f.id, c.id, "FAILED", agentOnly);
+    }
   }
 
   // One run at a time, one language at a time (same rule as the Start button): wait for the current one.

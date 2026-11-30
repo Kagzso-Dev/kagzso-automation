@@ -910,6 +910,9 @@ AGENT_ONLY_LANGUAGE_RULES = """
 - This is a Tamil call: reply in Tamil unless your instructions say otherwise.
 - Write Tamil words in Tamil script. Write every English word you use in English (Latin) letters exactly as spelled in English. NEVER transliterate English words into Tamil script.
 - Write numbers, times and dates as spoken Tamil words."""
+# ENGLISH_AGENT_ONLY (2026-11-30): an English agent call's language rule instead of the Tamil ones above.
+AGENT_ONLY_LANGUAGE_RULES_EN = """
+- This is an English call: reply in simple, natural spoken English, in English letters, unless your instructions say otherwise."""
 
 
 def agent_only_system_prompt(agent_prompt: str, variables: Mapping[str, Optional[str]], language: Optional[str] = None,
@@ -955,11 +958,15 @@ def agent_only_system_prompt(agent_prompt: str, variables: Mapping[str, Optional
     if again:
         data["call_again"] = again
     rules += (CUSTOMER_HISTORY_RULES if calls else CUSTOMER_NO_HISTORY_RULE) + (CALL_AGAIN_RULE if again else "")
+    english = (lang or "").split("-")[0].strip().lower() == "en"  # ENGLISH_AGENT_ONLY
     if "kagzso" in agent_prompt.lower():  # only an agent calling for Kagzso: how its name is written and said
         rules += (f"\n- The company name is spelled Kagzso but pronounced \"Kexo\". Whenever you say it, write it "
-                  f"exactly as {brand_spoken(lang)}.") + BRAND_REST_RULES.get("ta", "")
-    language_rules = (language_instruction(lang, "pure") if variables.get("flow_language_style") == "pure"
-                      else AGENT_ONLY_LANGUAGE_RULES)  # "Speak only Tamil" is the agent's own setting
+                  f"exactly as {brand_spoken(lang)}.") + ("" if english else BRAND_REST_RULES.get("ta", ""))
+    if english:
+        language_rules = AGENT_ONLY_LANGUAGE_RULES_EN
+    else:
+        language_rules = (language_instruction(lang, "pure") if variables.get("flow_language_style") == "pure"
+                          else AGENT_ONLY_LANGUAGE_RULES)  # "Speak only Tamil" is the agent's own setting
     return (
         rendered + AGENT_ONLY_TECH_RULES
         + (INTERNALS_RULES if default_settings.SAFETY_NO_INTERNALS else "")

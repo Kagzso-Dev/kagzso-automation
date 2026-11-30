@@ -17,6 +17,7 @@ import {
   type CallFlowDefinition,
 } from "@dispatch/shared";
 import { isTamilCallFlowsHidden } from "../config/tamilCallFlows.js";
+import { isEnglishCallFlowsHidden } from "../config/englishCallFlows.js";
 import { prisma } from "../prisma.js";
 import type { PinnedFlow } from "../services/voiceBackend.js";
 import { asAiCallLanguage } from "./aiCallLanguages.js";
@@ -227,12 +228,16 @@ export async function agentCallAgainTarget(
  * exactly as before.
  */
 export async function tamilAgentOnlyReason(flowId: string | null | undefined, language: AiCallLanguage): Promise<string | null> {
-  if (language !== "ta" || !isTamilCallFlowsHidden()) return null;
+  // HIDE_ENGLISH_CALL_FLOWS (2026-11-30): the same rule for an English call.
+  const english = language === "en" && isEnglishCallFlowsHidden();
+  if (!english && (language !== "ta" || !isTamilCallFlowsHidden())) return null;
   const agent = flowId
     ? await prisma.aiAgent.findFirst({ where: { callFlowId: flowId, language, archivedAt: null, mode: "AUTONOMOUS" }, select: { id: true } })
     : null;
-  return agent
-    ? null
+  if (agent) return null;
+  return english
+    ? "English calls use a published Autonomous AI Agent only (HIDE_ENGLISH_CALL_FLOWS) — pick one of the AI Agents. " +
+        "Call Flows and Guided agents are not used."
     : "Tamil calls use a published Autonomous AI Agent only (HIDE_TAMIL_CALL_FLOWS) — pick one of the AI Agents. " +
         "Call Flows and Guided agents are not used.";
 }

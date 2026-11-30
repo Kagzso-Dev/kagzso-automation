@@ -381,6 +381,11 @@ class Settings(BaseSettings):
     # includes TAMIL_AGENT_IGNORE_CALL_FLOWS. Off (default) = as before. Only a Tamil backend (CALL_LANGUAGE=ta) reads
     # it; turned on only in .env.ta.
     TAMIL_AGENT_ONLY: bool = False
+    # The same for English AI Agent calls (2026-11-30): an English backend (CALL_LANGUAGE=en) dials nothing but a
+    # published Autonomous AI Agent's flow, from the agent's own settings only, with the same safety lock and the
+    # agent's own English fixed lines (else tamil_agent_only.LINE_DEFAULTS_EN). Never a Call Flow, Guided flow or the
+    # default agent. Off (default) = as before. Only an English backend reads it; a Tamil backend ignores it.
+    ENGLISH_AGENT_ONLY: bool = False
     # Plivo answering-machine detection (async); voicemail -> hang up, outcome=voicemail.
     PLIVO_MACHINE_DETECTION: bool = True
     # Plivo's "machine" verdict sometimes fires on a person saying "Hello? Hello?". Before hanging up,

@@ -205,8 +205,8 @@ export const AI_AGENT_CALL_LINE_LABELS: Record<AiAgentCallLineKey, string> = {
   unheard: "Didn't hear (words lost)",
   failureClose: "Technical-failure close",
 };
-/** The languages whose agents have these fields. */
-export const AI_AGENT_CALL_LINE_LANGUAGES: readonly AiCallLanguage[] = ["ta"];
+/** The languages whose agents have these fields (English since 2026-11-30, spoken under ENGLISH_AGENT_ONLY). */
+export const AI_AGENT_CALL_LINE_LANGUAGES: readonly AiCallLanguage[] = ["ta", "en"];
 export function aiAgentCallLinesSupported(language: AiCallLanguage): boolean {
   return AI_AGENT_CALL_LINE_LANGUAGES.includes(language);
 }
@@ -223,18 +223,35 @@ export const AI_AGENT_CALL_LINE_DEFAULTS: Partial<Record<AiCallLanguage, Record<
     unheard: "மன்னிக்கவும், நீங்க சொன்னது சரியா கேக்கல, கொஞ்சம் திரும்ப சொல்லுவீங்களா?",
     failureClose: "மன்னிக்கவும், ஒரு technical பிரச்சனையால இந்த call-ஐ முடிக்கிறேன், உங்க நேரத்துக்கு நன்றி.",
   },
+  // English (2026-11-30): identical to the voice backend's LINE_DEFAULTS_EN (tamil_agent_only.py); awaiting review.
+  en: {
+    dncReply: "Understood, we will not call you again, and your request has been recorded.",
+    silenceReprompt: "Hello, can you hear me?",
+    silenceClosing: "I can't hear a reply, thank you for your time, have a nice day.",
+    unheard: "Sorry, I didn't hear that clearly, could you say it once more?",
+    failureClose: "Sorry, because of a technical problem I have to end this call here, have a nice day.",
+  },
 };
 
 const TAMIL_LETTER_RE = /[஀-௿]/u;
 // A sentence end (. ? ! ।) with more text after it: a second sentence.
 const SECOND_SENTENCE_RE = /[.?!।]+["')\]]?\s+\S/u;
 
-/** Why a typed line can't be used, or null. Empty is fine (the default is spoken). */
-export function aiAgentCallLineIssue(text: string): string | null {
+// A letter of any script but Latin: an English line is written in English letters.
+const NON_LATIN_LETTER_RE = /(?![\p{Script=Latin}])\p{L}/u;
+
+/**
+ * Why a typed line can't be used, or null. Empty is fine (the default is spoken). The script follows the agent's
+ * language: Tamil script for Tamil (the default, as before), English letters for English. `null`: no script check
+ * (aiAgentInput, which doesn't know the language; the API and the form check the script with the language).
+ */
+export function aiAgentCallLineIssue(text: string, language: AiCallLanguage | null = "ta"): string | null {
   const t = text.trim();
   if (!t) return null;
   if (t.length > AI_AGENT_CALL_LINE_MAX) return `At most ${AI_AGENT_CALL_LINE_MAX} characters`;
-  if (!TAMIL_LETTER_RE.test(t)) return "Write it in Tamil script";
+  if (language === "en") {
+    if (NON_LATIN_LETTER_RE.test(t)) return "Write it in English letters";
+  } else if (language !== null && !TAMIL_LETTER_RE.test(t)) return "Write it in Tamil script";
   if (SECOND_SENTENCE_RE.test(t)) return "One sentence only";
   if (/\{\{|\}\}|\[\[|\]\]/.test(t)) return "No {{ }} or [[ ]] markers";
   return null;
@@ -362,7 +379,8 @@ export const aiAgentInput = z
       if (issue) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["identityText", key], message: issue });
     }
     for (const key of AI_AGENT_CALL_LINE_KEYS) {
-      const issue = aiAgentCallLineIssue(a.callLines?.[key] ?? "");
+      // The script is the language's (checked with it by the API and the form); the rest is the same everywhere.
+      const issue = aiAgentCallLineIssue(a.callLines?.[key] ?? "", null);
       if (issue) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["callLines", key], message: issue });
     }
     // A maximum out of range has its own error: no reason to blame the target while "150" is being typed.
@@ -564,6 +582,11 @@ export const AI_AGENT_OPENINGS: Partial<Record<AiCallLanguage, AiAgentOpening>> 
 export const AI_AGENT_IDENTITY_PARTS: Partial<Record<AiCallLanguage, Record<AiAgentIdentityTextKey, string>>> = {
   ta: {
     greeting: "Hello. {{time_greeting}}, {{title_to_use}}. நான் {agent}, {company}-ல இருந்து பேசுறேன்.",
+    question: "Am I speaking with {{customer_name}}, {{title_to_use}}?",
+  },
+  // English (2026-11-30): the user's Tamil wording in English.
+  en: {
+    greeting: "Hello. {{time_greeting}}, {{title_to_use}}. My name is {agent}, calling from {company}.",
     question: "Am I speaking with {{customer_name}}, {{title_to_use}}?",
   },
 };

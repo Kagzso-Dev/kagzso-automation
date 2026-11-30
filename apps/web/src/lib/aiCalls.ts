@@ -17,12 +17,24 @@ export interface AiCallsConfig {
   flowEditor: boolean;
   /** HIDE_TAMIL_CALL_FLOWS: Tamil pages hide Voice Call Flows, Guided mode and the flow picker (absent on an older API). */
   hideTamilCallFlows?: boolean;
+  /** HIDE_ENGLISH_CALL_FLOWS: the same for the English pages (absent on an older API). */
+  hideEnglishCallFlows?: boolean;
   /** Masked AI_CALL_FLOW_TEST_NUMBERS (admins and editors), e.g. "+91******3210". */
   testCallNumbers: string[];
   /** The AI call languages with pages: English always, others once set up and switched on (absent on an older API). */
   languages?: AiCallLanguageInfo[];
   /** Settings → AI agent instructions length (absent on an older API: AI_AGENT_INSTRUCTIONS_MAX). */
   aiAgentInstructions?: AiAgentInstructionsLimit;
+}
+
+/**
+ * This language's Voice Call Flows are hidden (its calls use AI Agents only): HIDE_TAMIL_CALL_FLOWS for Tamil,
+ * HIDE_ENGLISH_CALL_FLOWS for English (2026-11-30); never for another language.
+ */
+export function callFlowsHidden(language: string | null | undefined, config: Pick<AiCallsConfig, "hideTamilCallFlows" | "hideEnglishCallFlows"> | null | undefined): boolean {
+  if (language === "ta") return !!config?.hideTamilCallFlows;
+  if (language === "en") return !!config?.hideEnglishCallFlows;
+  return false;
 }
 
 /** Feature flag + limits — gates the "AI Call" button on the Contacts page. */

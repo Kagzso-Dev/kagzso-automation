@@ -5,6 +5,7 @@ import {
   AI_AGENT_CALL_LINE_KEYS,
   AI_AGENT_CALL_LINE_LABELS,
   AI_AGENT_CALL_LINE_MAX,
+  aiAgentCallLineIssue,
   aiAgentCallLinesSupported,
   AI_AGENT_DEFAULT_VOICE,
   AI_AGENT_DEFAULTS,
@@ -37,7 +38,7 @@ import {
 import { api } from "../lib/api";
 import { useAiCallLanguage } from "../lib/aiCallLanguage";
 import { AGENT_QUERY_KEYS } from "../lib/aiAgents";
-import { useAiCallsConfig } from "../lib/aiCalls";
+import { callFlowsHidden, useAiCallsConfig } from "../lib/aiCalls";
 import { useCallFlowCatalog, useCallFlows } from "../lib/callFlows";
 import { agentDefaultVoice, AiAgentVoice } from "./AiAgentVoice";
 import { PhoneInput, phoneInputOk } from "./PhoneInput";
@@ -139,9 +140,10 @@ export function AiAgentForm({ agent, onCreated }: { agent: AiAgentView | null; o
   }, [startVoice]);
 
   const published = (flows.data?.items ?? []).filter((x) => x.published);
-  // HIDE_TAMIL_CALL_FLOWS: no Guided mode for a Tamil agent, except one that is Guided already (never converted here).
+  // HIDE_TAMIL_CALL_FLOWS / HIDE_ENGLISH_CALL_FLOWS: no Guided mode for a Tamil / English agent, except one that is
+  // Guided already (never converted here).
   const callsConfig = useAiCallsConfig();
-  const guidedHidden = language === "ta" && !!callsConfig.data?.hideTamilCallFlows && agent?.mode !== "guided";
+  const guidedHidden = callFlowsHidden(language, callsConfig.data) && agent?.mode !== "guided";
   const autonomousOnly = autonomousOk && ((!agent && NEW_AGENTS_AUTONOMOUS_ONLY.includes(language)) || guidedHidden);
   const callLinesOn = aiAgentCallLinesSupported(language);
   const identityParts = AI_AGENT_IDENTITY_PARTS[language];
@@ -177,8 +179,13 @@ export function AiAgentForm({ agent, onCreated }: { agent: AiAgentView | null; o
   };
   const check = aiAgentInput.safeParse(body);
   const fieldError = (k: string) => (!check.success ? check.error.issues.find((i) => i.path[0] === k)?.message : undefined);
-  const lineError = (k: string) =>
-    !check.success ? check.error.issues.find((i) => i.path[0] === "callLines" && i.path[1] === k)?.message : undefined;
+  // The line's script follows the agent's language (aiAgentInput can't know it): Tamil script, or English letters.
+  const lineScriptError = (k: (typeof AI_AGENT_CALL_LINE_KEYS)[number]) =>
+    callLinesOn && f.mode === "autonomous" ? aiAgentCallLineIssue(f.callLines[k] ?? "", language === "en" ? "en" : "ta") ?? undefined : undefined;
+  const lineError = (k: (typeof AI_AGENT_CALL_LINE_KEYS)[number]) =>
+    (!check.success ? check.error.issues.find((i) => i.path[0] === "callLines" && i.path[1] === k)?.message : undefined) ??
+    lineScriptError(k);
+  const linesOk = AI_AGENT_CALL_LINE_KEYS.every((k) => !lineScriptError(k));
   const phonesOk = phoneInputOk(f.contactPhone) && phoneInputOk(f.callbackNumber);
   // Tamil agents: "{agent_name}" and the like are read by the AI as written (the box fills nothing), so saving waits.
   const placeholders = language === "ta" && f.mode === "autonomous" ? instructionPlaceholders(f.instructions) : [];
@@ -369,8 +376,8 @@ export function AiAgentForm({ agent, onCreated }: { agent: AiAgentView | null; o
                   <span className="font-medium">Open every call with the fixed identity greeting</span>
                   <span className="block text-xs text-slate-550">
                     Said word for word, e.g. “{identityLine}” Good morning / afternoon / evening follows India time; Sir or Madam follows the
-                    contact&apos;s gender, never guessed from the name (not specified: Sir, or no title at all on the Tamil agent-only
-                    backend). Without a customer name the question is left out. The AI never repeats the introduction. Takes effect once
+                    contact&apos;s gender, never guessed from the name (not specified: Sir, or no title at all on the{" "}
+                    {AI_CALL_LANGUAGE_NAMES[language]} agent-only backend). Without a customer name the question is left out. The AI never repeats the introduction. Takes effect once
                     the agent is published again.
                   </span>
                 </span>
@@ -492,7 +499,7 @@ export function AiAgentForm({ agent, onCreated }: { agent: AiAgentView | null; o
         ) : (
           <span />
         )}
-        <button type="button" className="btn-primary" disabled={!check.success || !phonesOk || placeholders.length > 0 || !!instructionsIssue || save.isPending} onClick={() => save.mutate()}>
+        <button type="button" className="btn-primary" disabled={!check.success || !linesOk || !phonesOk || placeholders.length > 0 || !!instructionsIssue || save.isPending} onClick={() => save.mutate()}>
           {save.isPending ? "Saving…" : agent ? "Save settings" : "Create AI agent"}
         </button>
       </div>

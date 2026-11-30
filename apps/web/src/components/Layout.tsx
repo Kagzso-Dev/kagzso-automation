@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { matchPath, NavLink, useLocation } from "react-router-dom";
 import { useAuth } from "../lib/auth";
-import { useAiCallsConfig } from "../lib/aiCalls";
+import { callFlowsHidden, useAiCallsConfig } from "../lib/aiCalls";
 import { useInboxUnread } from "../lib/whatsappInbox";
 import { useSidebarHiddenItems } from "../lib/sidebar";
 import { useBranding, useDocumentTitle } from "../lib/branding";
@@ -267,8 +267,8 @@ export function Layout({ children }: { children: ReactNode }) {
         const { path: page, language: navLanguage } = splitAiCallLanguagePath(n.to); // "/ta/call-flows" follows "/call-flows"
         return (
           (page !== "/call-flows" || showCallFlows) &&
-          // HIDE_TAMIL_CALL_FLOWS: Tamil has no Voice Call Flows page (its calls use AI Agents only).
-          !(page === "/call-flows" && navLanguage === "ta" && aiCalls.data?.hideTamilCallFlows) &&
+          // HIDE_TAMIL_CALL_FLOWS / HIDE_ENGLISH_CALL_FLOWS: that language has no Voice Call Flows page (AI Agents only).
+          !(page === "/call-flows" && callFlowsHidden(navLanguage ?? "en", aiCalls.data)) &&
           (page !== "/ai-agents" || showCallFlows) &&
           (page !== "/ai-call-customers" || showAiCustomers) &&
           (n.to !== "/whatsapp-inbox" || user?.role === "ADMIN") && // customer messages: admins only
