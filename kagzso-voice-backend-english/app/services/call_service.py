@@ -476,6 +476,24 @@ def is_echo(text: str, agent_text: str, split: Callable[[str], List[str]] = _wor
     return False
 
 
+def speakable_piece(sentence: str, carry: List[str]) -> str:
+    """TTS_SKIP_LETTERLESS: `sentence` as TTS gets it, or "" when it has no letter. A piece of digits only ("10.") is
+    kept in `carry` and said in front of the reply's next sentence; any other letterless piece ("...", "?") is
+    dropped. A piece with a letter (any script) is returned as it is, after anything carried."""
+    if not sentence:
+        return sentence
+    if carry:
+        sentence = " ".join(carry + [sentence])
+        carry.clear()
+    if any(c.isalpha() for c in sentence):
+        return sentence
+    if any(c.isdigit() for c in sentence):
+        carry.append(sentence)
+    else:
+        log.info("Skipped a piece with no letters before TTS (%d chars)", len(sentence))
+    return ""
+
+
 def _lang(language: Optional[str]) -> str:
     return (language or default_settings.CALL_LANGUAGE or "en").split("-")[0].lower()
 
@@ -3227,6 +3245,7 @@ class CallSession:
             # REPEAT_QUESTION_GUARD: questions the agent already asked in this call.
             asked = asked_questions([h["content"] for h in self.history if h["role"] == "assistant"])
             held_back: List[str] = []  # a tuned call: sentences past the reply's limit
+            carry: List[str] = []  # TTS_SKIP_LETTERLESS: a digits-only piece, said with the next sentence
 
             async def push(sentence: str) -> None:
                 sentence, end = extract_end_call(sentence)
@@ -3235,6 +3254,8 @@ class CallSession:
                 sentence = clean_spoken_text(sentence)
                 if self.agent_voice:
                     sentence = calm_spoken_text(sentence)
+                if self.cfg.TTS_SKIP_LETTERLESS:
+                    sentence = speakable_piece(sentence, carry)  # "" for a lone "...": as if the marker came alone
                 if end and not sentence and held_back:
                     sentence = held_back[-1]  # the marker came alone: what it followed is the goodbye, so that is said
                 if not sentence:
@@ -3251,6 +3272,8 @@ class CallSession:
                     return
                 if st.scripted is None and not st.spoken and ack["text"]:
                     sentence = rs.strip_leading(sentence, ack["text"])  # "சரிங்க sir" was just said
+                    if self.cfg.TTS_SKIP_LETTERLESS:
+                        sentence = speakable_piece(sentence, carry)  # e.g. the "…" left after the words
                     if not sentence:
                         return
                 first = m.t5 is None
@@ -3316,6 +3339,8 @@ class CallSession:
                     opening = words[0] if words else None
                     m.same_opening = opening is not None and opening == self._last_opening
                     self._last_opening = opening
+            if carry:  # TTS_SKIP_LETTERLESS: no sentence came after it
+                log.info("Skipped a digits-only piece at the end of the reply (%d chars)", len(carry[0]))
             if not st.spoken:
                 log.warning("LLM returned no speakable text - using fallback")
                 st.fallback = True

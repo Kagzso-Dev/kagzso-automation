@@ -485,6 +485,11 @@ class Settings(BaseSettings):
     TTS_FIRST_CLAUSE: bool = False
     # Ask Sarvam to speak the first sentence at once (a "flush"), even under SARVAM_TTS_MIN_BUFFER_CHARS.
     TTS_FLUSH_FIRST_SENTENCE: bool = False
+    # A piece of an AI reply with no letter (a lone "..." or "?", cut out by the sentence splitter) never goes to TTS:
+    # Sarvam rejects it (422 "Text must contain at least one character from the allowed languages"), which left the
+    # customer in silence until a one-shot retry (Tamil call 2026-11-30, 3.8 s). A piece of digits only ("10.") is said
+    # with the next sentence. Off (default) = exactly as before. Turned on only in .env.ta.
+    TTS_SKIP_LETTERLESS: bool = False
     # Open the next turn's TTS connection as soon as a reply ends (used if still open, at most
     # TTS_WARM_MAX_AGE_SECONDS old; otherwise a fresh one as before).
     TTS_WARM_STREAM: bool = False
