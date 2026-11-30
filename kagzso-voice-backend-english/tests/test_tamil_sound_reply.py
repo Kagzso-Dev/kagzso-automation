@@ -348,6 +348,40 @@ def test_the_reply_waits_for_the_hold(client, auth, fakes, sync_engine, monkeypa
     assert waited >= 0.7
 
 
+def _wait_before_reply(client, auth, fakes, monkeypatch, said, first, sound):  # noqa: F811
+    """Seconds from a sound after the agent's line `first` until the reply starts to play, with a 1.5 s hold."""
+    monkeypatch.setattr(settings, "TAMIL_SOUND_HOLD_MS", 1500)
+    call_id, token = _call(client, auth, fakes, monkeypatch, tuned=True)
+    fakes.llm.replies = [first, CARRY_ON]
+    with client.websocket_connect(f"/ws/plivo/media?call_id={call_id}&token={token}") as ws:
+        _to_the_question(ws, said)
+        _says(ws, said, "ஆமா")
+        said["text"] = sound
+        started = time.monotonic()
+        _send(ws, SAID + AFTER)
+        _until(ws, "playAudio")
+        waited = time.monotonic() - started
+        _end(ws)
+    return waited
+
+
+@pytest.mark.parametrize("sound", ["ம்", "mm-hmm"])
+def test_a_yes_sound_after_a_yes_no_question_does_not_wait(client, auth, fakes, sync_engine, monkeypatch, ringing,
+                                                           said, rules_on, sound):  # noqa: F811
+    assert _wait_before_reply(client, auth, fakes, monkeypatch, said, PITCH, sound) < 1.0
+
+
+@pytest.mark.parametrize("first, sound", [
+    (PITCH, "uh"),  # a yes/no question, a neutral sound
+    (PITCH, "hmm"),  # a yes/no question, a thinking sound
+    ("உங்க business என்ன sir?", "ம்"),  # a yes sound after a "what" question
+    ("நாங்க AI calling software பண்றோம்.", "ம்"),  # after a statement
+])
+def test_every_other_sound_still_waits(client, auth, fakes, sync_engine, monkeypatch, ringing, said, rules_on,
+                                       first, sound):  # noqa: F811
+    assert _wait_before_reply(client, auth, fakes, monkeypatch, said, first, sound) >= 1.5
+
+
 # ------------------------------------------------------------------ everything else: exactly as before
 def _run(client, auth, fakes, monkeypatch, said, on, steps, **call):  # noqa: F811
     """The same call with the switch off and on: what the agent said and what the LLM was sent."""

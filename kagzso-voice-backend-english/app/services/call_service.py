@@ -3177,7 +3177,8 @@ class CallSession:
         The reply waits TAMIL_SOUND_HOLD_MS first: real words said meanwhile cancel it (_run_barge_check) and are
         answered together with the sound. A check or a nudge counts as the call's silence re-prompt, so silence after it
         gets the closing, never a second "can you hear me?"."""
-        hold = max(0, self.cfg.TAMIL_SOUND_HOLD_MS) / 1000
+        # A yes sound right after a yes/no question is an answer: no wait. Every other sound waits as before.
+        hold = 0.0 if plan == "yes" else max(0, self.cfg.TAMIL_SOUND_HOLD_MS) / 1000
         st.user_text, st.record_user, st.decision = SOUND_INSTRUCTIONS[plan].format(sound=text), False, f"sound_{plan}"
         st.hold_until, st.sound_plan = time.monotonic() + hold, plan
         log.info("Turn decision: sound after %s - the agent answers it in its own words (hold %d ms)",
