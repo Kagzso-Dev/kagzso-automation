@@ -82,8 +82,68 @@ TAMIL_MAX_REPLY_SENTENCES = 2  # spoken; a one- or two-word acknowledgement ("�
 # A safety net above a normal reply, not what shortens it: a reply that reached the cap would stop mid-sentence.
 TAMIL_MAX_REPLY_TOKENS = 260
 
+# ------------------------------------------------------------------ Tamil: what a lone sound means (TAMIL_SOUND_RULES)
+# Reviewed by a native speaker 2026-11-30. A reply is a sound only when every word of it is one; any real word in it
+# ("ம் சரி", "ஆ ஆமா", "நான் தான்", "yes") makes it real words, for the LLM as before.
+# "ஆ" on its own: a yes after a yes/no question. False moves it to neutral, nothing else changes.
+TAMIL_AA_SOUNDS = frozenset({"ஆ", "ஆஆ"})
+TAMIL_AA_IS_YES = True
+# Yes after a yes/no question ("mm-hmm", "uh-huh" are written here without the hyphen).
+TAMIL_YES_SOUNDS = frozenset({"ம்", "ம்ம்", "ம", "உம்", "உம்ம்", "mm", "mhm", "mmhmm", "uhhuh"})
+# Still thinking. Also any "ம்" held three times or more ("ம்ம்ம்ம்"), and held hums ("ஹ்ம்ம்ம்", "hmmmm").
+TAMIL_THINKING_SOUNDS = frozenset({"ம்ம்ம்", "ஹ்ம்", "ஹ்ம்ம்", "ஹ்ம்ம்ம்", "ஹம்", "ஹம்ம்", "hm", "hmm", "hmmm", "mmm"})
+TAMIL_THINKING_PATTERNS = (r"(ம்){3,}", r"ஹ்(ம்)+", r"ஹம்(ம்)*", r"m{3,}", r"h+m+")
+# Neutral: every other sound - voice_focus.LONE_FILLERS and TAMIL_EXTRA_SOUNDS ("uh", "ahh", "அ", "ஹா", "ஹூம்", "aa"), a
+# held letter ("ஆஆஆ") and any single stray letter. Never a yes.
+# A "what / how" question: any of these words in the agent's last sentence. "எங்க" only as its first word ("எங்க
+# இருக்கீங்க?"): elsewhere it is "our" ("எங்க company").
+TAMIL_QUESTION_WORDS = frozenset({
+    "யார்", "யாரு", "யாருக்கு", "என்ன", "என்னது", "என்னென்ன", "எது", "எதுக்கு", "எதுல", "எந்த", "எப்படி", "எவ்வளவு",
+    "எவ்ளோ", "எவ்வளோ", "எத்தனை", "ஏன்", "எப்போ", "எப்ப", "எப்போது", "எங்கே", "எங்கிருந்து",
+    "what", "which", "who", "whom", "whose", "when", "where", "why", "how",
+})
+TAMIL_FIRST_QUESTION_WORDS = frozenset({"எங்க"})
+# A choice question ("WhatsApp-ஆ email-ஆ?"): one of these words, or "-ஆ" after two or more words.
+TAMIL_CHOICE_WORDS = frozenset({"or", "அல்லது", "இல்லன்னா", "இல்லனா"})
+TAMIL_CHOICE_PARTICLE = "ஆ"
+# A yes/no question even without a final "?": the last word ends in one of these ("பண்ணலாமா", "இருக்கா", "ஓகே வா",
+# "useful-ஆ").
+TAMIL_YES_NO_ENDINGS = ("லாமா", "இருக்கா", "வா", "ஆ")
+# Said instead when every sentence of a sound's reply was the question again.
+TAMIL_SOUND_CHECK_LINE = "Hello, கேக்குதா?"
+
 
 # ------------------------------------------------------------------ per-language rules
+YES, THINKING, NEUTRAL = "yes", "thinking", "neutral"  # what a lone sound means
+YES_NO, OPEN, STATEMENT = "yes_no", "open", "statement"  # what the agent's last line was
+_SENTENCE = re.compile(r"[^.?!…]+[.?!…]*")
+
+
+@dataclass(frozen=True)
+class SoundRules:
+    """TAMIL_SOUND_RULES: what a lone sound means, and which of the agent's lines are yes/no questions."""
+    yes: FrozenSet[str]
+    thinking: FrozenSet[str]
+    thinking_patterns: Tuple["re.Pattern[str]", ...]
+    question_words: FrozenSet[str]
+    first_question_words: FrozenSet[str]
+    choice_words: FrozenSet[str]
+    choice_particle: str
+    yes_no_endings: Tuple[str, ...]
+    check_line: str
+
+
+TAMIL_SOUNDS = SoundRules(
+    yes=TAMIL_YES_SOUNDS | (TAMIL_AA_SOUNDS if TAMIL_AA_IS_YES else frozenset()),
+    thinking=TAMIL_THINKING_SOUNDS,
+    thinking_patterns=tuple(re.compile(p) for p in TAMIL_THINKING_PATTERNS),
+    question_words=TAMIL_QUESTION_WORDS,
+    first_question_words=TAMIL_FIRST_QUESTION_WORDS,
+    choice_words=TAMIL_CHOICE_WORDS,
+    choice_particle=TAMIL_CHOICE_PARTICLE,
+    yes_no_endings=TAMIL_YES_NO_ENDINGS,
+    check_line=TAMIL_SOUND_CHECK_LINE,
+)
 def _letters(word: str) -> List[str]:
     """The word's letters, each with its vowel signs, with held letters counted once: "aaaa" -> ["a"], "ohhh" -> ["o",
     "h"], "ம்ம்ம்" -> ["ம்"]."""
@@ -110,6 +170,45 @@ class LanguageRules:
     reply_reminder: str
     max_reply_sentences: int
     max_reply_tokens: int
+    sound: Optional[SoundRules] = None  # TAMIL_SOUND_RULES; None = the language has none
+
+    def sound_kind(self, text: str) -> Optional[str]:
+        """What a reply of only sounds means: YES ("ம்", "ம் ம்", "mm-hmm", "uh-huh"), THINKING ("hmm", "ம்ம்ம்") or
+        NEUTRAL ("uh", "ஹா", "ஆஆஆ"). None: real words in it, or no sound rules for the language. Yes sounds with a
+        neutral one ("uh ம்") are neutral; any thinking sound among sounds is thinking."""
+        s = self.sound
+        words = vf.words(text.replace("-", ""))
+        if s is None or not words:
+            return None
+        kinds = []
+        for w in words:
+            if w in s.yes:
+                kinds.append(YES)
+            elif w in s.thinking or any(p.fullmatch(w) for p in s.thinking_patterns):
+                kinds.append(THINKING)
+            elif self._is_sound_word(w):
+                kinds.append(NEUTRAL)
+            else:
+                return NEUTRAL if self.is_sound(text) else None
+        if all(k == YES for k in kinds):
+            return YES
+        return THINKING if THINKING in kinds else NEUTRAL
+
+    def question_kind(self, line: Optional[str]) -> str:
+        """What the agent's line asked, from its last sentence: YES_NO ("...பண்ணலாமா?", "...இருக்கா" without a "?"),
+        OPEN (a question word, "எங்க" as the first word, or a choice) or STATEMENT."""
+        s = self.sound
+        sentences = [x for x in _SENTENCE.findall(line or "") if vf.words(x)]
+        if s is None or not sentences:
+            return STATEMENT
+        last = sentences[-1].strip()
+        words = vf.words(last)
+        if not (last.rstrip(".… ").endswith("?") or words[-1].endswith(s.yes_no_endings)):
+            return STATEMENT  # a question word in a statement ("நாங்க என்ன பண்றோம்னா", "எங்க company ...") asks nothing
+        if (any(w in s.question_words or w in s.choice_words for w in words) or words[0] in s.first_question_words
+                or words.count(s.choice_particle) >= 2):
+            return OPEN
+        return YES_NO
 
     def _is_sound_word(self, word: str) -> bool:
         if word.isdigit():
@@ -168,6 +267,7 @@ LANGUAGE_RULES = {
         reply_reminder=TAMIL_REPLY_REMINDER,
         max_reply_sentences=TAMIL_MAX_REPLY_SENTENCES,
         max_reply_tokens=TAMIL_MAX_REPLY_TOKENS,
+        sound=TAMIL_SOUNDS,
     ),
 }
 
