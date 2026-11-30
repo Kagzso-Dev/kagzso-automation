@@ -2876,8 +2876,12 @@ class CallSession:
                         st.decision = "sound" if sound else "real_word"
                         log.info("Turn decision: classified as %s", st.decision)
                     # A "ம்" that stopped the agent early (BARGE_EARLY_STOP) is a backchannel: it goes on below instead.
+                    # A sound right after a two-step identity opening's question ("ஆ", "ம்") is the customer's reply to
+                    # it: the LLM gets it as their words, as on an untuned call - never "ask your last question again".
+                    identity_reply = (self._identity_split is not None and self._identity_asked
+                                      and self._last_assistant_line() == self.identity_question_text())
                     if sound and self._tuning is not None and self._agent_spoke and resume is None and not (
-                            self._should_ask_identity(text) or self._should_reask_identity(text)):
+                            self._should_ask_identity(text) or self._should_reask_identity(text) or identity_reply):
                         await self._answer_sound(text, result.get("confidence"), st, m, tts_connect, turn)
                         return
                     if self._focus is not None and vf.is_lone_filler(text) and resume is None:
