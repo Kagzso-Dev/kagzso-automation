@@ -1,5 +1,5 @@
-"""The offered voices (app/core/voices.py): only Roopa, Ritu, Simran and Ishita, Roopa by default.
-Any other voice - an old flow or SARVAM_TTS_SPEAKER naming a voice that is no longer offered -
+"""The offered voices (app/core/voices.py): Roopa, Ritu, Simran and Ishita, Roopa by default, then the rest of
+Sarvam's bulbul:v3 speakers (appended 2026-11-30). Any other voice - an old flow or SARVAM_TTS_SPEAKER naming a voice that is no longer offered -
 plays as Roopa. "Listen" previews only synthesize audio; nothing is dialled."""
 import base64
 import io
@@ -7,6 +7,7 @@ import json
 import wave
 
 import httpx
+import pytest
 
 from app.core.config import settings
 from app.core.voices import DEFAULT_VOICE, VOICE_IDS, voice_or_default
@@ -23,33 +24,42 @@ def _wav(pcm: bytes, rate: int) -> bytes:
     return out.getvalue()
 
 
-def test_only_four_voices_roopa_first_and_default():
-    assert VOICE_IDS == ("roopa", "ritu", "simran", "ishita")
+ALL_V3 = ("roopa", "ritu", "simran", "ishita",  # the original four, order and default unchanged
+          "priya", "neha", "pooja", "kavya", "shreya", "tanya", "shruti", "suhani", "kavitha", "rupali",
+          "shubh", "aditya", "rahul", "rohan", "amit", "dev", "ratan", "varun", "manan",
+          "ashutosh", "mani", "rehan", "sumit", "kabir", "aayan", "advait", "anand", "tarun", "sunny", "gokul",
+          "vijay", "mohit", "soham")
+
+
+def test_every_v3_voice_roopa_first_and_default():
+    assert VOICE_IDS == ALL_V3 and len(set(ALL_V3)) == 37
     assert DEFAULT_VOICE == "roopa"
-    for gone in ("tanya", "shreya", "priya", "shruti", "", None):
+    for gone in ("anushka", "manisha", "vidya", "", None):  # Bulbul v2 speakers: not v3, not offered
         assert voice_or_default(gone) == "roopa"
     assert voice_or_default("Ishita") == "ishita"
 
 
 def test_the_main_voice_is_always_an_offered_voice(monkeypatch):
-    monkeypatch.setattr(settings, "SARVAM_TTS_SPEAKER", "tanya")
+    monkeypatch.setattr(settings, "SARVAM_TTS_SPEAKER", "anushka")
     assert settings.tts_speaker == "roopa"
     assert not hasattr(settings, "voice_rotation")  # no rotation: one voice per call
 
 
 def test_a_flow_or_call_naming_a_removed_voice_speaks_as_roopa(monkeypatch):
     monkeypatch.setattr(settings, "SARVAM_TTS_SPEAKER", "roopa")
-    assert SarvamTTS(settings, voice_id="tanya").voice_id == "roopa"
-    assert SarvamTTS(settings, voice_id="shreya").voice_id == "roopa"
+    assert SarvamTTS(settings, voice_id="anushka").voice_id == "roopa"
+    assert SarvamTTS(settings, voice_id="manisha").voice_id == "roopa"
+    assert SarvamTTS(settings, voice_id="tanya").voice_id == "tanya"  # offered since 2026-11-30
     assert SarvamTTS(settings, voice_id="simran").voice_id == "simran"
 
 
-def test_catalog_lists_the_four_voices(client, auth):
+def test_catalog_lists_every_v3_voice(client, auth):
     r = client.get("/api/flows/builtin", headers=auth)
     assert r.status_code == 200
     body = r.json()
-    assert [v["id"] for v in body["voices"]] == ["roopa", "ritu", "simran", "ishita"]
-    assert [v["name"] for v in body["voices"]] == ["Roopa", "Ritu", "Simran", "Ishita"]
+    assert [v["id"] for v in body["voices"]] == list(ALL_V3)
+    assert [v["name"] for v in body["voices"]][:4] == ["Roopa", "Ritu", "Simran", "Ishita"]
+    assert all(v["name"] == v["id"].capitalize() for v in body["voices"])
     assert body["default_voice"] == "roopa"
 
 
@@ -94,7 +104,7 @@ def test_preview_at_an_agents_speed_sounds_as_its_calls_do(client, auth, fakes, 
 
 
 def test_preview_refuses_removed_voices_bad_text_and_missing_key(client, auth):
-    assert client.post("/api/voices/preview", json={"voice_id": "tanya", "text": "Hi"}, headers=auth).status_code == 422
+    assert client.post("/api/voices/preview", json={"voice_id": "anushka", "text": "Hi"}, headers=auth).status_code == 422
     assert client.post("/api/voices/preview", json={"voice_id": "roopa", "text": "x" * 201}, headers=auth).status_code == 422
     assert client.post("/api/voices/preview", json={"voice_id": "roopa", "text": "   "}, headers=auth).status_code == 422
     assert client.post("/api/voices/preview", json={"voice_id": "roopa", "text": "Hi"}).status_code in (401, 403)
@@ -155,3 +165,12 @@ def test_preview_tries_once_more_after_a_dropped_connection_and_explains_a_secon
     r = client.post("/api/voices/preview", json={"voice_id": "roopa", "text": "Hello"}, headers=auth)
     assert r.status_code == 502 and len(tries) == 1  # a wrong key is not retried
     assert r.json()["detail"].startswith("Voice preview failed:")
+
+
+@pytest.mark.parametrize("language,code", [("ta", "ta-IN"), ("en", "en-IN"), ("hi", "hi-IN"), ("kn", "kn-IN")])
+@pytest.mark.parametrize("voice", ["kavya", "rohan", "suhani", "manan"])
+def test_a_new_v3_voice_speaks_the_backends_language_with_bulbul_v3(language, code, voice):
+    # The voice never sets the language: language_code comes from CALL_LANGUAGE, and the model stays bulbul:v3.
+    cfg = settings.model_copy(update={"CALL_LANGUAGE": language, "SARVAM_TTS_MODEL": "bulbul:v3"})
+    data = SarvamTTS(cfg, voice_id=voice)._voice_settings()
+    assert (data["speaker"], data["language_code"], data["model"]) == (voice, code, "bulbul:v3")

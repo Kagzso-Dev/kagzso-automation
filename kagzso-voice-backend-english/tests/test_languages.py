@@ -23,7 +23,9 @@ def test_call_language_is_a_flow_code():
 
 def test_english_voices_unchanged_without_sarvam_tts_voices():
     voices, default = offered_voices("", "roopa", "en")
-    assert [v["id"] for v in voices] == ["roopa", "ritu", "simran", "ishita"] and default == "roopa"
+    # The original four first, unchanged (2026-11-30: the other bulbul:v3 speakers are appended after them).
+    assert [v["id"] for v in voices][:4] == ["roopa", "ritu", "simran", "ishita"] and default == "roopa"
+    assert len(voices) == 37
     assert voices[0] == {"id": "roopa", "name": "Roopa", "gender": "female", "language": "English (India)"}
 
 
@@ -36,9 +38,9 @@ def test_a_language_backend_offers_its_own_voices():
     ]
     assert default == "mani"  # SARVAM_TTS_SPEAKER when listed
     assert offered_voices("kavitha,mani", "roopa", "ta")[1] == "kavitha"  # else the first voice
-    # Nothing set: the same four speakers, labelled with the backend's language.
+    # Nothing set: the same four speakers first (then the other bulbul:v3 speakers), labelled with the backend's language.
     voices, default = offered_voices("", "", "hi")
-    assert [v["id"] for v in voices] == ["roopa", "ritu", "simran", "ishita"] and default == "roopa"
+    assert [v["id"] for v in voices][:4] == ["roopa", "ritu", "simran", "ishita"] and default == "roopa"
     assert {v["language"] for v in voices} == {"Hindi (India)"}
 
 

@@ -50,9 +50,18 @@ def test_documented_genders_fill_only_untagged_voices_and_a_tag_wins():
     listed, _ = offered_voices("ratan,rohan,shubh:female,kavitha:female,mani:male,mani2", "", "ta")
     assert [(v["id"], v.get("gender")) for v in listed] == [
         ("ratan", "male"), ("rohan", "male"), ("shubh", "female"), ("kavitha", "female"), ("mani", "male"), ("mani2", None)]
-    # The built-in list (SARVAM_TTS_VOICES empty) is unchanged: the four female voices, Roopa first.
-    assert [(v["id"], v["gender"]) for v in offered_voices("", "", "ta")[0]] == [
+    # The built-in list (SARVAM_TTS_VOICES empty) still starts with the four female voices, Roopa first and default;
+    # the other v3 speakers come after them, with a gender only where one is stated.
+    builtin, default = offered_voices("", "", "ta")
+    assert [(v["id"], v["gender"]) for v in builtin[:4]] == [
         ("roopa", "female"), ("ritu", "female"), ("simran", "female"), ("ishita", "female")]
+    assert default == "roopa" and len(builtin) == 37 and {v["language"] for v in builtin} == {"Tamil (India)"}
+    by_gender = {g: [v["id"] for v in builtin[4:] if v.get("gender") == g] for g in ("female", "male")}
+    assert by_gender == {
+        "female": ["priya", "neha", "pooja", "kavya", "shreya", "tanya", "shruti", "suhani", "kavitha", "rupali"],
+        "male": ["shubh", "aditya", "rahul", "rohan", "amit", "dev", "ratan", "varun", "manan", "ashutosh", "mani", "rehan"]}
+    assert [v["id"] for v in builtin if "gender" not in v] == [
+        "sumit", "kabir", "aayan", "advait", "anand", "tarun", "sunny", "gokul", "vijay", "mohit", "soham"]
 
 
 # ------------------------------------------------------------------ mocked calls

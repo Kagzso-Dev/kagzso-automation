@@ -3,7 +3,7 @@ GET /api/flows/builtin) and every call use.
 
 Sarvam Bulbul v3 speakers. By default Roopa, Ritu, Simran and Ishita, Roopa first (today's
 English list; Bulbul speakers speak every language, so another language's backend offers them
-too). SARVAM_TTS_VOICES replaces the list for this backend (one backend per language). Any other
+too), then the rest of Sarvam's bulbul:v3 speakers (added 2026-11-30). SARVAM_TTS_VOICES replaces the list for this backend (one backend per language). Any other
 voice id (an old flow, or SARVAM_TTS_SPEAKER naming a voice that is not offered) plays as DEFAULT_VOICE.
 Nothing is removed from the Sarvam account; it just isn't offered here.
 
@@ -33,6 +33,44 @@ BUILTIN_VOICES: List[Dict[str, str]] = [
     {"id": "ritu", "name": "Ritu", "gender": "female"},
     {"id": "simran", "name": "Simran", "gender": "female"},
     {"id": "ishita", "name": "Ishita", "gender": "female"},
+    # Added 2026-11-30: the other Bulbul v3 speakers (appended; the four above, their order and the default are
+    # unchanged). Genders as the owner stated them; Sarvam's docs state none per speaker.
+    {"id": "priya", "name": "Priya", "gender": "female"},
+    {"id": "neha", "name": "Neha", "gender": "female"},
+    {"id": "pooja", "name": "Pooja", "gender": "female"},
+    {"id": "kavya", "name": "Kavya", "gender": "female"},
+    {"id": "shreya", "name": "Shreya", "gender": "female"},
+    {"id": "tanya", "name": "Tanya", "gender": "female"},
+    {"id": "shruti", "name": "Shruti", "gender": "female"},
+    {"id": "suhani", "name": "Suhani", "gender": "female"},
+    {"id": "kavitha", "name": "Kavitha", "gender": "female"},
+    {"id": "rupali", "name": "Rupali", "gender": "female"},
+    {"id": "shubh", "name": "Shubh", "gender": "male"},
+    {"id": "aditya", "name": "Aditya", "gender": "male"},
+    {"id": "rahul", "name": "Rahul", "gender": "male"},
+    {"id": "rohan", "name": "Rohan", "gender": "male"},
+    {"id": "amit", "name": "Amit", "gender": "male"},
+    {"id": "dev", "name": "Dev", "gender": "male"},
+    {"id": "ratan", "name": "Ratan", "gender": "male"},
+    {"id": "varun", "name": "Varun", "gender": "male"},
+    {"id": "manan", "name": "Manan", "gender": "male"},
+    # The rest of Sarvam's bulbul:v3 speaker list (API reference, checked 2026-11-30). ashutosh, mani, rehan: male as
+    # Sarvam's best-practices "Recommended male" column lists them (the source DOCUMENTED_GENDERS uses); the others
+    # have no stated gender, so none is guessed: listed for Call Flows, not pickable as an AI Agent voice until tagged.
+    {"id": "ashutosh", "name": "Ashutosh", "gender": "male"},
+    {"id": "mani", "name": "Mani", "gender": "male"},
+    {"id": "rehan", "name": "Rehan", "gender": "male"},
+    {"id": "sumit", "name": "Sumit"},
+    {"id": "kabir", "name": "Kabir"},
+    {"id": "aayan", "name": "Aayan"},
+    {"id": "advait", "name": "Advait"},
+    {"id": "anand", "name": "Anand"},
+    {"id": "tarun", "name": "Tarun"},
+    {"id": "sunny", "name": "Sunny"},
+    {"id": "gokul", "name": "Gokul"},
+    {"id": "vijay", "name": "Vijay"},
+    {"id": "mohit", "name": "Mohit"},
+    {"id": "soham", "name": "Soham"},
 ]
 BUILTIN_DEFAULT = "roopa"
 
