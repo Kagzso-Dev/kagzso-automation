@@ -381,6 +381,14 @@ class Settings(BaseSettings):
     # includes TAMIL_AGENT_IGNORE_CALL_FLOWS. Off (default) = as before. Only a Tamil backend (CALL_LANGUAGE=ta) reads
     # it; turned on only in .env.ta.
     TAMIL_AGENT_ONLY: bool = False
+    # A lone sound ("ம்", "uh", "hmm") on a Tamil AI Agent call with voice response tuning and a two-step identity opening
+    # (2026-11-30, turn_tuning.SoundRules): the reply waits TAMIL_SOUND_HOLD_MS for more words (real words said then
+    # join the sound in one turn), then follows the agent's last line - after the identity question it is never a yes
+    # (one short check), after a yes/no question a yes sound is a yes, else one short nudge - and never says the
+    # question again. Off (default) = as before. Only a Tamil backend (CALL_LANGUAGE=ta) reads it. A hold of 0 = no
+    # wait (today's timing), the rules still apply.
+    TAMIL_SOUND_RULES: bool = False
+    TAMIL_SOUND_HOLD_MS: int = 1500
     # Plivo answering-machine detection (async); voicemail -> hang up, outcome=voicemail.
     PLIVO_MACHINE_DETECTION: bool = True
     # Plivo's "machine" verdict sometimes fires on a person saying "Hello? Hello?". Before hanging up,

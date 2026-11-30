@@ -160,6 +160,28 @@ AGENT_SOUND_INSTRUCTION = (
     "or that they are listening. Carry on naturally from where you were in one short sentence, or ask your last "
     "question again more simply if it still needs an answer.)"
 )
+# TAMIL_SOUND_RULES (a Tamil AI Agent's tuned call with a two-step identity opening): the same moment, by what the
+# agent's last line asked (turn_tuning.SoundRules). None of them ever asks the question again.
+SOUND_IDENTITY_INSTRUCTION = (
+    "(The customer made only a short sound after you asked whether you are speaking with them: {sound}. That is not a "
+    "yes. In one very short sentence, in your own words, check gently whether they can hear you. Never ask whether you "
+    "are speaking with them again, in any words, and do not say their name.)"
+)
+SOUND_YES_INSTRUCTION = (
+    "(The customer answered your question with only a short sound: {sound}. Here it means yes. Carry on as after a "
+    "yes, in one or two short sentences. Never ask that question again, in any words. If what comes next would fix a "
+    "callback time or end the call, first confirm it in one short line.)"
+)
+SOUND_NUDGE_INSTRUCTION = (
+    "(The customer made only a short sound after your question: {sound}. They may still be thinking. In one very "
+    "short sentence, in your own words, gently invite them to answer. Never repeat your question, in any words.)"
+)
+SOUND_LISTENING_INSTRUCTION = (
+    "(The customer made only a short sound after your last words: {sound}. They are listening. Carry on naturally "
+    "from where you were in one short sentence.)"
+)
+SOUND_INSTRUCTIONS = {"identity": SOUND_IDENTITY_INSTRUCTION, "yes": SOUND_YES_INSTRUCTION,
+                      "nudge": SOUND_NUDGE_INSTRUCTION, "listening": SOUND_LISTENING_INSTRUCTION}
 FALLBACK_REPLIES = {
     "en": "Sorry, I couldn't hear you clearly. Could you please repeat that?",
     "ta": "Sorry, clear-ஆ கேக்கல. கொஞ்சம் repeat பண்ணுங்க please.",
@@ -1498,6 +1520,7 @@ class _TurnState:
     heard: Optional[int] = None  # BARGE_EARLY_STOP: sentences (roughly) heard before an interruption
     committed: Optional[str] = None  # the reply as saved in the history
     fallback: bool = False  # the reply is the "couldn't hear you" line (FALLBACK_RESET_ON_ANY_REPLY)
+    sound_plan: Optional[str] = None  # TAMIL_SOUND_RULES: identity | yes | nudge | listening
 
 
 ACTIVE_SESSIONS: Dict[str, "CallSession"] = {}
@@ -1526,6 +1549,7 @@ class CallSession:
         self._rules = turn_tuning.rules_for(cfg.call_language)  # only for the timing logs when there is no tuning
         self._checkin_streak = 0  # check-in lines since the customer's last real word (at most one in a row)
         self._checkin_next = 0  # which check-in line is next
+        self._sound_hold = False  # TAMIL_SOUND_RULES: a sound's reply is waiting for more words
         self._turn_counts = {"sound": 0, "checkin": 0, "quiet": 0, "replies": 0, "sentences": 0}  # the call's timing log
         self.providers = providers or get_providers()
         self.agent_voice = ctx.variables.get("flow_voice_profile") == AGENT_VOICE_PROFILE
@@ -2242,6 +2266,14 @@ class CallSession:
                 log.info("Turn decision: sound while the agent is busy - ignored")
                 self._event("barge_in_ignored", {"turn": self.turn_index, "reason": "sound"})
                 return
+            if self._sound_hold and self._reply_on_hold() and self._tuning.rules.sound_kind(result["text"]) is None:
+                # TAMIL_SOUND_RULES: real words while a sound's reply waits ("uh" ... "ஆமா பேசுறேன்") - that reply
+                # never plays, and the words are answered with the sound in one turn. "ஆமா", "yes" too: not filler here.
+                log.info("Customer went on after a sound - answering both together")
+                self._event("sound_hold_joined", {"turn": self.turn_index})
+                await self.barge_in()
+                self._start_turn(transcript=(result["text"], result.get("confidence"), t1), t0=t0, focus=focus)
+                return
             if self.ai_busy and self._silence_line_playing():
                 # A silence-triggered repeat / re-prompt never plays on top of the customer.
                 log.info("Customer spoke over a silence line - stopping it")
@@ -2320,6 +2352,27 @@ class CallSession:
             payload.update(duration_ms=a.duration_ms, voiced_ms=a.voiced_ms, snr_db=a.snr_db,
                            agent_speaking=a.agent_speaking)
         self._event("turn_rejected" if self._focus_enforce else "turn_would_reject", payload)
+
+    def _sound_rules_on(self) -> bool:
+        """TAMIL_SOUND_RULES applies to this call: a tuned call in a language with sound rules (Tamil), an AI Agent that
+        says its own lines, and a two-step identity opening. English, one-line openings and fixed-lines calls: never."""
+        return (self.cfg.TAMIL_SOUND_RULES and self._tuning is not None and self._tuning.rules.sound is not None
+                and self.ctx.natural_lines and self._identity_split is not None)
+
+    def _sound_plan(self, text: str) -> Optional[str]:
+        """How a lone sound is answered under TAMIL_SOUND_RULES, from the agent's last line (None = as before)."""
+        if not self._sound_rules_on():
+            return None
+        last = self._last_assistant_line()
+        if self._identity_asked and last == self.identity_question_text():
+            return "identity"  # never a yes
+        rules = self._tuning.rules  # type: ignore[union-attr]
+        asked = rules.question_kind(last)
+        if asked == turn_tuning.STATEMENT:
+            return "listening"
+        if asked == turn_tuning.YES_NO and rules.sound_kind(text) == turn_tuning.YES:
+            return "yes"
+        return "nudge"
 
     def _waiting_on_question(self) -> bool:
         last = self._last_assistant_line()
@@ -2852,7 +2905,9 @@ class CallSession:
                         log.info("STT returned no speech - ignoring")
                         self._after_noise()
                         return
-                    sound = self._rules is not None and self._rules.is_sound(text)  # the logs, and a tuned call's check-in
+                    sound = self._rules is not None and (  # the logs, and a tuned call's check-in
+                        self._rules.is_sound(text)
+                        or (self._sound_rules_on() and self._rules.sound_kind(text) is not None))  # "uh-huh"
                     if self.cfg.STT_DROP_NOISE_TEXT and is_noise_text(text) and not (sound and self._tuning is not None):
                         log.info("STT heard only non-word sounds - ignoring")
                         self._event("noise_ignored", {"turn": turn})
@@ -2878,8 +2933,10 @@ class CallSession:
                     # A "ம்" that stopped the agent early (BARGE_EARLY_STOP) is a backchannel: it goes on below instead.
                     # A sound right after a two-step identity opening's question ("ஆ", "ம்") is the customer's reply to
                     # it: the LLM gets it as their words, as on an untuned call - never "ask your last question again".
+                    # TAMIL_SOUND_RULES answers it instead: never a yes, one short check (_answer_sound).
                     identity_reply = (self._identity_split is not None and self._identity_asked
-                                      and self._last_assistant_line() == self.identity_question_text())
+                                      and self._last_assistant_line() == self.identity_question_text()
+                                      and not self._sound_rules_on())
                     if sound and self._tuning is not None and self._agent_spoke and resume is None and not (
                             self._should_ask_identity(text) or self._should_reask_identity(text) or identity_reply):
                         await self._answer_sound(text, result.get("confidence"), st, m, tts_connect, turn)
@@ -3052,14 +3109,18 @@ class CallSession:
         self._turn_counts["sound"] += 1
         self._persist(lambda db, t=f"[filler] {text}", c=confidence: repo.add_transcript(
             db, self.call_id, "customer", t, confidence=c))
-        if self._checkin_streak:
+        plan = self._sound_plan(text)  # TAMIL_SOUND_RULES, else None: as before
+        if self._checkin_streak and plan != "yes":  # a yes is an answer: never "staying quiet"
             self._turn_counts["quiet"] += 1
             log.info("Turn decision: sound right after a check-in - staying quiet")
             self._event("checkin_skipped", {"turn": turn})
             self._after_noise()
             return
-        self._checkin_streak += 1
+        self._checkin_streak = 0 if plan == "yes" else self._checkin_streak + 1
         self._turn_counts["checkin"] += 1
+        if plan is not None:
+            await self._answer_sound_by_rule(plan, text, st, m, tts_connect, turn)
+            return
         if self.ctx.natural_lines:
             st.user_text, st.record_user, st.decision, st.hold_until = (
                 AGENT_SOUND_INSTRUCTION.format(sound=text), False, "sound_llm", time.monotonic())
@@ -3088,6 +3149,46 @@ class CallSession:
         self._commit_turn(st, interrupted=False)
         self._log_turn_timing(turn, m, st)
         await self._after_reply()
+
+    async def _answer_sound_by_rule(self, plan: str, text: str, st: _TurnState, m: TurnMetrics,
+                                    tts_connect: "asyncio.Task", turn: int) -> None:
+        """TAMIL_SOUND_RULES: the agent answers the sound in its own words, told what it means here (SOUND_INSTRUCTIONS).
+        The reply waits TAMIL_SOUND_HOLD_MS first: real words said meanwhile cancel it (_run_barge_check) and are
+        answered together with the sound. A check or a nudge counts as the call's silence re-prompt, so silence after it
+        gets the closing, never a second "can you hear me?"."""
+        hold = max(0, self.cfg.TAMIL_SOUND_HOLD_MS) / 1000
+        st.user_text, st.record_user, st.decision = SOUND_INSTRUCTIONS[plan].format(sound=text), False, f"sound_{plan}"
+        st.hold_until, st.sound_plan = time.monotonic() + hold, plan
+        log.info("Turn decision: sound after %s - the agent answers it in its own words (hold %d ms)",
+                 {"identity": "the identity question", "yes": "a yes/no question", "nudge": "a question",
+                  "listening": "a statement"}[plan], hold * 1000)
+        self._event("checkin_sent", {"turn": turn, "llm": True, "plan": plan})
+        m.source = "llm"
+        before = self._pending_user_text
+        if hold:
+            self._pending_user_text = f"{before} {text}".strip()  # joins the words that cancel this reply
+        self._sound_hold = True
+        try:
+            await self._speak_streaming(st, m, tts_connect)
+        finally:
+            self._sound_hold = False
+        self._pending_user_text = before
+        self._commit_turn(st, interrupted=False)
+        if plan in ("identity", "nudge"):
+            self._silence_prompts = 1
+        self._log_turn_timing(turn, m, st)
+        await self._after_reply()
+
+    def _repeats_question(self, st: _TurnState, sentence: str, asked: List[List[str]]) -> bool:
+        """TAMIL_SOUND_RULES: a sentence of a sound's reply that asks the question again - any question the agent already
+        asked ("இப்போ ... discuss பண்ணலாமா?" again), and after the identity question any question with the customer's
+        name in it ("Sir, நான் Kumar, Sir-கிட்ட தான் பேசுறேனா?")."""
+        if st.sound_plan is None or not sentence.rstrip(".… ").endswith("?"):
+            return False
+        if is_repeated_question(sentence, asked):
+            return True
+        name = vf.words(self.ctx.variables.get("customer_name") or "")
+        return st.sound_plan == "identity" and bool(name) and all(w in vf.words(sentence) for w in name)
 
     def _log_turn_timing(self, turn: int, m: TurnMetrics, st: _TurnState) -> None:
         """One grep-able line per reply of a language with turn rules, tuned or not ("Current behavior" logs too), for
@@ -3243,6 +3344,10 @@ class CallSession:
                         and not self._tuning.speaks(st.spoken, sentence)):
                     held_back.append(sentence)  # enough said: the rest is read for the marker, never spoken or remembered
                     return
+                if st.scripted is None and self._repeats_question(st, sentence, asked + asked_questions(st.spoken)):
+                    log.info("Sound reply: skipped the question asked again")
+                    self._event("repeat_question_skipped", {"turn": self.turn_index, "sound": st.sound_plan})
+                    return
                 if (st.scripted is None and self.cfg.REPEAT_QUESTION_GUARD and st.spoken
                         and is_repeated_question(sentence, asked + asked_questions(st.spoken))):
                     # Something was already said in this reply; don't tack on a question asked before.
@@ -3316,6 +3421,10 @@ class CallSession:
                     opening = words[0] if words else None
                     m.same_opening = opening is not None and opening == self._last_opening
                     self._last_opening = opening
+            if not st.spoken and st.sound_plan is not None and self._tuning is not None:
+                # TAMIL_SOUND_RULES: all of it was the question again - one short check instead, never the question.
+                log.info("Sound reply had only the question again - saying the short check line")
+                await push(self._tuning.rules.sound.check_line)  # type: ignore[union-attr]
             if not st.spoken:
                 log.warning("LLM returned no speakable text - using fallback")
                 st.fallback = True
