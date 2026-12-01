@@ -505,3 +505,56 @@ export async function reencryptAiProviderKeys(language: AiCallLanguage, actor: s
     await request<AiProviderSettingsView>("POST", "/api/admin/ai-providers/reencrypt", undefined, language, actorHeaders(actor)),
   );
 }
+
+/* ------------------------------------------------------------------ calling line (Plivo / Twilio) credentials */
+// Admin page → AI providers → Calling line. The voice backend answers 404 unless TELEPHONY_CREDENTIAL_SETTINGS is on
+// there; the Auth Token is sent to it once and never returned.
+
+export interface TelephonyLineView {
+  id: "plivo" | "twilio";
+  label: string;
+  account_label: string;
+  enabled: boolean;
+  account: string | null;
+  from_number: string | null;
+  token_saved: boolean;
+  token_unreadable: boolean;
+  env: { account: string | null; from_number: string | null; token_set: boolean };
+  in_use_for_calls: boolean;
+  last_test_status: string | null;
+  last_test_message: string | null;
+  last_test_at: string | null;
+}
+export interface TelephonySettingsView {
+  telephony_provider: string;
+  lines: TelephonyLineView[];
+  secrets_problem: string | null;
+}
+export interface TelephonyUpdateInput {
+  enabled?: boolean;
+  account?: string;
+  from_number?: string;
+  auth_token?: string;
+  remove_token?: boolean;
+}
+
+export async function getTelephonySettings(language: AiCallLanguage): Promise<TelephonySettingsView> {
+  return stripProviderSecrets(await request<TelephonySettingsView>("GET", "/api/admin/ai-providers/telephony", undefined, language));
+}
+
+export async function updateTelephonyLine(
+  language: AiCallLanguage,
+  line: "plivo" | "twilio",
+  change: TelephonyUpdateInput,
+  actor: string,
+): Promise<TelephonySettingsView> {
+  return stripProviderSecrets(
+    await request<TelephonySettingsView>("PUT", `/api/admin/ai-providers/telephony/${line}`, change, language, actorHeaders(actor)),
+  );
+}
+
+export async function testTelephonyLine(language: AiCallLanguage, line: "plivo" | "twilio", actor: string): Promise<TelephonySettingsView> {
+  return stripProviderSecrets(
+    await request<TelephonySettingsView>("POST", `/api/admin/ai-providers/telephony/${line}/test`, undefined, language, actorHeaders(actor)),
+  );
+}

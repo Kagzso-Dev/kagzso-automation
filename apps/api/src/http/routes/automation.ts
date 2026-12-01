@@ -47,12 +47,18 @@ import * as meta from "../../services/automation/metaAds.js";
 import * as ig from "../../services/automation/instagramMessaging.js";
 import type { AutomationPlatform, CreateCampaignInput } from "../../services/automation/types.js";
 import { authRequired, requireRole } from "../middleware/auth.js";
+import { refreshAutomationCredentials } from "../../domain/automationCredentials.js";
 import { AppError, notFound, wrap } from "../errors.js";
 
 export const automationRouter = Router();
 
 const flagOn: RequestHandler = (_req, _res, next) => next(isAutomationEnabled() ? undefined : notFound("Automation"));
 automationRouter.use(flagOn, authRequired, requireRole("ADMIN", "EDITOR"));
+// Settings → Automation credentials (ENABLE_AUTOMATION_CREDENTIAL_SETTINGS): load the saved tokens / ids first.
+// Switch off = no database read, .env only. Never fails the request.
+automationRouter.use((_req, _res, next) => {
+  void refreshAutomationCredentials().then(() => next(), () => next());
+});
 
 const limiter = (limit: number) =>
   rateLimit({

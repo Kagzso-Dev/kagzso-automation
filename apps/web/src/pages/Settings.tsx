@@ -19,6 +19,7 @@ import { AiAgentInstructionsSection } from "../components/AiAgentInstructionsSec
 import { Switch } from "../components/Switch";
 import { SendingDomainModeSection } from "../components/SendingDomainModeSection";
 import { SmtpSettingsSection } from "../components/SmtpSettingsSection";
+import { AutomationCredentialsSection } from "../components/AutomationCredentialsSection";
 import { useSendingDomains } from "../lib/sendingDomains";
 
 interface ApiKey {
@@ -180,6 +181,8 @@ export function SettingsPage() {
       <SmtpSettingsSection isAdmin={isAdmin} />
 
       <WhatsAppSection isAdmin={isAdmin} />
+
+      <AutomationCredentialsSection isAdmin={isAdmin} />
 
       <BulkSendPacingSection isAdmin={isAdmin} />
 
@@ -451,6 +454,8 @@ interface WhatsAppCredentialsView {
   configured: boolean;
   webhookConfigured: boolean;
   source: "database" | "environment";
+  /** Saved secrets that can't be decrypted any more (encryption key changed) — .env is used for them. */
+  unreadableFields?: string[];
 }
 
 type ConnectionCheck =
@@ -546,6 +551,13 @@ function WhatsAppCredentialsForm() {
           : "Using credentials from .env — save below to override them without a restart."}{" "}
         Graph API {data.graphApiVersion}.
       </p>
+
+      {(data.unreadableFields?.length ?? 0) > 0 && (
+        <p role="alert" className="rounded-lg border border-warn/40 bg-warn-soft px-4 py-3 text-sm text-warn">
+          A value saved here can't be read any more (the encryption key changed), so .env is being used for it. Type
+          it again and save.
+        </p>
+      )}
 
       <div className="grid gap-3 sm:grid-cols-2">
         <div>

@@ -96,14 +96,18 @@ def validate_plivo_signature(request: Request, params: Mapping[str, str]) -> boo
         return True
     signature = request.headers.get("X-Plivo-Signature-V3")
     nonce = request.headers.get("X-Plivo-Signature-V3-Nonce")
-    token = settings.PLIVO_AUTH_TOKEN.get_secret_value()
-    if not (signature and nonce and token):
+    # The .env token, plus the one saved on the admin page when that is switched on (telephony_credentials).
+    from app.services.telephony_credentials import webhook_tokens
+
+    tokens = webhook_tokens("plivo", settings.PLIVO_AUTH_TOKEN.get_secret_value())
+    if not (signature and nonce and tokens):
         return False
     try:
         from plivo.utils import validate_v3_signature
 
-        return bool(
-            validate_v3_signature(request.method, public_url_for(request), nonce, token, signature, dict(params))
+        return any(
+            bool(validate_v3_signature(request.method, public_url_for(request), nonce, token, signature, dict(params)))
+            for token in tokens
         )
     except Exception as exc:  # never let validation crash the webhook
         log.warning("Plivo signature validation error: %s", type(exc).__name__)
@@ -115,13 +119,16 @@ def validate_twilio_signature(request: Request, params: Mapping[str, str]) -> bo
     if not settings.TWILIO_VALIDATE_SIGNATURE:
         return True
     signature = request.headers.get("X-Twilio-Signature")
-    token = settings.TWILIO_AUTH_TOKEN.get_secret_value()
-    if not (signature and token):
+    from app.services.telephony_credentials import webhook_tokens
+
+    tokens = webhook_tokens("twilio", settings.TWILIO_AUTH_TOKEN.get_secret_value())
+    if not (signature and tokens):
         return False
     try:
         from twilio.request_validator import RequestValidator
 
-        return bool(RequestValidator(token).validate(public_url_for(request), dict(params), signature))
+        return any(bool(RequestValidator(token).validate(public_url_for(request), dict(params), signature))
+                   for token in tokens)
     except Exception as exc:
         log.warning("Twilio signature validation error: %s", type(exc).__name__)
         return False

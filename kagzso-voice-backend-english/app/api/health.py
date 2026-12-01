@@ -5,6 +5,7 @@ import asyncio
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
+from app.services import telephony_credentials
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.db.database import check_database
@@ -45,7 +46,7 @@ async def ready() -> JSONResponse:
     # Set is not enough: Plivo / Twilio must reach this server through it (see services/public_url.py).
     public = await check_public_url()
     providers = {
-        "telephony": c(settings.telephony_configured()),
+        "telephony": c(telephony_credentials.effective_cfg(settings).telephony_configured()),
         "public_base_url": "unreachable" if public.reachable is False else c(settings.PUBLIC_BASE_URL.startswith("https://")),
         "sarvam": c(settings.sarvam_configured()),
         "tts": c(settings.tts_configured()),

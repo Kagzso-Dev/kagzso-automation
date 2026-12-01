@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging import call_context, get_logger
 from app.core.security import rate_limit, validate_plivo_signature
+from app.services import telephony_credentials
 from app.db import repositories as repo
 from app.db.database import get_db
 from app.services import call_service
@@ -22,6 +23,7 @@ XML = "application/xml"
 async def _verified_params(request: Request) -> Dict[str, str]:
     form = await request.form()
     params = {k: str(v) for k, v in form.items()}
+    await telephony_credentials.refresh()  # off: no-op; on: the saved token is accepted too
     if not validate_plivo_signature(request, params):
         log.warning("Rejected Plivo webhook %s: invalid signature", request.url.path)
         raise HTTPException(403, "Invalid signature")

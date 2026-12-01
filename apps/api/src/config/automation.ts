@@ -7,9 +7,14 @@
 //   unset, empty or anything else    off (default): the sidebar and routes are exactly as before, and EVERY
 //                                    /api/automation endpoint (including GET /config) answers 404
 //
-// Credentials live in .env only. They are read here and used by services/automation/* in the Authorization
+// Credentials live in .env. They are read here and used by services/automation/* in the Authorization
 // header of outgoing requests; they are never returned by an endpoint and never logged. What leaves this file
 // for the browser is only "configured: true/false".
+//
+//   ENABLE_AUTOMATION_CREDENTIAL_SETTINGS=true   admins may also save the tokens and account ids below in
+//                                    Settings → Automation credentials (domain/automationCredentials.ts, tokens
+//                                    encrypted). A saved value wins over .env, field by field; a field not saved
+//                                    there comes from .env. Off (default): only .env is read, exactly as before.
 //
 //   LinkedIn (Marketing API, ads only — LinkedIn has no public messaging API):
 //     LINKEDIN_ACCESS_TOKEN          OAuth token with r_ads, rw_ads (+ r_ads_reporting for spend/results)
@@ -41,6 +46,36 @@ const str = (v: string | undefined): string | undefined => {
   return t.length > 0 ? t : undefined;
 };
 
+/** The variables Settings → Automation credentials may override (ENABLE_AUTOMATION_CREDENTIAL_SETTINGS). */
+export const AUTOMATION_CREDENTIAL_VARS = [
+  "LINKEDIN_ACCESS_TOKEN",
+  "LINKEDIN_AD_ACCOUNT_ID",
+  "META_ADS_ACCESS_TOKEN",
+  "META_AD_ACCOUNT_ID",
+  "INSTAGRAM_MESSAGING_ACCESS_TOKEN",
+  "INSTAGRAM_PAGE_ID",
+  "INSTAGRAM_ACCOUNT_ID",
+] as const;
+export type AutomationCredentialVar = (typeof AUTOMATION_CREDENTIAL_VARS)[number];
+
+/** True only when ENABLE_AUTOMATION_CREDENTIAL_SETTINGS says on. Read at call time. */
+export function isAutomationCredentialSettingsEnabled(): boolean {
+  return on(process.env.ENABLE_AUTOMATION_CREDENTIAL_SETTINGS);
+}
+
+// This process's copy of the values saved in Settings (plain text, in memory only). Filled by
+// domain/automationCredentials.ts before every /api/automation request; empty unless the switch is on.
+let savedOverrides: Partial<Record<AutomationCredentialVar, string>> = {};
+
+export function setAutomationCredentialOverrides(o: Partial<Record<AutomationCredentialVar, string>>): void {
+  savedOverrides = { ...o };
+}
+
+/** Saved in Settings first (switch on), then .env. */
+function cred(name: AutomationCredentialVar): string | undefined {
+  return (isAutomationCredentialSettingsEnabled() ? str(savedOverrides[name]) : undefined) ?? str(process.env[name]);
+}
+
 /** True only when ENABLE_AUTOMATION says on. */
 export function isAutomationEnabled(): boolean {
   return on(process.env.ENABLE_AUTOMATION);
@@ -62,8 +97,8 @@ export interface LinkedInSettings {
 }
 
 export function linkedinSettings(): LinkedInSettings {
-  const token = str(process.env.LINKEDIN_ACCESS_TOKEN);
-  const rawAccount = str(process.env.LINKEDIN_AD_ACCOUNT_ID)?.replace(/^urn:li:sponsoredAccount:/, "");
+  const token = cred("LINKEDIN_ACCESS_TOKEN");
+  const rawAccount = cred("LINKEDIN_AD_ACCOUNT_ID")?.replace(/^urn:li:sponsoredAccount:/, "");
   const adAccountId = rawAccount && /^\d{1,30}$/.test(rawAccount) ? rawAccount : undefined;
   const version = str(process.env.LINKEDIN_API_VERSION);
   return {
@@ -88,8 +123,8 @@ export interface MetaAdsSettings {
 }
 
 export function metaAdsSettings(): MetaAdsSettings {
-  const token = str(process.env.META_ADS_ACCESS_TOKEN);
-  const raw = str(process.env.META_AD_ACCOUNT_ID)?.replace(/^act_/, "");
+  const token = cred("META_ADS_ACCESS_TOKEN");
+  const raw = cred("META_AD_ACCOUNT_ID")?.replace(/^act_/, "");
   const adAccountId = raw && /^\d{1,30}$/.test(raw) ? `act_${raw}` : undefined;
   return { configured: !!token && !!adAccountId, token, adAccountId, graphVersion: graphVersion() };
 }
@@ -104,9 +139,9 @@ export interface InstagramMessagingSettings {
 }
 
 export function instagramMessagingSettings(): InstagramMessagingSettings {
-  const token = str(process.env.INSTAGRAM_MESSAGING_ACCESS_TOKEN);
-  const pageId = str(process.env.INSTAGRAM_PAGE_ID);
-  const igAccountId = str(process.env.INSTAGRAM_ACCOUNT_ID);
+  const token = cred("INSTAGRAM_MESSAGING_ACCESS_TOKEN");
+  const pageId = cred("INSTAGRAM_PAGE_ID");
+  const igAccountId = cred("INSTAGRAM_ACCOUNT_ID");
   const digits = (v?: string) => (v && /^\d{1,30}$/.test(v) ? v : undefined);
   return {
     configured: !!token && !!digits(pageId) && !!digits(igAccountId),
@@ -120,7 +155,12 @@ export function instagramMessagingSettings(): InstagramMessagingSettings {
 
 /** Every configured secret, so error text from LinkedIn / Meta can be scrubbed before it goes anywhere. */
 export function automationSecrets(): string[] {
-  return [linkedinSettings().token, metaAdsSettings().token, instagramMessagingSettings().token].filter(
-    (s): s is string => !!s && s.length >= 6,
-  );
+  const tokens = [linkedinSettings().token, metaAdsSettings().token, instagramMessagingSettings().token];
+  // With Settings → Automation credentials on, the .env token (now unused) is scrubbed as well.
+  if (isAutomationCredentialSettingsEnabled()) {
+    for (const v of ["LINKEDIN_ACCESS_TOKEN", "META_ADS_ACCESS_TOKEN", "INSTAGRAM_MESSAGING_ACCESS_TOKEN"] as const) {
+      tokens.push(str(process.env[v]), str(savedOverrides[v]));
+    }
+  }
+  return [...new Set(tokens)].filter((s): s is string => !!s && s.length >= 6);
 }

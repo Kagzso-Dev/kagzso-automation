@@ -93,3 +93,62 @@ async def reencrypt(response: Response, actor: Optional[str] = Header(None, alia
                     db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
     _no_store(response)
     return await _run(registry.reencrypt_keys(db, actor))
+
+
+# ------------------------------------------------------------------ calling line (Plivo / Twilio)
+#   GET  /api/admin/ai-providers/telephony               masked: never the token, only token_saved / token_unreadable
+#   PUT  /api/admin/ai-providers/telephony/{line}        {enabled?, account?, from_number?, auth_token?, remove_token?}
+#   POST /api/admin/ai-providers/telephony/{line}/test   checks the account (no call is placed)
+# All 404 unless TELEPHONY_CREDENTIAL_SETTINGS is on (app/services/telephony_credentials.py).
+from app.core.config import settings as _settings  # noqa: E402
+from app.services import telephony_credentials as telephony  # noqa: E402
+
+
+class TelephonyUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: Optional[bool] = None
+    account: Optional[str] = Field(None, max_length=100)
+    from_number: Optional[str] = Field(None, max_length=30)
+    auth_token: Optional[Any] = None  # checked by telephony_credentials, never echoed
+    remove_token: bool = False
+
+
+def _telephony_on() -> None:
+    if not telephony.enabled(_settings):
+        raise HTTPException(404, {"message": "Calling-line settings are off on this server", "code": "not_found"})
+
+
+async def _run_telephony(coro) -> Dict[str, Any]:
+    try:
+        return await coro
+    except telephony.TelephonySettingsError as exc:
+        raise HTTPException(exc.status, {"message": exc.message, "code": exc.code}) from None
+
+
+@router.get("/telephony")
+async def get_telephony(response: Response, db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
+    _telephony_on()
+    _no_store(response)
+    return await telephony.view(db)
+
+
+@router.put("/telephony/{line}")
+async def update_telephony(line: str, body: TelephonyUpdate, response: Response,
+                           actor: Optional[str] = Header(None, alias="X-Actor"),
+                           db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
+    _telephony_on()
+    _no_store(response)
+    change = body.model_dump(exclude_unset=True)
+    token = change.get("auth_token")
+    if token is not None and not isinstance(token, str):
+        raise HTTPException(422, {"message": "The Auth Token must be text", "code": "invalid"})
+    return await _run_telephony(telephony.update(db, line, change, actor))
+
+
+@router.post("/telephony/{line}/test", dependencies=[Depends(rate_limit(10))])
+async def test_telephony(line: str, response: Response, actor: Optional[str] = Header(None, alias="X-Actor"),
+                         db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
+    _telephony_on()
+    _no_store(response)
+    return await _run_telephony(telephony.test(db, line, actor))

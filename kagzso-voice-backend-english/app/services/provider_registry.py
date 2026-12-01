@@ -395,6 +395,12 @@ async def reencrypt_keys(db: AsyncSession, actor: Optional[str], cfg: Settings =
             except secrets.SecretsError as exc:
                 raise ProviderSettingsError(503, f"Re-encryption failed for {pid}: {exc}", "secrets_error") from None
             moved.append(pid)
+    from app.services import telephony_credentials  # calling-line tokens (TELEPHONY_CREDENTIAL_SETTINGS)
+
+    try:
+        moved += await telephony_credentials.reencrypt(db, cfg)
+    except secrets.SecretsError as exc:
+        raise ProviderSettingsError(503, f"Re-encryption failed for a calling line: {exc}", "secrets_error") from None
     if moved:
         _audit(db, actor, "keys_reencrypted", None, {"providers": moved})
         await db.commit()

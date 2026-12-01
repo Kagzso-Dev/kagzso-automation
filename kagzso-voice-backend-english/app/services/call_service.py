@@ -707,13 +707,16 @@ class Providers:
     twilio: Optional[TwilioService] = None
 
     def telephony(self, name: Optional[str] = None):
-        """Phone provider by name (default: TELEPHONY_PROVIDER)."""
+        """Phone provider by name (default: TELEPHONY_PROVIDER). With TELEPHONY_CREDENTIAL_SETTINGS on and that line
+        switched on in the admin page, the same provider on the saved credentials (telephony_credentials)."""
+        from app.services import telephony_credentials
+
         name = (name or default_settings.telephony_provider).lower()
         if name == "twilio":
             if self.twilio is None:
                 self.twilio = get_twilio_service()
-            return self.twilio
-        return self.plivo
+            return telephony_credentials.with_saved(self.twilio)
+        return telephony_credentials.with_saved(self.plivo)
 
     # Where these providers come from (the call trace): "env" = the .env setup, "admin" = AI Providers page.
     source = "env"
@@ -921,7 +924,12 @@ class CallError(Exception):
 # ===========================================================================
 async def start_outbound_call(db: AsyncSession, req: OutboundCallRequest, cfg: Settings = default_settings) -> Call:
     providers = get_providers()
-    if not cfg.telephony_configured() or not cfg.PUBLIC_BASE_URL:
+    # Calling-line credentials saved on the admin page (TELEPHONY_CREDENTIAL_SETTINGS; off = tcfg is cfg itself).
+    from app.services import telephony_credentials
+
+    await telephony_credentials.refresh(cfg=cfg)
+    tcfg = telephony_credentials.effective_cfg(cfg)
+    if not tcfg.telephony_configured() or not cfg.PUBLIC_BASE_URL:
         raise CallError(503, f"{cfg.telephony_provider.title()} is not configured on the server (credentials / PUBLIC_BASE_URL)")
 
     flow_vars: Dict[str, Optional[str]] = {}
@@ -1104,7 +1112,7 @@ async def start_outbound_call(db: AsyncSession, req: OutboundCallRequest, cfg: S
         voice_id=voice_id,
         agent_id=agent.id,
         contact_id=contact.id,
-        from_number=cfg.telephony_from_number,
+        from_number=tcfg.telephony_from_number,
         telephony_provider=cfg.telephony_provider,
         to_number=req.phone_number,
         status=CallStatus.created.value,

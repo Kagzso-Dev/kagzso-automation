@@ -137,6 +137,10 @@ class Settings(BaseSettings):
 
     # Which phone provider places new calls: plivo | twilio
     TELEPHONY_PROVIDER: str = "plivo"
+    # true = the Plivo / Twilio credentials may also be saved on Dispatch's AI providers page (per language, token
+    # encrypted with PROVIDER_SECRETS_KEY; app/services/telephony_credentials.py). Only a line switched on there is
+    # used, over the values above field by field. Off (default) = the values above only, exactly as before.
+    TELEPHONY_CREDENTIAL_SETTINGS: bool = False
 
     PUBLIC_BASE_URL: str = ""  # e.g. https://abcd.ngrok-free.app (no trailing slash)
     # /ready calls this server through PUBLIC_BASE_URL (at most once a minute) to prove Plivo / Twilio can

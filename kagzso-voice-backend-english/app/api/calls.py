@@ -71,6 +71,9 @@ async def hangup_call(call_id: str, db: AsyncSession = Depends(get_db)) -> CallO
         raise HTTPException(409, f"Call already {call.status}")
     if not call.provider_call_id:
         raise HTTPException(409, "Call has no provider id yet")
+    from app.services import telephony_credentials
+
+    await telephony_credentials.refresh()  # off: no-op
     ok = await call_service.get_providers().telephony(call.telephony_provider).hangup(call.provider_call_id)
     if not ok:
         raise HTTPException(502, f"{call.telephony_provider.title()} hangup failed")

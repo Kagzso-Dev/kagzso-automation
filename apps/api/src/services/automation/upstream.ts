@@ -7,7 +7,7 @@
 //   - any text that comes back from LinkedIn / Meta is scrubbed of every configured token before it is used
 //   - logging: platform, HTTP status and the provider's error code only; never bodies, URLs or headers
 
-import { automationSecrets } from "../../config/automation.js";
+import { automationSecrets, isAutomationCredentialSettingsEnabled } from "../../config/automation.js";
 import { AppError } from "../../http/errors.js";
 import { logger } from "../../logger.js";
 
@@ -80,7 +80,9 @@ export function toUpstreamError(req: Pick<UpstreamRequest, "platform" | "tokenEn
   if (status === 401 || (code !== undefined && META_TOKEN_CODES.has(code))) {
     return new AppError(
       502,
-      `${label} rejected the access token (expired or revoked). Put a new token in ${req.tokenEnvVar} in .env and restart the API.`,
+      isAutomationCredentialSettingsEnabled()
+        ? `${label} rejected the access token (expired or revoked). Save a new token in Settings → Automation credentials (or ${req.tokenEnvVar} in .env).`
+        : `${label} rejected the access token (expired or revoked). Put a new token in ${req.tokenEnvVar} in .env and restart the API.`,
       "token_invalid",
     );
   }

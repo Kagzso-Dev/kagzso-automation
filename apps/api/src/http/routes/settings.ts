@@ -30,6 +30,13 @@ import {
   setSmtpSettings,
 } from "../../domain/smtpSettings.js";
 import { isSmtpSettingsEnabled } from "../../config/smtpSettings.js";
+import { isAutomationCredentialSettingsEnabled } from "../../config/automation.js";
+import {
+  automationCredentialsInput,
+  clearAutomationCredentials,
+  getAutomationCredentialsView,
+  setAutomationCredentials,
+} from "../../domain/automationCredentials.js";
 import { getProvider } from "../../provider/index.js";
 import { authRequired, requireRole } from "../middleware/auth.js";
 import { conflict, notFound, wrap } from "../errors.js";
@@ -53,6 +60,8 @@ settingsRouter.get(
       smtpHost: env.EMAIL_PROVIDER === "smtp" ? env.SMTP_HOST ?? null : null,
       // Settings → Email (SMTP) is available (ENABLE_SMTP_SETTINGS not off). Only admins can open it.
       smtpSettings: isSmtpSettingsEnabled(),
+      // Settings → Automation credentials is available (ENABLE_AUTOMATION_CREDENTIAL_SETTINGS on). Admins only.
+      automationCredentialSettings: isAutomationCredentialSettingsEnabled(),
       dailyCap: env.SEND_DAILY_CAP,
       ratePerSec: env.SEND_RATE_PER_SEC,
       // SMTP has no async delivery callbacks — bounce/complaint stats stay at 0.
@@ -98,6 +107,44 @@ const noStore: RequestHandler = (_req, res, next) => {
   res.set("Cache-Control", "no-store");
   next();
 };
+
+/* ---------------------------------------------- automation (LinkedIn / Instagram) credentials — admins only */
+
+// ENABLE_AUTOMATION_CREDENTIAL_SETTINGS off (default): every endpoint below answers 404 and nothing saved is used.
+const automationCredentialsOn: RequestHandler = (_req, _res, next) =>
+  isAutomationCredentialSettingsEnabled() ? next() : next(notFound("Automation credentials"));
+
+// Tokens are never returned — only whether each one is saved here, set in .env, or not set.
+settingsRouter.get(
+  "/automation-credentials",
+  requireRole("ADMIN"),
+  automationCredentialsOn,
+  noStore,
+  wrap(async (_req, res) => {
+    res.json(await getAutomationCredentialsView());
+  }),
+);
+
+settingsRouter.put(
+  "/automation-credentials",
+  requireRole("ADMIN"),
+  automationCredentialsOn,
+  noStore,
+  wrap(async (req, res) => {
+    res.json(await setAutomationCredentials(automationCredentialsInput.parse(req.body), req.user!.email));
+  }),
+);
+
+// "Reset to .env values".
+settingsRouter.delete(
+  "/automation-credentials",
+  requireRole("ADMIN"),
+  automationCredentialsOn,
+  noStore,
+  wrap(async (req, res) => {
+    res.json(await clearAutomationCredentials(req.user!.email));
+  }),
+);
 
 // The SMTP server, login and From address email is sent with. The password is never returned.
 settingsRouter.get(

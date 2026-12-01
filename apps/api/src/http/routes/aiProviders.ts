@@ -7,6 +7,10 @@
 //   PUT  /api/ai-providers/:lang/selection              { live?, llm_order?, confirm? }
 //   POST /api/ai-providers/:lang/providers/:id/test     one small real request (uses a little API credit)
 //   POST /api/ai-providers/:lang/reencrypt              saved keys -> the backend's current encryption key
+//   GET  /api/ai-providers/:lang/telephony              calling line (Plivo / Twilio) credentials, masked; 404 unless
+//                                                       TELEPHONY_CREDENTIAL_SETTINGS is on in that voice backend
+//   PUT  /api/ai-providers/:lang/telephony/:line        { enabled?, account?, from_number?, auth_token?, remove_token? }
+//   POST /api/ai-providers/:lang/telephony/:line/test   checks the account (no call is placed)
 
 import { Router, type NextFunction, type Request, type Response } from "express";
 import { rateLimit } from "express-rate-limit";
@@ -24,6 +28,9 @@ import { logger } from "../../logger.js";
 import {
   getAiProviderSettings,
   reencryptAiProviderKeys,
+  getTelephonySettings,
+  testTelephonyLine,
+  updateTelephonyLine,
   testAiProvider,
   updateAiProvider,
   updateAiProviderSelection,
@@ -127,5 +134,53 @@ aiProvidersRouter.post(
   wrap(async (req, res) => {
     const lang = language(req);
     res.json(await proxied(() => reencryptAiProviderKeys(lang, req.user!.email)));
+  }),
+);
+
+/* ------------------------------------------------------------------ calling line (Plivo / Twilio) */
+
+const telephonyLine = z.enum(["plivo", "twilio"]);
+const telephonyUpdateInput = z
+  .object({
+    enabled: z.boolean().optional(),
+    account: z.string().max(100).optional(),
+    from_number: z.string().max(30).optional(),
+    auth_token: z.string().max(200).optional(),
+    remove_token: z.boolean().optional(),
+  })
+  .strict();
+
+aiProvidersRouter.get(
+  "/:lang/telephony",
+  wrap(async (req, res) => {
+    res.json(await proxied(() => getTelephonySettings(language(req))));
+  }),
+);
+
+aiProvidersRouter.put(
+  "/:lang/telephony/:line",
+  wrap(async (req, res) => {
+    const lang = language(req);
+    const line = telephonyLine.parse(req.params.line);
+    const body = telephonyUpdateInput.parse(req.body ?? {});
+    const token = body.auth_token?.trim();
+    const change = { ...body, auth_token: token ? token : undefined };
+    const view = await proxied(() => updateTelephonyLine(lang, line, change, req.user!.email));
+    logger.info(
+      { adminId: req.user!.id, language: lang, line, fields: Object.keys(body).filter((k) => k !== "auth_token"),
+        token: token ? "replaced" : body.remove_token ? "removed" : undefined },
+      "calling line settings changed",
+    );
+    res.json(view);
+  }),
+);
+
+aiProvidersRouter.post(
+  "/:lang/telephony/:line/test",
+  testLimiter,
+  wrap(async (req, res) => {
+    const lang = language(req);
+    const line = telephonyLine.parse(req.params.line);
+    res.json(await proxied(() => testTelephonyLine(lang, line, req.user!.email)));
   }),
 );

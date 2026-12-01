@@ -22,6 +22,7 @@ import {
 import { Badge, ErrorNote, Spinner, Tabs, type BadgeTone } from "../components/ui";
 import { Switch } from "../components/Switch";
 import { useConfirm } from "../components/confirm";
+import { CallingLineSection } from "../components/CallingLineSection";
 
 /**
  * UI-only switch: hides the Speech-to-text and Text-to-speech sections for every language.
@@ -182,6 +183,8 @@ function LanguageProviders({ language }: { language: AiCallLanguage }) {
         ))}
       </section>
       </>)}
+
+      <CallingLineSection language={language} />
     </div>
   );
 }
