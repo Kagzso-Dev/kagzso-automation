@@ -1337,3 +1337,35 @@ model AutomationCampaignAction {
   @@index([platform, createdAt])
   @@map("automation_campaign_actions")
 }
+
+/// One "Create ad" on the Instagram Automation page (ENABLE_AD_CREATION, migration 0043): the Meta ids of the ad set,
+/// creative and ad it made (all PAUSED), the outcome (created_paused | orphaned_paused | failed | published |
+/// publish_failed), who did it and when. Nothing is deleted on Meta automatically. No foreign key: user snapshot.
+model AutomationAdLog {
+  id               String    @id @default(cuid())
+  buildId          String    @unique @db.VarChar(64)
+  platform         String    @default("instagram") @db.VarChar(16)
+  adName           String    @db.VarChar(255)
+  campaignId       String?   @db.VarChar(64)
+  campaignName     String?   @db.VarChar(255)
+  adsetId          String?   @db.VarChar(64)
+  creativeId       String?   @db.VarChar(64)
+  adId             String?   @db.VarChar(64)
+  format           String?   @db.VarChar(16) // image | video | carousel
+  mediaRefs        String?   @db.VarChar(2000) // JSON: image hashes / video ids
+  status           String    @db.VarChar(24)
+  failedStep       String?   @db.VarChar(16) // adset | creative | ad | publish
+  errorCode        String?   @db.VarChar(64)
+  errorMessage     String?   @db.VarChar(1000) // never holds a token (scrubbed before it is stored)
+  createdById      String    @db.VarChar(191)
+  createdByEmail   String    @db.VarChar(191)
+  publishedById    String?   @db.VarChar(191)
+  publishedByEmail String?   @db.VarChar(191)
+  publishedAt      DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@index([platform, createdAt])
+  @@index([adId])
+  @@map("automation_ads_log")
+}

@@ -22,6 +22,9 @@ import { Tooltip } from "../Tooltip";
 import { Badge, EmptyState, ErrorNote, Modal, SkeletonCards, Spinner, Table, type BadgeTone } from "../ui";
 import { BRAND_COLOR, BRAND_NAME, BrandIcon } from "./BrandIcons";
 import { DmComposer } from "./DmComposer";
+import { unsupportedReason, useAdCreation } from "../../lib/instagramAds";
+import { AdsHistory } from "./ads/AdsHistory";
+import { CreateAdWizard } from "./ads/CreateAdWizard";
 
 // LinkedIn Automation / Instagram Automation (ENABLE_AUTOMATION). One page for both platforms:
 //   connection card (configured / connected / token problem) with the DM button,
@@ -61,6 +64,16 @@ export function AutomationPage({ platform, config }: { platform: AutomationPlatf
   const [createOpen, setCreateOpen] = useState(false);
   const [dmOpen, setDmOpen] = useState(false);
   const name = BRAND_NAME[platform];
+  // Ad creation (ENABLE_AD_CREATION): Instagram, admins only. Off = this page is exactly as before.
+  const { user } = useAuth();
+  const adCreation = useAdCreation(platform === "instagram" && user?.role === "ADMIN");
+  const [adWizard, setAdWizard] = useState<{ campaignId: string | null } | null>(null);
+  const wizardCampaigns = useQuery({
+    queryKey: ["automation", platform, "campaigns"],
+    queryFn: () => api<CampaignList>(`/api/automation/${platform}/campaigns`),
+    enabled: !!adWizard,
+    staleTime: 60_000,
+  });
 
   const status = useQuery({
     queryKey: ["automation", platform, "status"],
@@ -93,7 +106,15 @@ export function AutomationPage({ platform, config }: { platform: AutomationPlatf
           disabled: !adsConnected,
           title: adsConnected ? "Create a campaign (it starts without spending)" : `Connect ${name} ads first`,
         }}
-        secondaryActions={[{ label: "Refresh", onClick: refresh, title: "Load status and campaigns again" }]}
+        secondaryActions={[
+          adCreation.enabled && {
+            label: "Create ad",
+            onClick: () => setAdWizard({ campaignId: null }),
+            disabled: !adsConnected,
+            title: adsConnected ? "Create an Instagram ad (it starts paused)" : `Connect ${name} ads first`,
+          },
+          { label: "Refresh", onClick: refresh, title: "Load status and campaigns again" },
+        ]}
       />
 
       <ConnectionCard platform={platform} status={status.data} loading={status.isLoading} error={status.error} dmReason={dmReason} onDm={() => setDmOpen(true)} />
@@ -111,11 +132,33 @@ export function AutomationPage({ platform, config }: { platform: AutomationPlatf
             {status.data?.ads.error?.message ?? (status.error instanceof Error ? status.error.message : "Check the connection above.")}
           </EmptyState>
         ) : (
-          <Campaigns platform={platform} />
+          <Campaigns
+            platform={platform}
+            onAddAd={adCreation.enabled ? (c) => setAdWizard({ campaignId: c.id }) : undefined}
+            supportedObjectives={adCreation.config?.supportedObjectives}
+          />
         )}
       </section>
 
+      {adCreation.enabled && adsConnected && (
+        <section className="mt-6" aria-labelledby="automation-ads">
+          <h2 id="automation-ads" className="mb-3 text-base font-semibold text-ink">
+            Ads <span className="text-sm font-normal text-slate-550">· created on this page, with Meta's review status</span>
+          </h2>
+          <AdsHistory />
+        </section>
+      )}
+
       {createOpen && <CreateCampaign platform={platform} currency={status.data?.ads.account?.currency ?? null} onClose={() => setCreateOpen(false)} />}
+      {adWizard && adCreation.config && (
+        <CreateAdWizard
+          config={adCreation.config}
+          campaigns={wizardCampaigns.data?.campaigns ?? []}
+          initialCampaignId={adWizard.campaignId}
+          currency={status.data?.ads.account?.currency ?? null}
+          onClose={() => setAdWizard(null)}
+        />
+      )}
       {platform === "instagram" && <DmComposer open={dmOpen} onClose={() => setDmOpen(false)} />}
     </div>
   );
@@ -228,7 +271,16 @@ function ConnectionCard({
   );
 }
 
-function Campaigns({ platform }: { platform: AutomationPlatform }) {
+function Campaigns({
+  platform,
+  onAddAd,
+  supportedObjectives,
+}: {
+  platform: AutomationPlatform;
+  /** Ad creation on: "Add ad" on each row (off for objectives it can't do, with the reason). */
+  onAddAd?: (c: AutomationCampaign) => void;
+  supportedObjectives?: string[];
+}) {
   const qc = useQueryClient();
   const confirm = useConfirm();
   const [showAll, setShowAll] = useState(false);
@@ -326,6 +378,7 @@ function Campaigns({ platform }: { platform: AutomationPlatform }) {
                 {count(c.conversions)}
               </td>
               <td className={ROW_ACTIONS_CELL}>
+                {onAddAd && <AddAdButton c={c} reason={unsupportedReason(c.objective, supportedObjectives ?? [])} onAddAd={onAddAd} />}
                 {c.canPause ? (
                   <button type="button" className="btn-ghost h-8 px-3 text-xs" disabled={act.isPending} onClick={() => void run(c, "pause")}>
                     Pause
@@ -341,6 +394,21 @@ function Campaigns({ platform }: { platform: AutomationPlatform }) {
         </Table>
       )}
     </>
+  );
+}
+
+function AddAdButton({ c, reason, onAddAd }: { c: AutomationCampaign; reason: string | null; onAddAd: (c: AutomationCampaign) => void }) {
+  const button = (
+    <button type="button" className="btn-ghost h-8 px-3 text-xs" disabled={!!reason} onClick={() => onAddAd(c)} aria-label={`Add ad to ${c.name}`}>
+      Add ad
+    </button>
+  );
+  return reason ? (
+    <Tooltip label={reason} describe>
+      {button}
+    </Tooltip>
+  ) : (
+    button
   );
 }
 
