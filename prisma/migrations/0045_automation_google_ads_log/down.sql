@@ -1,0 +1,12 @@
+-- Rollback for 0045_automation_google_ads_log (not run by Prisma; apply by hand). Set ENABLE_GOOGLE_ADS=false and
+-- restart the API FIRST: with the flag off nothing reads or writes this table, there is no "Google Ads" menu item, and
+-- every /api/automation/google-ads endpoint answers 404.
+--
+-- Drops the Google Ads creation log (it is lost). No other table is touched. Campaigns, ad groups, ads and budgets
+-- already made in Google Ads are NOT affected — manage them in Google Ads.
+-- Saved Settings → Google Ads credentials (if any) live in the settings table under the key googleAdsCredentials;
+-- remove them only if wanted: DELETE FROM `Setting` WHERE `key` = 'googleAdsCredentials';
+--
+-- Then remove 0045 from Prisma's history, or the next `prisma migrate deploy` skips it:
+--   DELETE FROM `_prisma_migrations` WHERE `migration_name` = '0045_automation_google_ads_log';
+DROP TABLE IF EXISTS `automation_google_ads_log`;

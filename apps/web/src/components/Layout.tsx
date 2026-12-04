@@ -9,6 +9,7 @@ import { navForRole } from "../lib/navAccess";
 import { useImportFilterStep } from "../lib/importFilter";
 import { AUTOMATION_NAV_GROUP, useAutomationState, withAutomationGroup } from "../lib/automation";
 import { useMetaAdsPage, withMetaAdsItem } from "../lib/metaAdsPage";
+import { useGoogleAds, withGoogleAdsItem } from "../lib/googleAds";
 import { BrandIcon, type Brand } from "./automation/BrandIcons";
 import { aiCallLanguagePath, splitAiCallLanguagePath, type AiCallLanguageInfo, type HideableNavItem } from "@dispatch/shared";
 import { Icon, type IconName } from "./icons";
@@ -251,6 +252,8 @@ export function Layout({ children }: { children: ReactNode }) {
   const showAutomation = useAutomationState().enabled;
   // "Meta Ads" in that section: admins only, while ENABLE_META_ADS_PAGE is on (its own config endpoint).
   const showMetaAds = useMetaAdsPage(showAutomation && user?.role === "ADMIN").enabled;
+  // "Google Ads" in that section: admins only, while ENABLE_GOOGLE_ADS is on (its own config endpoint).
+  const showGoogleAds = useGoogleAds(showAutomation && user?.role === "ADMIN").enabled;
   // Optional items an admin hid in Settings → Sidebar menu (workspace-wide).
   const hidden = new Set<string>(useSidebarHiddenItems());
   // Unread customer messages on the "WhatsApp Inbox" item (admins only; polls while the tab is
@@ -263,7 +266,7 @@ export function Layout({ children }: { children: ReactNode }) {
     withAutomationGroup(
       withLanguageGroups(withUploadHistory(NAV_GROUPS, showUploadHistory), aiCalls.data?.languages ?? []),
       showAutomation,
-      withMetaAdsItem(AUTOMATION_NAV_GROUP, showMetaAds),
+      withGoogleAdsItem(withMetaAdsItem(AUTOMATION_NAV_GROUP, showMetaAds), showGoogleAds),
     ).map((g) => ({
       ...g,
       items: g.items.filter((n) => {

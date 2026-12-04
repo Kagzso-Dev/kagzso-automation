@@ -1408,3 +1408,37 @@ model AutomationLinkedInAdLog {
   @@index([creativeId])
   @@map("automation_linkedin_ads_log")
 }
+
+// Automation → Google Ads → "Create ad" (ENABLE_GOOGLE_ADS, migration 0045). One row per build: the Google Ads ids of
+// the budget, Search campaign, ad group and ad it made (all PAUSED, in one atomic request), the outcome and who did it.
+model AutomationGoogleAdLog {
+  id               String    @id @default(cuid())
+  buildId          String    @unique @db.VarChar(64)
+  customerId       String    @db.VarChar(16)
+  adName           String    @db.VarChar(255)
+  campaignId       String?   @db.VarChar(32)
+  campaignName     String?   @db.VarChar(255)
+  budgetId         String?   @db.VarChar(32)
+  adGroupId        String?   @db.VarChar(32)
+  adId             String?   @db.VarChar(32)
+  keywordCount     Int       @default(0)
+  dailyBudget      Decimal?  @db.Decimal(12, 2)
+  currency         String?   @db.VarChar(3)
+  startDate        String?   @db.VarChar(10) // YYYY-MM-DD, account time zone
+  endDate          String?   @db.VarChar(10)
+  status           String    @db.VarChar(24) // in_progress | created_paused | failed | published | publish_failed
+  failedStep       String?   @db.VarChar(16) // check | create | publish
+  errorCode        String?   @db.VarChar(64)
+  errorMessage     String?   @db.VarChar(1000) // never holds a token (scrubbed before it is stored)
+  createdById      String    @db.VarChar(191)
+  createdByEmail   String    @db.VarChar(191)
+  publishedById    String?   @db.VarChar(191)
+  publishedByEmail String?   @db.VarChar(191)
+  publishedAt      DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@index([createdAt])
+  @@index([campaignId])
+  @@map("automation_google_ads_log")
+}

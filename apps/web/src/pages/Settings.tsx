@@ -20,6 +20,7 @@ import { Switch } from "../components/Switch";
 import { SendingDomainModeSection } from "../components/SendingDomainModeSection";
 import { SmtpSettingsSection } from "../components/SmtpSettingsSection";
 import { AutomationCredentialsSection } from "../components/AutomationCredentialsSection";
+import { GoogleAdsCredentialsSection } from "../components/GoogleAdsCredentialsSection";
 import { useSendingDomains } from "../lib/sendingDomains";
 
 interface ApiKey {
@@ -183,6 +184,7 @@ export function SettingsPage() {
       <WhatsAppSection isAdmin={isAdmin} />
 
       <AutomationCredentialsSection isAdmin={isAdmin} />
+      <GoogleAdsCredentialsSection isAdmin={isAdmin} />
 
       <BulkSendPacingSection isAdmin={isAdmin} />
 
