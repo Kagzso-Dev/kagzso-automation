@@ -163,12 +163,13 @@ describe("LinkedIn Automation", () => {
     for (const h of ["Campaign", "Status", "Daily budget", "Spend", "Results"]) expect(screen.getByRole("columnheader", { name: h })).toBeTruthy();
   });
 
-  it("DM button: disabled, with the reason as its tooltip; LinkedIn messaging is never called", async () => {
+  it("no DM button and no Messages row (no public messaging API); LinkedIn messaging is never called", async () => {
     renderAt("/automation/linkedin");
-    const dm = await screen.findByRole("button", { name: "DM (LinkedIn message)" });
-    expect((dm as HTMLButtonElement).disabled).toBe(true);
-    const desc = document.getElementById(dm.getAttribute("aria-describedby")!);
-    expect(desc?.textContent).toMatch(/no public messaging API/);
+    expect(await screen.findByText("Kagzso LI · INR · ACTIVE")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^DM/ })).toBeNull();
+    expect(screen.queryByText("Messages")).toBeNull();
+    expect(screen.queryByText("Not available")).toBeNull();
+    expect(screen.getByText("Ads")).toBeTruthy(); // the Ads row stays
     expect(calls().some((c) => c.includes("/dm"))).toBe(false);
   });
 
@@ -226,6 +227,13 @@ async function openDm() {
 }
 
 describe("Instagram Automation", () => {
+  it("still shows the DM button and the Messages row", async () => {
+    renderAt("/automation/instagram");
+    expect(await screen.findByText("@kagzso")).toBeTruthy();
+    expect(screen.getByText("Messages")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "DM (Instagram direct message)" })).toBeTruthy();
+  });
+
   it("campaigns: Instagram-capable ones by default, the rest behind a checkbox; Resume warns about spending", async () => {
     renderAt("/automation/instagram");
     expect(await screen.findByText("IG Reels")).toBeTruthy();

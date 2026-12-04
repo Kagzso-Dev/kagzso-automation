@@ -30,7 +30,7 @@ import { CreateAdWizard } from "./ads/CreateAdWizard";
 //   connection card (configured / connected / token problem) with the DM button,
 //   campaigns (status, daily budget, last-30-day spend, results), Create campaign, Pause / Resume.
 // Flag off, or a role other than admin / editor: the address goes to the Dashboard, as it does today.
-// LinkedIn's DM button is always disabled (no public messaging API), with the reason as its tooltip.
+// LinkedIn has no public messaging API, so its DM button and "Messages" row are hidden (showDirectMessages).
 
 /** The route element: waits for the flag, then the page — or the Dashboard (flag off / not admin or editor). */
 export function AutomationGate({ platform }: { platform: AutomationPlatform }) {
@@ -215,6 +215,8 @@ function ConnectionCard({
   const ads = status?.ads;
   const adsDetail = ads?.account ? [ads.account.name ?? ads.account.id, ads.account.currency, ads.account.status].filter(Boolean).join(" · ") : null;
   const msg = status?.messaging;
+  // LinkedIn: no DM button and no "Messages" row (no public messaging API). Set true to bring both back.
+  const showDirectMessages: boolean = platform !== "linkedin";
   const dmButton = (
     <button
       type="button"
@@ -247,7 +249,7 @@ function ConnectionCard({
                 {platform === "instagram" && (
                   <ConnectionRow label="Messages" conn={msg} detail={msg?.account ? `@${msg.account.username ?? msg.account.id}` : null} />
                 )}
-                {platform === "linkedin" && (
+                {showDirectMessages && platform === "linkedin" && (
                   <div className="flex flex-wrap items-center gap-3">
                     <span className="w-20 shrink-0 text-xs font-semibold uppercase tracking-[0.06em] text-slate-500">Messages</span>
                     <Badge tone="neutral">Not available</Badge>
@@ -257,15 +259,17 @@ function ConnectionCard({
             )}
           </div>
         </div>
-        <div className="shrink-0">
-          {dmReason ? (
-            <Tooltip label={dmReason} describe>
-              {dmButton}
-            </Tooltip>
-          ) : (
-            dmButton
-          )}
-        </div>
+        {showDirectMessages && (
+          <div className="shrink-0">
+            {dmReason ? (
+              <Tooltip label={dmReason} describe>
+                {dmButton}
+              </Tooltip>
+            ) : (
+              dmButton
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
