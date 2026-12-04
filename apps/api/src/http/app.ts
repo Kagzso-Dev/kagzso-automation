@@ -49,6 +49,7 @@ import { templateDraftsRouter } from "./routes/templateDrafts.js";
 import { hardStopRouter } from "./routes/hardStop.js";
 import { automationRouter } from "./routes/automation.js";
 import { instagramAdsRouter } from "./routes/instagramAds.js";
+import { linkedinAdsRouter } from "./routes/linkedinAds.js";
 
 export function createApp() {
   const app = express();
@@ -127,6 +128,7 @@ export function createApp() {
   app.use("/api/template-drafts", templateDraftsRouter); // template_drafts table only (migration 0039); 404 unless ENABLE_TEMPLATE_DRAFTS
   app.use("/api/hard-stop", hardStopRouter); // Hard stop (migration 0038): GET /config always; the rest 404 unless ENABLE_HARD_STOP
   app.use("/api/automation/instagram/ads", instagramAdsRouter); // Ad creation (migration 0043); every endpoint 404 unless ENABLE_AUTOMATION + ENABLE_AD_CREATION
+  app.use("/api/automation/linkedin/ads", linkedinAdsRouter); // LinkedIn ad creation (migration 0044); every endpoint 404 unless ENABLE_AUTOMATION + ENABLE_LINKEDIN_AD_CREATION
   app.use("/api/automation", automationRouter); // LinkedIn + Instagram Automation (migration 0041); every endpoint 404 unless ENABLE_AUTOMATION
   app.use("/api", callCostByFlowRouter);
   app.use("/api", statsRouter);

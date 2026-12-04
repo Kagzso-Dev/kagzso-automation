@@ -1369,3 +1369,42 @@ model AutomationAdLog {
   @@index([adId])
   @@map("automation_ads_log")
 }
+
+// LinkedIn Automation → "Create ad" (ENABLE_LINKEDIN_AD_CREATION, migration 0044). One row per build: the LinkedIn ids
+// of the campaign group, campaign, post and creative it made or used (all created DRAFT), the outcome and who did it.
+// A failed later step keeps the ids made so far (status orphaned_draft); nothing is deleted on LinkedIn.
+model AutomationLinkedInAdLog {
+  id                  String    @id @default(cuid())
+  buildId             String    @unique @db.VarChar(64)
+  adName              String    @db.VarChar(255)
+  objective           String?   @db.VarChar(32)
+  campaignGroupId     String?   @db.VarChar(64)
+  campaignGroupName   String?   @db.VarChar(255)
+  groupCreatedHere    Boolean   @default(false)
+  campaignId          String?   @db.VarChar(64)
+  campaignName        String?   @db.VarChar(255)
+  campaignCreatedHere Boolean   @default(false)
+  postUrn             String?   @db.VarChar(128)
+  postCreatedHere     Boolean   @default(false)
+  mediaUrn            String?   @db.VarChar(255)
+  format              String?   @db.VarChar(16) // image | video | existing_post
+  creativeId          String?   @db.VarChar(64)
+  dailyBudget         Decimal?  @db.Decimal(12, 2)
+  currency            String?   @db.VarChar(3)
+  endsAt              DateTime?
+  status              String    @db.VarChar(24)
+  failedStep          String?   @db.VarChar(16) // group | campaign | post | creative | publish
+  errorCode           String?   @db.VarChar(64)
+  errorMessage        String?   @db.VarChar(1000) // never holds a token (scrubbed before it is stored)
+  createdById         String    @db.VarChar(191)
+  createdByEmail      String    @db.VarChar(191)
+  publishedById       String?   @db.VarChar(191)
+  publishedByEmail    String?   @db.VarChar(191)
+  publishedAt         DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  @@index([createdAt])
+  @@index([creativeId])
+  @@map("automation_linkedin_ads_log")
+}

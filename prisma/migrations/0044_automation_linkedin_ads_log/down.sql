@@ -1,0 +1,12 @@
+-- Rollback for 0044_automation_linkedin_ads_log (not run by Prisma; apply by hand). Set
+-- ENABLE_LINKEDIN_AD_CREATION=false and restart the API FIRST: with the flag off nothing reads or writes this table,
+-- the LinkedIn Automation page has no "Create ad" / "Add ad" / Ads section, and every /api/automation/linkedin/ads
+-- endpoint answers 404.
+--
+-- Drops the LinkedIn ad creation log (it is lost). No other table is touched (automation_ads_log, Instagram's, stays).
+-- Campaign groups, campaigns, posts and creatives already made on LinkedIn are NOT affected — they live in the ad
+-- account; manage them in Campaign Manager.
+--
+-- Then remove 0044 from Prisma's history, or the next `prisma migrate deploy` skips it:
+--   DELETE FROM `_prisma_migrations` WHERE `migration_name` = '0044_automation_linkedin_ads_log';
+DROP TABLE IF EXISTS `automation_linkedin_ads_log`;

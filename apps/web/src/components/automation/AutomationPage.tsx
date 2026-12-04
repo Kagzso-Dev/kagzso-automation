@@ -25,6 +25,9 @@ import { DmComposer } from "./DmComposer";
 import { unsupportedReason, useAdCreation } from "../../lib/instagramAds";
 import { AdsHistory } from "./ads/AdsHistory";
 import { CreateAdWizard } from "./ads/CreateAdWizard";
+import { liUnsupportedReason, useLinkedInAdCreation } from "../../lib/linkedinAds";
+import { LinkedInAdsHistory } from "./linkedinAds/LinkedInAdsHistory";
+import { LinkedInCreateAdWizard } from "./linkedinAds/LinkedInCreateAdWizard";
 
 // LinkedIn Automation / Instagram Automation (ENABLE_AUTOMATION). One page for both platforms:
 //   connection card (configured / connected / token problem) with the DM button,
@@ -68,6 +71,9 @@ export function AutomationPage({ platform, config }: { platform: AutomationPlatf
   const { user } = useAuth();
   const adCreation = useAdCreation(platform === "instagram" && user?.role === "ADMIN");
   const [adWizard, setAdWizard] = useState<{ campaignId: string | null } | null>(null);
+  // LinkedIn ad creation (ENABLE_LINKEDIN_AD_CREATION): LinkedIn, admins only. Off = this page is exactly as before.
+  const liAdCreation = useLinkedInAdCreation(platform === "linkedin" && user?.role === "ADMIN");
+  const [liWizard, setLiWizard] = useState<{ campaignId: string | null } | null>(null);
   const wizardCampaigns = useQuery({
     queryKey: ["automation", platform, "campaigns"],
     queryFn: () => api<CampaignList>(`/api/automation/${platform}/campaigns`),
@@ -113,6 +119,13 @@ export function AutomationPage({ platform, config }: { platform: AutomationPlatf
             disabled: !adsConnected,
             title: adsConnected ? "Create an Instagram ad (it starts paused)" : `Connect ${name} ads first`,
           },
+          platform === "linkedin" &&
+            liAdCreation.enabled && {
+              label: "Create ad",
+              onClick: () => setLiWizard({ campaignId: null }),
+              disabled: !adsConnected,
+              title: adsConnected ? "Create a LinkedIn ad (it starts as a draft)" : `Connect ${name} ads first`,
+            },
           { label: "Refresh", onClick: refresh, title: "Load status and campaigns again" },
         ]}
       />
@@ -134,8 +147,15 @@ export function AutomationPage({ platform, config }: { platform: AutomationPlatf
         ) : (
           <Campaigns
             platform={platform}
-            onAddAd={adCreation.enabled ? (c) => setAdWizard({ campaignId: c.id }) : undefined}
-            supportedObjectives={adCreation.config?.supportedObjectives}
+            onAddAd={
+              adCreation.enabled
+                ? (c) => setAdWizard({ campaignId: c.id })
+                : platform === "linkedin" && liAdCreation.enabled
+                  ? (c) => setLiWizard({ campaignId: c.id })
+                  : undefined
+            }
+            supportedObjectives={platform === "linkedin" && liAdCreation.enabled ? liAdCreation.config?.supportedObjectives : adCreation.config?.supportedObjectives}
+            addAdReason={platform === "linkedin" && liAdCreation.enabled ? liUnsupportedReason : undefined}
           />
         )}
       </section>
@@ -149,6 +169,15 @@ export function AutomationPage({ platform, config }: { platform: AutomationPlatf
         </section>
       )}
 
+      {platform === "linkedin" && liAdCreation.enabled && adsConnected && (
+        <section className="mt-6" aria-labelledby="automation-li-ads">
+          <h2 id="automation-li-ads" className="mb-3 text-base font-semibold text-ink">
+            Ads <span className="text-sm font-normal text-slate-550">· created on this page, with LinkedIn's review status</span>
+          </h2>
+          <LinkedInAdsHistory />
+        </section>
+      )}
+
       {createOpen && <CreateCampaign platform={platform} currency={status.data?.ads.account?.currency ?? null} onClose={() => setCreateOpen(false)} />}
       {adWizard && adCreation.config && (
         <CreateAdWizard
@@ -157,6 +186,14 @@ export function AutomationPage({ platform, config }: { platform: AutomationPlatf
           initialCampaignId={adWizard.campaignId}
           currency={status.data?.ads.account?.currency ?? null}
           onClose={() => setAdWizard(null)}
+        />
+      )}
+      {platform === "linkedin" && liWizard && liAdCreation.config && (
+        <LinkedInCreateAdWizard
+          config={liAdCreation.config}
+          initialCampaignId={liWizard.campaignId}
+          currency={status.data?.ads.account?.currency ?? null}
+          onClose={() => setLiWizard(null)}
         />
       )}
       {platform === "instagram" && <DmComposer open={dmOpen} onClose={() => setDmOpen(false)} />}
@@ -279,11 +316,14 @@ function Campaigns({
   platform,
   onAddAd,
   supportedObjectives,
+  addAdReason,
 }: {
   platform: AutomationPlatform;
   /** Ad creation on: "Add ad" on each row (off for objectives it can't do, with the reason). */
   onAddAd?: (c: AutomationCampaign) => void;
   supportedObjectives?: string[];
+  /** LinkedIn ad creation: its own "not supported" wording (default: Instagram's). */
+  addAdReason?: (objective: string | null, supported: string[]) => string | null;
 }) {
   const qc = useQueryClient();
   const confirm = useConfirm();
@@ -382,7 +422,7 @@ function Campaigns({
                 {count(c.conversions)}
               </td>
               <td className={ROW_ACTIONS_CELL}>
-                {onAddAd && <AddAdButton c={c} reason={unsupportedReason(c.objective, supportedObjectives ?? [])} onAddAd={onAddAd} />}
+                {onAddAd && <AddAdButton c={c} reason={(addAdReason ?? unsupportedReason)(c.objective, supportedObjectives ?? [])} onAddAd={onAddAd} />}
                 {c.canPause ? (
                   <button type="button" className="btn-ghost h-8 px-3 text-xs" disabled={act.isPending} onClick={() => void run(c, "pause")}>
                     Pause
