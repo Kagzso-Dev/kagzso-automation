@@ -31,6 +31,7 @@ export function FailedRecipients({
   total,
   actions,
   note,
+  help,
 }: {
   items: FailedRecipient[];
   /** The batch's recipient count ("24 of 25 recipients failed"). */
@@ -38,6 +39,8 @@ export function FailedRecipients({
   actions?: ReactNode;
   /** A line under the reasons, e.g. how to send the failed ones again. */
   note?: ReactNode;
+  /** Under each reason: what it means and what to do ("Why it failed", FAILURE_HELP_ENABLED). Absent = as before. */
+  help?: (error: string | null) => ReactNode;
 }) {
   const headingId = useId();
   const groups = groupByReason(items);
@@ -81,6 +84,7 @@ export function FailedRecipients({
                 .join(", ")}
               {g.list.length > MAX_NAMED ? ` and ${g.list.length - MAX_NAMED} more` : ""}
             </p>
+            {help?.(g.list[0]?.error ?? null)}
           </li>
         ))}
       </ul>

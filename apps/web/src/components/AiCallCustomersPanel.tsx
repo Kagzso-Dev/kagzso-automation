@@ -1,3 +1,4 @@
+import { FailureHelpBox } from "./FailureHelpBox";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CallRecording, RecordingBadge, useRecordingStatuses } from "./CallRecording";
@@ -1073,6 +1074,7 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
   const qc = useQueryClient();
   const confirm = useConfirm();
   const detail = useAiCallCustomerDetail(id);
+  const language = useAiCallLanguage(); // this page's language list: "Open the AI agent" goes to its agents
   const recordings = useRecordingStatuses(detail.data?.calls.map((l) => l.id) ?? []); // admins only
   const d = detail.data!;
   const c = d.customer;
@@ -1180,6 +1182,7 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
                 {l.summary && <p className="mt-1 text-slate-550">{l.summary}</p>}
                 <CallInsightsLine insights={l.insights} />
                 {l.error && <p className="mt-1 text-crit">{l.error}</p>}
+                <FailureHelpBox input={{ channel: "call", status: l.status, outcome: l.outcome, summary: l.summary, error: l.error }} language={language} />
                 {l.transcript && (
                   <details className="mt-1">
                     <summary className="cursor-pointer text-xs text-accent-ink">Transcript</summary>

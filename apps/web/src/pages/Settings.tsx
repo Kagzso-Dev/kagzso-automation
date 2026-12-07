@@ -20,6 +20,7 @@ import { Switch } from "../components/Switch";
 import { SendingDomainModeSection } from "../components/SendingDomainModeSection";
 import { SmtpSettingsSection } from "../components/SmtpSettingsSection";
 import { AutomationCredentialsSection } from "../components/AutomationCredentialsSection";
+import { FailureHelpSection } from "../components/FailureHelpSection";
 import { GoogleAdsCredentialsSection } from "../components/GoogleAdsCredentialsSection";
 import { useSendingDomains } from "../lib/sendingDomains";
 
@@ -193,6 +194,8 @@ export function SettingsPage() {
       <AllowedDomainsSection isAdmin={isAdmin} />
 
       <SidebarMenuSection isAdmin={isAdmin} />
+
+      <FailureHelpSection isAdmin={isAdmin} />
 
       {isAdmin && <BrandingSection />}
 

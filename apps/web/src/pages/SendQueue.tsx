@@ -30,6 +30,7 @@ import {
 } from "../components/sendQueue/BatchCells";
 import { QueueEmptyState, QueueFilterBar, TabLabel } from "../components/sendQueue/QueueChrome";
 import { FailedRecipients } from "../components/sendQueue/FailedRecipients";
+import { FailureHelpBox } from "../components/FailureHelpBox";
 import { DangerZoneMenu, LastStopBanner } from "../components/sendQueue/DangerZone";
 
 /**
@@ -757,6 +758,7 @@ function EmailBatchDetail({ id }: { id: string }) {
             </>
           }
           note={running ? "Retry becomes available once this batch has finished sending." : undefined}
+          help={(error) => <FailureHelpBox input={{ channel: "email", status: "FAILED", error }} />}
         />
       )}
       <DetailProgress
@@ -915,6 +917,7 @@ function WhatsAppBatchDetail({ id }: { id: string }) {
         <FailedRecipients
           total={v.total}
           items={failed.map((it) => ({ id: it.id, contact: it.phone || "—", error: it.error }))}
+          help={(error) => <FailureHelpBox input={{ channel: "whatsapp", status: "FAILED", error }} />}
           actions={
             <DownloadCsvButton text="Download failed" filename={`whatsapp-batch-${id.slice(0, 8)}-failed.csv`} buildCsv={async () => waCsv(failed)} />
           }

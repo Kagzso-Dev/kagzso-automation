@@ -31,6 +31,9 @@ import {
 } from "../../domain/smtpSettings.js";
 import { isSmtpSettingsEnabled } from "../../config/smtpSettings.js";
 import { isAutomationCredentialSettingsEnabled } from "../../config/automation.js";
+import { isFailureHelpEnabled } from "../../config/failureHelp.js";
+import { getFailureHelpState, setFailureHelpShown } from "../../domain/failureHelpSetting.js";
+import { z } from "zod";
 import {
   automationCredentialsInput,
   clearAutomationCredentials,
@@ -53,6 +56,7 @@ settingsRouter.use(authRequired);
 settingsRouter.get(
   "/config",
   wrap(async (_req, res) => {
+    const failureHelp = await getFailureHelpState();
     res.json({
       emailProvider: env.EMAIL_PROVIDER, // "mock" | "smtp" (.env; Settings → Email (SMTP) may override it)
       emailFrom: env.EMAIL_FROM,
@@ -62,6 +66,12 @@ settingsRouter.get(
       smtpSettings: isSmtpSettingsEnabled(),
       // Settings → Automation credentials is available (ENABLE_AUTOMATION_CREDENTIAL_SETTINGS on). Admins only.
       automationCredentialSettings: isAutomationCredentialSettingsEnabled(),
+      // "Why it failed" boxes on failed calls, WhatsApp messages and emails. Display only. failureHelp = shown now
+      // (FAILURE_HELP_ENABLED on AND the Settings switch on); failureHelpSwitch = the switch is offered (the .env gate);
+      // failureHelpOn = the switch's saved position.
+      failureHelp: failureHelp.shown,
+      failureHelpSwitch: failureHelp.available,
+      failureHelpOn: failureHelp.on,
       dailyCap: env.SEND_DAILY_CAP,
       ratePerSec: env.SEND_RATE_PER_SEC,
       // SMTP has no async delivery callbacks — bounce/complaint stats stay at 0.
@@ -69,6 +79,20 @@ settingsRouter.get(
       // Random gap between the individual sends of a bulk ("drip") send.
       bulkSend: await getBulkSendDelays(),
     });
+  }),
+);
+
+// Settings → "Why it failed" help: the admin's switch (display only, saved in the Setting table). 404 while
+// FAILURE_HELP_ENABLED is off, so nothing can be turned on before the .env gate is opened.
+settingsRouter.put(
+  "/failure-help",
+  requireRole("ADMIN"),
+  wrap(async (req, res) => {
+    if (!isFailureHelpEnabled()) throw notFound("Failure help");
+    const { on } = z.object({ on: z.boolean() }).strict().parse(req.body);
+    const saved = await setFailureHelpShown(on);
+    logger.info({ on: saved, by: req.user!.email }, "failure help switch changed");
+    res.json({ on: saved });
   }),
 );
 

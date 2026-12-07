@@ -1,3 +1,4 @@
+import { FailureHelpBox } from "../components/FailureHelpBox";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { BUTTON_REPLY_INTENT_LABELS, formatPhoneDisplay } from "@dispatch/shared";
@@ -456,6 +457,7 @@ function Bubble({ m }: { m: ThreadMessage }) {
           {out && <Ticks status={m.status} error={m.error} />}
         </div>
         {m.error && <div className="mt-1 text-[11px] text-crit">{m.error}</div>}
+        {out && <FailureHelpBox input={{ channel: "whatsapp", status: m.status, error: m.error }} compact />}
       </div>
     </div>
   );
