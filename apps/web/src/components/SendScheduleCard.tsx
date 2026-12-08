@@ -7,7 +7,7 @@ import {
   callLanguageOfChannel,
   formatNextRun,
   frequencyPhrase,
-  nextScheduleWindow,
+  upcomingScheduleWindow,
   SEND_SCHEDULE_DEFAULT_END,
   SEND_SCHEDULE_DEFAULT_GAP_MAX,
   SEND_SCHEDULE_DEFAULT_GAP_MIN,
@@ -33,6 +33,7 @@ import {
   type SendScheduleStats,
 } from "@dispatch/shared";
 import { api } from "../lib/api";
+import { refreshContactStats } from "../lib/contactStats";
 import { callFlowsHidden, useAiCallsConfig } from "../lib/aiCalls";
 import { useCallFlows } from "../lib/callFlows";
 import { Badge, ErrorNote, Skeleton, Table, type BadgeTone } from "./ui";
@@ -107,7 +108,7 @@ function useScheduleView(channel: SendScheduleChannel, enabled: boolean) {
 }
 
 /** Ticks every `ms` (for countdowns). */
-function useNow(ms = 1000): Date {
+export function useNow(ms = 1000): Date {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const t = setInterval(() => setNow(new Date()), ms);
@@ -117,7 +118,7 @@ function useNow(ms = 1000): Date {
 }
 
 /** 3725 s → "1h 02m 05s"; "<1 min" pieces trimmed for long waits ("3d 4h"). */
-function countdown(ms: number): string {
+export function countdown(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
   const d = Math.floor(s / 86400);
   const h = Math.floor((s % 86400) / 3600);
@@ -206,12 +207,7 @@ function wording(channel: SendScheduleChannel) {
  * doesn't run again, so the next one is the following window.
  */
 function upcomingWindow(v: SendScheduleInput, runs: SendScheduleRunView[], now: Date) {
-  const w = nextScheduleWindow(v, now);
-  if (!w?.openNow) return w;
-  const ranAlready = runs.some(
-    (r) => r.status !== "running" && r.status !== "skipped_overlap" && new Date(r.startedAt).getTime() >= w.start.getTime() - 60_000,
-  );
-  return ranAlready ? nextScheduleWindow(v, new Date(w.end.getTime() + 1000)) : w;
+  return upcomingScheduleWindow(v, runs, now); // shared: the stats bar's API uses the same rule
 }
 
 /** "Every day, 8:00 AM–9:00 AM IST. Up to 50 contacts, one every 20–60 s. … Next run: Tomorrow 8:00 AM." */
@@ -417,6 +413,7 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
     onSuccess: () => {
       setEditing(false);
       void qc.invalidateQueries({ queryKey: viewQuery(channel) });
+      refreshContactStats(qc, channel);
     },
   });
   const toggle = useMutation({
@@ -426,7 +423,10 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
         json: { on },
         notify: on ? "Schedule resumed" : "Schedule paused",
       }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: viewQuery(channel) }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: viewQuery(channel) });
+      refreshContactStats(qc, channel);
+    },
   });
 
   if (view.isLoading || (!form && !view.error)) {
@@ -811,73 +811,5 @@ function PauseResume({ saved, pending, onToggle }: { saved: SendScheduleConfig; 
     <button type="button" className="btn-ghost inline-flex items-center gap-1.5" disabled={pending} title="Start running on schedule again" onClick={() => onToggle(true)}>
       <Play size={16} aria-hidden /> Resume
     </button>
-  );
-}
-
-/* ------------------------------------------------------------------ the stats row (above a page's contact table) */
-
-function StatCard({ label, value, sub }: { label: string; value: ReactNode; sub?: ReactNode }) {
-  return (
-    <div className="rounded-xl border border-line/70 bg-surface p-4 shadow-card">
-      <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-slate-550">{label}</div>
-      <div className="mt-1 text-2xl font-semibold tabular-nums text-ink">{value}</div>
-      {sub ? <div className="mt-0.5 text-xs text-slate-550">{sub}</div> : null}
-    </div>
-  );
-}
-
-/**
- * Four small cards: total contacts, pending for the schedule's template, sent today, next run (with a countdown).
- * Renders nothing unless that channel's scheduling is on. Shares the card's query, so it costs no extra request.
- */
-export function SendScheduleStatsRow({ channel }: { channel: SendScheduleChannel }) {
-  const on = useScheduleOn(channel);
-  const view = useScheduleView(channel, on);
-  const now = useNow(1000);
-  if (!on) return null;
-  if (view.isLoading) {
-    return (
-      <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4" role="status" aria-label="Loading">
-        {Array.from({ length: 4 }).map((_, i) => (
-          <div key={i} className="rounded-xl border border-line/70 bg-surface p-4 shadow-card">
-            <Skeleton className="h-3 w-24" />
-            <Skeleton className="mt-3 h-7 w-16" />
-          </div>
-        ))}
-      </div>
-    );
-  }
-  const v = view.data;
-  if (!v) return null;
-  const s = v.schedule;
-  const running = v.runs.find((r) => r.status === "running");
-  const next = s ? upcomingWindow(s, v.runs, now) : null;
-  const fmt = (n: number | null | undefined) => (n == null ? "—" : n.toLocaleString());
-
-  let nextValue: ReactNode = "—";
-  let nextSub: ReactNode = s ? undefined : "Save a schedule first";
-  if (s && running) {
-    nextValue = <span className="text-accent-ink">Running now</span>;
-    nextSub = `ends in ${countdown(new Date(running.windowEndAt).getTime() - now.getTime())} at the latest`;
-  } else if (s && !s.enabled) {
-    nextValue = <span className="text-slate-550">Paused</span>;
-    nextSub = "Resume to run on schedule";
-  } else if (s && next) {
-    const start = next.openNow ? now : next.start;
-    nextValue = next.openNow ? "Starting…" : countdown(start.getTime() - now.getTime());
-    nextSub = next.openNow ? "the window is open now" : formatNextRun(next.start, s.timezone, now);
-  }
-
-  return (
-    <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
-      <StatCard label="Total contacts" value={fmt(v.stats?.totalContacts)} />
-      <StatCard label="Pending for this template" value={fmt(v.pendingNow)} sub={s ? "not sent this template yet" : "Save a schedule first"} />
-      <StatCard
-        label="Sent today"
-        value={fmt(v.stats?.sentToday)}
-        sub={v.stats ? `${v.stats.scheduledSentToday.toLocaleString()} by the schedule · ${timezoneLabel(s?.timezone ?? SEND_SCHEDULE_DEFAULT_TIMEZONE)} day` : undefined}
-      />
-      <StatCard label="Next run" value={nextValue} sub={nextSub} />
-    </div>
   );
 }

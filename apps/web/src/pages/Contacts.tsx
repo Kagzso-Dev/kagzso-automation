@@ -7,6 +7,8 @@ import { BulkActionBar } from "../components/BulkActionBar";
 import { Badge, ErrorNote, Modal, Spinner, Table } from "../components/ui";
 import { SectionHardStopButton, SectionHardStopStatus } from "../components/HardStopButton";
 import { SendScheduleCard } from "../components/SendScheduleCard"; // renders nothing unless ENABLE_SEND_SCHEDULE
+// Total / pending / sent today / next run: email contacts only (GET /api/contacts/stats?channel=email).
+import { ContactStatsBar } from "../components/ContactStatsBar";
 import { useConfirm } from "../components/confirm";
 import { useToast } from "../components/toast";
 import { SendWhatsApp } from "../components/SendWhatsApp";
@@ -255,6 +257,7 @@ export function ContactsPage() {
       />
       <SectionHardStopStatus section="EMAIL" />
       <SendScheduleCard channel="email" />
+      <ContactStatsBar channel="email" listKey="contacts" />
 
       {importMut.isPending && <div className="mb-3 text-sm text-slate-550">Uploading file…</div>}
       {importJob && (

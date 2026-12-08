@@ -11,6 +11,7 @@ import { getBranding } from "../domain/branding.js";
 import { securityHeaders } from "./securityHeaders.js";
 import { authRouter } from "./routes/auth.js";
 import { contactsRouter } from "./routes/contacts.js";
+import { contactStatsRouter } from "./routes/contactStats.js";
 import { whatsappRouter } from "./routes/whatsapp.js";
 import { whatsappMediaRouter } from "./routes/whatsappMedia.js";
 import { whatsappTemplateSyncRouter } from "./routes/whatsappTemplateSync.js";
@@ -90,6 +91,7 @@ export function createApp() {
 
   app.use("/health", healthRouter);
   app.use("/api/auth", authRouter);
+  app.use("/api/contacts", contactStatsRouter); // GET /stats?channel=… only; before contactsRouter so /:id never sees it
   app.use("/api/contacts", contactsRouter);
   app.use("/api/whatsapp", whatsappTemplateSyncRouter);
   app.use("/api/whatsapp", whatsappRouter);

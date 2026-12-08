@@ -277,6 +277,23 @@ export function nextScheduleWindow(
   return null;
 }
 
+/**
+ * The window to show as "next run": like nextScheduleWindow, but a window that is open now and already had its run
+ * (finished, stopped, cancelled) is skipped, so the next one is shown instead of "now".
+ */
+export function upcomingScheduleWindow(
+  v: Pick<SendScheduleInput, "frequency" | "daysOfWeek" | "dayOfMonth" | "windowStart" | "windowEnd" | "timezone">,
+  runs: ReadonlyArray<{ status: string; startedAt: string | Date }>,
+  now = new Date(),
+): { start: Date; end: Date; openNow: boolean } | null {
+  const w = nextScheduleWindow(v, now);
+  if (!w?.openNow) return w;
+  const ranAlready = runs.some(
+    (r) => r.status !== "running" && r.status !== "skipped_overlap" && new Date(r.startedAt).getTime() >= w.start.getTime() - 60_000,
+  );
+  return ranAlready ? nextScheduleWindow(v, new Date(w.end.getTime() + 1000)) : w;
+}
+
 /** "08:00" → "8:00 AM", "20:30" → "8:30 PM". */
 export function formatHHMM12(hhmm: string): string {
   const [h, m] = hhmm.split(":").map(Number);

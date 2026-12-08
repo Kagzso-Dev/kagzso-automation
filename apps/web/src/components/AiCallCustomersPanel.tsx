@@ -51,6 +51,7 @@ import { CallInsightsLine, InterestBadge } from "./CallInsights";
 import { Badge, EmptyState, ErrorNote, Modal, Spinner, Table, type BadgeTone } from "./ui";
 import { SectionHardStopButton, SectionHardStopStatus } from "./HardStopButton";
 import { SendScheduleCard } from "./SendScheduleCard"; // renders nothing unless ENABLE_CALL_SCHEDULE
+import { ContactStatsBar } from "./ContactStatsBar";
 import { importFilterStepOn, useImportFilterStep } from "../lib/importFilter";
 import { VoicecallImportFilter } from "./ImportFilterFlows";
 
@@ -145,6 +146,8 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
       />
       <SectionHardStopStatus section="CALLS" language={language} />
       <SendScheduleCard channel={`calls-${language}`} />
+      {/* This language's customers only (GET /api/contacts/stats?channel=calls-<language>). */}
+      <ContactStatsBar channel={`calls-${language}`} listKey="ai-call-customers" />
 
       <AiCallLanguageNotice>You can already add and import this language's customers; calling them starts working once it is.</AiCallLanguageNotice>
       <RunningCallsNote />

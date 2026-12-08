@@ -551,6 +551,13 @@ function runView(r: ScheduledSendRun, progress: SendScheduleRunView["progress"] 
   };
 }
 
+/** This channel's contacts that have not got the saved schedule's template yet (null if it cannot be counted). */
+export async function pendingForSchedule(channel: SendScheduleChannel, schedule: SendScheduleConfig): Promise<number | null> {
+  return adapterFor(channel)
+    .pendingLeft({ channel, templateId: ledgerTemplateId(schedule), listId: schedule.listId })
+    .catch(() => null);
+}
+
 export async function getSendScheduleView(channel: SendScheduleChannel, now = new Date()) {
   const [schedule, runs] = await Promise.all([
     getSendSchedule(channel),
@@ -564,9 +571,7 @@ export async function getSendScheduleView(channel: SendScheduleChannel, now = ne
     } catch {
       nextRunAt = null;
     }
-    pendingNow = await adapterFor(channel)
-      .pendingLeft({ channel, templateId: ledgerTemplateId(schedule), listId: schedule.listId })
-      .catch(() => null);
+    pendingNow = await pendingForSchedule(channel, schedule);
   }
   const adapter = adapterFor(channel);
   const views = await Promise.all(

@@ -6,8 +6,10 @@ import { FILTER_ROW, FILTER_SELECT, PageHeader, ROW_ACTIONS_CELL, SEARCH_INPUT, 
 import { BulkActionBar } from "../components/BulkActionBar";
 import { Badge, EmptyState, ErrorNote, Modal, Skeleton, Table, type BadgeTone } from "../components/ui";
 import { SectionHardStopButton, SectionHardStopStatus } from "../components/HardStopButton";
-// Both render nothing unless ENABLE_WHATSAPP_SCHEDULE; useScheduleOn adds the schedule columns and Pause / Resume.
-import { SendScheduleCard, SendScheduleStatsRow, useScheduleOn } from "../components/SendScheduleCard";
+// The card renders nothing unless ENABLE_WHATSAPP_SCHEDULE; useScheduleOn adds the schedule columns and Pause / Resume.
+import { SendScheduleCard, useScheduleOn } from "../components/SendScheduleCard";
+// Total / pending / sent today / next run: WhatsApp contacts only (GET /api/contacts/stats?channel=whatsapp).
+import { ContactStatsBar } from "../components/ContactStatsBar";
 import { useConfirm } from "../components/confirm";
 import { useToast } from "../components/toast";
 import { SendWhatsApp, type WhatsAppRecipient } from "../components/SendWhatsApp";
@@ -337,7 +339,7 @@ export function WhatsAppContactsPage() {
       />
       <SectionHardStopStatus section="WHATSAPP" />
       <SendScheduleCard channel="whatsapp" />
-      <SendScheduleStatsRow channel="whatsapp" />
+      <ContactStatsBar channel="whatsapp" listKey="whatsapp-contacts" />
 
       {importMut.isPending && <div className="mb-3 text-sm text-slate-550">Uploading file…</div>}
       {importMut.error && (

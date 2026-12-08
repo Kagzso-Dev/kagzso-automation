@@ -23,3 +23,4 @@ export * from "./templateImages.js";
 export * from "./hardStop.js";
 export * from "./failureHelp.js";
 export * from "./sendSchedule.js";
+export * from "./contactStats.js";
