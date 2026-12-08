@@ -1442,3 +1442,56 @@ model AutomationGoogleAdLog {
   @@index([campaignId])
   @@map("automation_google_ads_log")
 }
+
+// Scheduled sending (migration 0046): email (ENABLE_SEND_SCHEDULE), WhatsApp (ENABLE_WHATSAPP_SCHEDULE) and AI calls
+// (ENABLE_CALL_SCHEDULE). Each channel - and each call language - has its own schedule in the Setting table (keys
+// sendSchedule, sendSchedule.whatsapp, sendSchedule.calls-<lang>); these two tables are the run log and the "already
+// sent" ledger, both keyed by channel so one channel never touches another. TWO NEW tables only: no existing table is
+// altered, and there is no foreign key.
+
+// One row per scheduled run: the summary the page shows (started, ended, processed, skipped, pending left, stopped by
+// the window's end). (channel, occurrenceKey) is unique, so one start time can only ever start one run per channel.
+model ScheduledSendRun {
+  id                String    @id @default(cuid())
+  channel           String    @db.VarChar(16) // email | whatsapp | calls-<language>
+  occurrenceKey     String    @db.VarChar(64) // ISO time of the cron occurrence
+  batchId           String?   @unique @db.VarChar(191) // email / WhatsApp drip batch id, or the AI call run id
+  templateId        String    @db.VarChar(191) // email / WhatsApp template id, or the call flow id ("default" = default agent)
+  listId            String?   @db.VarChar(191) // email list id; null for WhatsApp (all active contacts) and calls
+  status            String    @db.VarChar(24) // running | done | stopped_window | stopped_disabled | stopped_daily_cap | cancelled | nothing_to_do | not_started | skipped_overlap | failed
+  windowEndAt       DateTime
+  startedAt         DateTime  @default(now())
+  endedAt           DateTime?
+  processed         Int       @default(0) // sent + failed
+  sent              Int       @default(0)
+  failed            Int       @default(0)
+  skipped           Int       @default(0) // already sent ("This data was already run on ...") + not sendable
+  pendingLeft       Int       @default(0) // contacts still waiting for this channel's next run
+  stoppedByDeadline Boolean   @default(false)
+  note              String?   @db.VarChar(500)
+
+  @@unique([channel, occurrenceKey])
+  @@index([channel, status])
+  @@index([channel, startedAt])
+  @@map("scheduled_send_runs")
+}
+
+// One row per (channel, template, contact) the schedule has claimed. The primary key is the lock: two overlapping runs
+// can never both claim the same contact. contactId = Contact id (email), WhatsAppContact id, or AiCallCustomer id.
+// status: sending | sent | failed | skipped.
+model ScheduledSendLedger {
+  channel    String    @db.VarChar(16)
+  templateId String    @db.VarChar(191)
+  contactId  String    @db.VarChar(191)
+  status     String    @db.VarChar(16)
+  runId      String    @db.VarChar(191)
+  sentAt     DateTime?
+  error      String?   @db.VarChar(1000)
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@id([channel, templateId, contactId])
+  @@index([contactId])
+  @@index([runId])
+  @@map("scheduled_send_ledger")
+}

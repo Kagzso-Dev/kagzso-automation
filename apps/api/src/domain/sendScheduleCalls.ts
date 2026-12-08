@@ -1,0 +1,226 @@
+// Scheduled sending — AI calls (ENABLE_CALL_SCHEDULE). Shared rules: domain/sendSchedule.ts. One schedule per call
+// language (channel calls-en, calls-ta, …), each with its own switch, runs and ledger rows; email and WhatsApp are
+// never touched.
+//
+// A run = a normal AI call run (the same start checks as "Call" on Voicecall Contact: the language's voice backend,
+// the flow, one run at a time, the daily call cap, the do-not-call list) of that language's saved customers still
+// "Not called", oldest first, with the schedule's gap between calls. Every check of the normal run applies; the
+// schedule only adds, before EACH call: stop at the window's end (or when switched off) and the "already called"
+// ledger. A call already connected at the end always finishes; the calls not reached are cancelled before dialling,
+// which puts those customers back to "Not called", so the next run picks them up.
+// "Applied" = the call was placed (answered or not). No answer / busy / failed customers keep that stage and are not
+// called again by the schedule unless their stage is set back to "Not called".
+
+import type { AiCallRun, ScheduledSendRun } from "@prisma/client";
+import {
+  alreadyRunMessage,
+  callLanguageOfChannel,
+  startAiCallsInput,
+  windowLengthMinutes,
+  type SendScheduleChannel,
+  type SendScheduleConfig,
+} from "@dispatch/shared";
+import { logger } from "../logger.js";
+import { prisma } from "../prisma.js";
+import { aiCallsConfig } from "../config/aiCalls.js";
+import { callsCountedTowardDailyCap } from "./aiCalls.js";
+import { syncCustomerFromLog } from "./aiCallCustomerSync.js";
+import { flowHasIdentityOpening } from "./aiAgents.js";
+import { DeferJobError } from "../queue/engine.js";
+import {
+  checkBeforeItem,
+  claimLedger,
+  endRunNow,
+  finishScheduledRun,
+  itemsForWindow,
+  ledgerFor,
+  scheduleTimezone,
+  SendScheduleError,
+  type ScheduleChannelAdapter,
+} from "./sendSchedule.js";
+
+/** AiCallRun.createdById of a run the schedule started: "send-schedule:<scheduled run id>". */
+export const SCHEDULE_CREATOR = "send-schedule:";
+/** Rough length of one call, to size a run to its window (gap + call). */
+const TYPICAL_CALL_SEC = 90;
+const PLACED = ["DIALING", "RINGING", "IN_PROGRESS", "COMPLETED"];
+const NOT_REACHED = ["FAILED", "NO_ANSWER", "BUSY"];
+
+function languageOf(channel: string) {
+  const lang = callLanguageOfChannel(channel as SendScheduleChannel);
+  if (!lang) throw new Error(`not a call channel: ${channel}`);
+  return lang;
+}
+
+async function notCalledCustomers(channel: string) {
+  return prisma.aiCallCustomer.findMany({
+    where: { deletedAt: null, language: languageOf(channel), doNotCall: false, stage: "NOT_CALLED" },
+    orderBy: { createdAt: "asc" },
+    take: 5000,
+    select: { id: true, customerName: true, gender: true, followUpDetail: true, phone: true },
+  });
+}
+
+/** Not-called customers this schedule may call: never claimed, or claimed before but put back to "Not called". */
+async function candidates(channel: string, templateId: string) {
+  const customers = await notCalledCustomers(channel);
+  const ledger = await ledgerFor(channel, templateId, customers.map((c) => c.id));
+  return customers.filter((c) => {
+    const row = ledger.get(c.id);
+    return !row || row.status === "failed" || row.status === "skipped";
+  });
+}
+
+/** Bring the ledger in line with this run's calls: placed = sent, not reached = failed, never dialled = unclaimed. */
+async function syncCallLedger(sched: ScheduledSendRun, callRunId: string): Promise<void> {
+  const logs = await prisma.aiCallLog.findMany({ where: { runId: callRunId }, select: { id: true, status: true, startedAt: true } });
+  const links = await prisma.aiCallCustomerCall.findMany({ where: { logId: { in: logs.map((l) => l.id) } } });
+  const customerOf = new Map(links.map((l) => [l.logId, l.customerId]));
+  for (const log of logs) {
+    const customerId = customerOf.get(log.id);
+    if (!customerId) continue;
+    const where = { channel: sched.channel, templateId: sched.templateId, contactId: customerId, runId: sched.id };
+    if (PLACED.includes(log.status)) {
+      await prisma.scheduledSendLedger.updateMany({ where: { ...where, status: { not: "sent" } }, data: { status: "sent", sentAt: log.startedAt ?? new Date(), error: null } });
+    } else if (NOT_REACHED.includes(log.status)) {
+      await prisma.scheduledSendLedger.updateMany({ where: { ...where, status: "sending" }, data: { status: "failed", error: log.status } });
+    } else if (log.status === "CANCELLED") {
+      await prisma.scheduledSendLedger.deleteMany({ where: { ...where, status: "sending" } });
+    }
+  }
+}
+
+export const callScheduleAdapter: ScheduleChannelAdapter = {
+  async validate(channel, cfg) {
+    const lang = languageOf(channel);
+    if (!cfg.templateId && lang !== "en") throw new SendScheduleError("Pick a call flow (AI agent) for this language");
+    if (cfg.templateId) {
+      const flow = await prisma.callFlow.findUnique({ where: { id: cfg.templateId }, select: { id: true } });
+      if (!flow) throw new SendScheduleError("That call flow does not exist any more");
+    }
+  },
+
+  async start(run: ScheduledSendRun, cfg: SendScheduleConfig) {
+    const language = languageOf(run.channel);
+    const pending = await candidates(run.channel, run.templateId);
+    const gapSeconds = cfg.gapSeconds ?? 30;
+    const used = await callsCountedTowardDailyCap();
+    const capLeft = aiCallsConfig.dailyCap - used;
+    if (pending.length > 0 && capLeft <= 0) return endRunNow(run.id, "not_started", "Not started: daily AI call limit reached");
+    const room = Math.min(
+      itemsForWindow(windowLengthMinutes(cfg.windowStart, cfg.windowEnd), gapSeconds + TYPICAL_CALL_SEC),
+      aiCallsConfig.maxPerRun,
+      500,
+      capLeft,
+    );
+    const picked = pending.slice(0, room);
+    if (picked.length === 0) return endRunNow(run.id, "nothing_to_do", "No customers waiting to be called");
+
+    const rows = picked.map((c) => ({ customerName: c.customerName, gender: c.gender, followUpDetail: c.followUpDetail, phone: c.phone }));
+    const body = startAiCallsInput.parse({
+      rows,
+      mode: "all",
+      gapSeconds,
+      maxCalls: picked.length,
+      flowId: cfg.templateId,
+      language,
+    });
+    // Same as the Voicecall Contact "Call" button: an AI Agent with the identity opening calls "Not specified" as unknown.
+    const neutral = (await flowHasIdentityOpening(cfg.templateId))
+      ? new Set(rows.flatMap((r, i) => (r.gender === "unspecified" ? [i] : [])))
+      : undefined;
+    // Loaded when used: the route module pulls in the whole AI call stack.
+    const { planAndStartAiCallRun } = await import("../http/routes/aiCalls.js");
+    let out: { status: number; json: Record<string, unknown> };
+    try {
+      out = await planAndStartAiCallRun(
+        body,
+        { id: `${SCHEDULE_CREATOR}${run.id}`, email: cfg.savedBy ?? "scheduled sending" },
+        picked.map((c) => c.id),
+        neutral?.size ? { neutralGenderRows: neutral } : undefined,
+      );
+    } catch (err) {
+      // Another run calling, voice backend unreachable, language switched off, …: nothing was created.
+      return endRunNow(run.id, "not_started", `Not started: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    const callRunId = String(out.json.runId);
+    const linked = await prisma.scheduledSendRun.update({ where: { id: run.id }, data: { batchId: callRunId } });
+    logger.info(
+      { channel: run.channel, runId: run.id, callRunId, windowEndAt: run.windowEndAt.toISOString(), toCall: picked.length, waitingForLaterRuns: pending.length - picked.length },
+      "scheduled run started",
+    );
+    return linked;
+  },
+
+  async batchState(batchId) {
+    const r = await prisma.aiCallRun.findUnique({ where: { id: batchId }, select: { status: true } });
+    return r?.status ?? null;
+  },
+
+  async closeBatch(run, status, note) {
+    if (!run.batchId) return { sent: 0, failed: 0, skipped: 0 };
+    if (status.startsWith("stopped_") || status === "failed") {
+      // Cancel only the calls not dialled yet; a call in progress is never touched.
+      const queued = await prisma.aiCallLog.findMany({ where: { runId: run.batchId, status: "QUEUED" }, select: { id: true } });
+      await prisma.aiCallLog.updateMany({
+        where: { runId: run.batchId, status: "QUEUED" },
+        data: { status: "CANCELLED", error: `${note ?? "Stopped"} — waits for the next scheduled run` },
+      });
+      for (const l of queued) await syncCustomerFromLog(l.id); // back to "Not called"
+      await prisma.aiCallRun.updateMany({ where: { id: run.batchId, status: "RUNNING" }, data: { status: "DONE", nextCallAt: null } });
+    }
+    await syncCallLedger(run, run.batchId);
+    const rows = await prisma.aiCallLog.findMany({ where: { runId: run.batchId }, select: { status: true, error: true } });
+    let sent = 0;
+    let failed = 0;
+    let skipped = 0;
+    for (const r of rows) {
+      if (r.status === "COMPLETED") sent++;
+      else if (NOT_REACHED.includes(r.status)) failed++;
+      else if (r.status === "CANCELLED" && !(r.error ?? "").startsWith("Stopped:")) skipped++;
+    }
+    return { sent, failed, skipped };
+  },
+
+  async pendingLeft(run) {
+    return (await candidates(run.channel, run.templateId)).length;
+  },
+};
+
+/**
+ * Called by the AI call worker (queue/aiCallRun.ts) before each call of a run the schedule started, while
+ * ENABLE_CALL_SCHEDULE is on. A call in flight has already been waited for. { handled: false } = dial as usual.
+ */
+export async function scheduledCallStep(run: AiCallRun): Promise<{ handled: false } | { handled: true; result: unknown }> {
+  const sched = await prisma.scheduledSendRun.findUnique({ where: { id: (run.createdById ?? "").slice(SCHEDULE_CREATOR.length) } });
+  if (!sched) return { handled: false };
+  if (sched.status !== "running") {
+    // Closed elsewhere: dial nothing more.
+    const queued = await prisma.aiCallLog.findMany({ where: { runId: run.id, status: "QUEUED" }, select: { id: true } });
+    await prisma.aiCallLog.updateMany({ where: { runId: run.id, status: "QUEUED" }, data: { status: "CANCELLED", error: "Stopped: the scheduled run was closed — waits for the next scheduled run" } });
+    for (const l of queued) await syncCustomerFromLog(l.id);
+    await prisma.aiCallRun.updateMany({ where: { id: run.id, status: "RUNNING" }, data: { status: "DONE", nextCallAt: null } });
+    return { handled: true, result: { stopped: `scheduled run ${sched.status}` } };
+  }
+  await syncCallLedger(sched, run.id);
+
+  // Before EACH call: the window's end and the Enable/Disable switch.
+  const stop = await checkBeforeItem(sched);
+  if (stop) return { handled: true, result: { stopped: stop.status, run: await finishScheduledRun(sched.id, stop.status, stop.note) } };
+
+  const next = await prisma.aiCallLog.findFirst({ where: { runId: run.id, status: "QUEUED" }, orderBy: { position: "asc" } });
+  if (!next) return { handled: false }; // the run finishes as usual; the scheduler closes the scheduled run
+  const link = await prisma.aiCallCustomerCall.findUnique({ where: { logId: next.id } });
+  if (!link) return { handled: false };
+
+  const lock = await claimLedger(sched.channel, sched.templateId, link.customerId, sched.id);
+  if (lock.kind === "ok") return { handled: false };
+  const error =
+    lock.kind === "already_sent"
+      ? alreadyRunMessage(lock.sentAt, await scheduleTimezone(sched.channel))
+      : "Another scheduled run is calling this customer right now. Skipped.";
+  await prisma.aiCallLog.updateMany({ where: { id: next.id, status: "QUEUED" }, data: { status: "CANCELLED", error } });
+  await syncCustomerFromLog(next.id);
+  throw new DeferJobError(new Date(Date.now() + 1000));
+}
+

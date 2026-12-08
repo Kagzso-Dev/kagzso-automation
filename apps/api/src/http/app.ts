@@ -47,6 +47,7 @@ import { uploadHistoryRouter } from "./routes/uploadHistory.js";
 import { imageSizeControlsRouter } from "./routes/imageSizeControls.js";
 import { templateDraftsRouter } from "./routes/templateDrafts.js";
 import { hardStopRouter } from "./routes/hardStop.js";
+import { sendScheduleRouter } from "./routes/sendSchedule.js";
 import { automationRouter } from "./routes/automation.js";
 import { instagramAdsRouter } from "./routes/instagramAds.js";
 import { linkedinAdsRouter } from "./routes/linkedinAds.js";
@@ -129,6 +130,7 @@ export function createApp() {
   app.use("/api/image-size-controls", imageSizeControlsRouter); // GET /config only: { enabled } for ENABLE_IMAGE_SIZE_CONTROLS
   app.use("/api/template-drafts", templateDraftsRouter); // template_drafts table only (migration 0039); 404 unless ENABLE_TEMPLATE_DRAFTS
   app.use("/api/hard-stop", hardStopRouter); // Hard stop (migration 0038): GET /config always; the rest 404 unless ENABLE_HARD_STOP
+  app.use("/api/send-schedule", sendScheduleRouter); // Scheduled sending (migration 0046): GET /config always; each channel 404 unless its own ENABLE_*_SCHEDULE
   app.use("/api/automation/instagram/ads", instagramAdsRouter); // Ad creation (migration 0043); every endpoint 404 unless ENABLE_AUTOMATION + ENABLE_AD_CREATION
   app.use("/api/automation/linkedin/ads", linkedinAdsRouter); // LinkedIn ad creation (migration 0044); every endpoint 404 unless ENABLE_AUTOMATION + ENABLE_LINKEDIN_AD_CREATION
   app.use("/api/automation/meta-ads", metaAdsPageRouter); // Meta Ads page (Facebook + Instagram; no new table); every endpoint 404 unless ENABLE_AUTOMATION + ENABLE_META_ADS_PAGE

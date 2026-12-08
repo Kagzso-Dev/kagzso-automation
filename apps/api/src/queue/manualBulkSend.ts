@@ -5,6 +5,8 @@ import { manualKey } from "../domain/idempotency.js";
 import { pickDelayMs } from "../domain/manualSend.js";
 import { isHardStopEnabled } from "../config/hardStop.js";
 import { claimEmailBatchItem } from "../domain/hardStop.js";
+import { isSendScheduleEnabled } from "../config/sendSchedule.js";
+import { scheduledBatchStep } from "../domain/sendScheduleEmail.js";
 import { DeferJobError } from "./engine.js";
 import { dailyCapReached, msUntilNextWindow } from "./dailyCap.js";
 import type { ManualBulkSendJob } from "./queues.js";
@@ -84,6 +86,12 @@ export async function processManualBulkSend(payload: Record<string, unknown>): P
   const batch = await prisma.manualSendBatch.findUnique({ where: { id: batchId } });
   if (!batch) return { skipped: "batch gone" };
   if (batch.status !== "RUNNING") return { skipped: `batch ${batch.status}` };
+  if (isSendScheduleEnabled()) {
+    // Scheduled sending (ENABLE_SEND_SCHEDULE): a batch made by the schedule runs its own step (window end check before
+    // each email, the "already sent" ledger). Any other batch: { handled: false }, and the code below runs as before.
+    const step = await scheduledBatchStep(batchId);
+    if (step.handled) return step.result;
+  }
   const templateId = batch.templateId;
   if (!templateId) {
     // Template deleted. Templates → Delete refuses while a batch is RUNNING, so this only covers a

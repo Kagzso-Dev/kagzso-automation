@@ -11,6 +11,8 @@ import { headerComponentForTemplate } from "../domain/whatsappTemplateHeader.js"
 import { marketingCooldownUntil } from "../domain/whatsappCooldown.js";
 import { isHardStopEnabled } from "../config/hardStop.js";
 import { claimWhatsAppItem, isHardStoppedBatch } from "../domain/hardStop.js";
+import { isWhatsAppScheduleEnabled } from "../config/sendSchedule.js";
+import { scheduledWhatsAppStep } from "../domain/sendScheduleWhatsApp.js";
 import { DeferJobError } from "./engine.js";
 import type { WhatsAppBulkSendJob } from "./queues.js";
 
@@ -153,6 +155,12 @@ export async function processWhatsAppBulkSend(payload: Record<string, unknown>):
   });
   if (!batch) return { skipped: "batch gone" };
   if (batch.status !== "RUNNING") return { skipped: `batch ${batch.status}` };
+  if (isWhatsAppScheduleEnabled()) {
+    // Scheduled WhatsApp sending (ENABLE_WHATSAPP_SCHEDULE): a batch made by the schedule runs its own step (window end
+    // check before each message, the "already sent" ledger). Any other batch: { handled: false }, the code below as before.
+    const step = await scheduledWhatsAppStep(batchId);
+    if (step.handled) return step.result;
+  }
   const purge = purgeSpecOf(batch, payloadPurge);
 
   const item = await prisma.whatsAppSend.findFirst({

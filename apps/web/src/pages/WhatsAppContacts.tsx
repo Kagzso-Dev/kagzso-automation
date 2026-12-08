@@ -6,6 +6,7 @@ import { FILTER_ROW, FILTER_SELECT, PageHeader, ROW_ACTIONS_CELL, SEARCH_INPUT, 
 import { BulkActionBar } from "../components/BulkActionBar";
 import { Badge, ErrorNote, Modal, Spinner, Table } from "../components/ui";
 import { SectionHardStopButton, SectionHardStopStatus } from "../components/HardStopButton";
+import { SendScheduleCard } from "../components/SendScheduleCard"; // renders nothing unless ENABLE_WHATSAPP_SCHEDULE
 import { useConfirm } from "../components/confirm";
 import { useToast } from "../components/toast";
 import { SendWhatsApp, type WhatsAppRecipient } from "../components/SendWhatsApp";
@@ -256,6 +257,7 @@ export function WhatsAppContactsPage() {
         }}
       />
       <SectionHardStopStatus section="WHATSAPP" />
+      <SendScheduleCard channel="whatsapp" />
 
       {importMut.isPending && <div className="mb-3 text-sm text-slate-550">Uploading file…</div>}
       {importMut.error && (

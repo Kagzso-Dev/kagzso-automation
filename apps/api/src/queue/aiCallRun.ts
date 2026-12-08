@@ -34,6 +34,8 @@ import { historyForCall } from "../domain/aiAgentHistory.js";
 import { getVoiceCall, placeVoiceCall, VoiceBackendError } from "../services/voiceBackend.js";
 import { isHardStopEnabled } from "../config/hardStop.js";
 import { claimAiCallLog } from "../domain/hardStop.js";
+import { isCallScheduleEnabled } from "../config/sendSchedule.js";
+import { SCHEDULE_CREATOR, scheduledCallStep } from "../domain/sendScheduleCalls.js";
 import { DeferJobError } from "./engine.js";
 import type { AiCallRunJob } from "./queues.js";
 
@@ -179,6 +181,12 @@ export async function processAiCallRun(payload: Record<string, unknown>): Promis
   if (run.status !== "RUNNING") return { stopped: run.status };
   if (language !== DEFAULT_AI_CALL_LANGUAGE && (await disabledAiCallLanguages()).has(language)) {
     return stopForDisabledLanguage(runId, language);
+  }
+  if (isCallScheduleEnabled() && run.createdById?.startsWith(SCHEDULE_CREATOR)) {
+    // Scheduled calls (ENABLE_CALL_SCHEDULE): before each call of a run the schedule started, stop at the window's end
+    // (or when switched off) and claim the customer in the "already called" ledger. Any other run: nothing here.
+    const step = await scheduledCallStep(run);
+    if (step.handled) return step.result;
   }
 
   const next = await prisma.aiCallLog.findFirst({
