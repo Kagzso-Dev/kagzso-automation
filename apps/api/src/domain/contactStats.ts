@@ -21,6 +21,7 @@ import {
 import { isChannelScheduleEnabled } from "../config/sendSchedule.js";
 import { prisma } from "../prisma.js";
 import { getSendSchedule, pendingForSchedule } from "./sendSchedule.js";
+import { emailDailyState } from "./sendScheduleEmail.js";
 
 /** COUNT(*) of the channel's contacts table, with the same base filter as that page's list. */
 export async function totalContacts(channel: ContactStatsChannel): Promise<number> {
@@ -68,5 +69,8 @@ export async function getContactStats(channel: ContactStatsChannel, now = new Da
   // Shared with the schedule card's summary, so the two never disagree.
   const nextRun: ContactStats["nextRun"] = scheduleOn ? scheduleNextRun(schedule, runs, now) : { state: "off", at: null, endsAt: null };
 
-  return { channel, total, pending, sentToday, scheduledSentToday, timezone, nextRun };
+  // Email: the schedule's daily limit today ("Sent today 12 / 50", "Remaining today").
+  const daily = channel === "email" && scheduleOn && schedule ? await emailDailyState(schedule, now).catch(() => null) : null;
+
+  return { channel, total, pending, sentToday, scheduledSentToday, timezone, nextRun, daily };
 }

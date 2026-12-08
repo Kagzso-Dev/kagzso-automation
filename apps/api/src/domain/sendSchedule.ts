@@ -28,12 +28,14 @@ import { Prisma, type ScheduledSendRun } from "@prisma/client";
 import {
   buildSendScheduleCron,
   callLanguageOfChannel,
+  formatWindowLength,
   runNeverStarted,
   SEND_SCHEDULE_CALL_GAP_DEFAULT,
   SEND_SCHEDULE_DEFAULT_LIMIT,
   SEND_SCHEDULE_DEFAULT_TIMEZONE,
   sendScheduleInputSchema,
   stopReasonForStatus,
+  windowCrossesMidnight,
   windowLengthMinutes,
   type SendScheduleChannel,
   type SendScheduleConfig,
@@ -86,6 +88,10 @@ export interface ScheduleChannelAdapter {
   maxItemsPerRun?(): number;
   /** Optional: the lowest gap between items the channel accepts (calls: 10 s or AI_CALLS_MIN_GAP_SEC). */
   minGapSeconds?(): number;
+  /** Optional: after Save & Start (email: restart the warm-up when Auto increase is switched on). */
+  onSaved?(prev: SendScheduleConfig | null, cfg: SendScheduleConfig): Promise<void>;
+  /** Optional: extra fields for the card's view (email: today's daily limit, the random gap, a deleted list). */
+  viewExtras?(cfg: SendScheduleConfig | null): Promise<Record<string, unknown>>;
 }
 
 function adapterFor(channel: string): ScheduleChannelAdapter {
@@ -218,7 +224,16 @@ export async function saveSendSchedule(
 ): Promise<SendScheduleConfig> {
   const input: SendScheduleInput = sendScheduleInputSchema.parse(raw);
   const isWhatsApp = channel === "whatsapp";
+  const isEmail = channel === "email";
   if (!isValidTimezone(input.timezone)) throw new SendScheduleError(`Unknown time zone "${input.timezone}"`);
+  const overnight = windowCrossesMidnight(input.windowStart, input.windowEnd);
+  // Email: an end before the start is never taken as "the next day" silently; the card asks to confirm it.
+  if (isEmail && overnight && !input.overnightConfirmed) {
+    throw new SendScheduleError(
+      `This window crosses midnight and lasts ${formatWindowLength(windowLengthMinutes(input.windowStart, input.windowEnd))}. ` +
+        "Confirm it on the card (or change the times) to save.",
+    );
+  }
   const cron = buildSendScheduleCron(input);
   cronParser.parseExpression(cron, { tz: input.timezone }); // throws on a bad expression
   const cfg: SendScheduleConfig = {
@@ -228,22 +243,25 @@ export async function saveSendSchedule(
     dayOfMonth: input.frequency === "monthly" ? input.dayOfMonth : null,
     listId: channel === "email" ? input.listId : null,
     gapSeconds: callLanguageOfChannel(channel) ? input.gapSeconds ?? SEND_SCHEDULE_CALL_GAP_DEFAULT : null,
-    // WhatsApp: "Contacts per run" (migration 0047, default 50). Calls: "Calls per run", null = no limit (the card
-    // fills in 20 for a fresh schedule; a schedule saved before had none and keeps none). Email: none, as before.
-    contactsPerRun: isWhatsApp
-      ? input.contactsPerRun ?? SEND_SCHEDULE_DEFAULT_LIMIT
-      : callLanguageOfChannel(channel)
-        ? input.contactsPerRun ?? null
-        : null,
+    // WhatsApp: "Contacts per run" (migration 0047, default 50). Calls: "Calls per run (optional)" and email: "Emails
+    // per run (optional)", null = no limit (call / send until the end time).
+    contactsPerRun: isWhatsApp ? input.contactsPerRun ?? SEND_SCHEDULE_DEFAULT_LIMIT : input.contactsPerRun ?? null,
     gapMinSeconds: isWhatsApp ? input.gapMinSeconds : null,
     gapMaxSeconds: isWhatsApp ? input.gapMaxSeconds : null,
+    // Email only: "Daily limit (optional)" (null = none) and its warm-up, which needs a daily limit.
+    dailyLimit: isEmail ? input.dailyLimit : null,
+    autoIncrease: isEmail && input.dailyLimit != null ? input.autoIncrease : false,
+    overnightConfirmed: isEmail && overnight ? input.overnightConfirmed : false,
     cron,
     enabled: true,
     savedAt: now.toISOString(),
     savedBy,
   };
-  await adapterFor(channel).validate(channel, cfg);
+  const adapter = adapterFor(channel);
+  await adapter.validate(channel, cfg);
+  const prev = await getSendSchedule(channel);
   await setSetting(scheduleKey(channel), cfg);
+  if (adapter.onSaved) await adapter.onSaved(prev, cfg);
   await resetCursor(channel, cfg, now);
   logger.info(
     {
@@ -255,6 +273,8 @@ export async function saveSendSchedule(
       contactsPerRun: cfg.contactsPerRun,
       gapMinSeconds: cfg.gapMinSeconds,
       gapMaxSeconds: cfg.gapMaxSeconds,
+      dailyLimit: cfg.dailyLimit,
+      autoIncrease: cfg.autoIncrease,
       savedBy,
     },
     "send schedule saved and started",
@@ -389,7 +409,7 @@ export async function startScheduledRun(
         endedAt: overlapping ? new Date() : null,
         note: overlapping ? "Not started: the previous run is still going" : null,
         stopReason: overlapping ? "overlap" : null,
-        runLimit: channel === "email" ? null : (cfg.contactsPerRun ?? null), // WhatsApp contacts / calls per run
+        runLimit: cfg.contactsPerRun ?? null, // WhatsApp contacts / calls / emails per run
       },
     });
   } catch (err) {
@@ -615,15 +635,28 @@ export async function getSendScheduleView(channel: SendScheduleChannel, now = ne
   const avgCallSeconds = adapter.avgItemSeconds ? await adapter.avgItemSeconds(channel).catch(() => null) : null;
   const minGapSeconds = adapter.minGapSeconds ? adapter.minGapSeconds() : null;
   const maxItemsPerRun = adapter.maxItemsPerRun ? adapter.maxItemsPerRun() : null;
-  return { channel, schedule, nextRunAt, pendingNow, runs: views, stats, avgCallSeconds, minGapSeconds, maxItemsPerRun, defaultTimezone: defaultTimezone() };
+  const extras = adapter.viewExtras ? await adapter.viewExtras(schedule).catch(() => ({})) : {};
+  return {
+    channel,
+    schedule,
+    nextRunAt,
+    pendingNow,
+    runs: views,
+    stats,
+    avgCallSeconds,
+    minGapSeconds,
+    maxItemsPerRun,
+    ...extras,
+    defaultTimezone: defaultTimezone(),
+  };
 }
 
 /**
  * Who a schedule with this template (call flow) would pick right now, before it is saved: the card's live summary
- * ("9 waiting"). templateId null = the English default agent; email also needs its list.
+ * ("9 waiting"). templateId null = the English default agent; email: listId null = every active contact.
  */
 export async function pendingForChoice(channel: SendScheduleChannel, templateId: string | null, listId: string | null): Promise<number | null> {
-  if (channel === "email" && !listId) return null;
+  // Email with no list = every active contact.
   return adapterFor(channel)
     .pendingLeft({ channel, templateId: templateId ?? DEFAULT_AGENT_KEY, listId })
     .catch(() => null);

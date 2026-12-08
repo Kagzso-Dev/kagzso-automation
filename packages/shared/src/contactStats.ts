@@ -41,6 +41,20 @@ export interface ContactStats {
   /** The day's time zone: the saved schedule's, else IST. */
   timezone: string;
   nextRun: { state: ContactStatsNextRunState; at: string | null; endsAt: string | null };
+  /** Email only: the schedule's daily limit today (null when the channel has none or the switch is off). */
+  daily?: EmailDailyState | null;
+}
+
+/**
+ * Email schedule's day (its time zone, from 12:00 AM): what it may send today and has sent. limit = today's allowance
+ * (the warm-up's while "Auto increase" is on), configured = the "Daily limit" field; both null = no limit.
+ */
+export interface EmailDailyState {
+  limit: number | null;
+  configured: number | null;
+  sentToday: number;
+  remaining: number | null;
+  warmingUp: boolean;
 }
 
 type NextRunSchedule = Pick<SendScheduleInput, "frequency" | "daysOfWeek" | "dayOfMonth" | "windowStart" | "windowEnd" | "timezone"> & {

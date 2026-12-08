@@ -62,6 +62,16 @@ export const SEND_SCHEDULE_CALL_GAP_MIN = 10;
 export const SEND_SCHEDULE_CALL_GAP_MAX = 600;
 /** The call length the fit hint assumes when this language has no finished calls yet. */
 export const SEND_SCHEDULE_FALLBACK_CALL_SECONDS = 120;
+/**
+ * Email "Daily limit (optional)": most emails this schedule sends per day (the schedule's time zone, from 12:00 AM),
+ * across all its runs that day. null = no limit. Quick-pick chips on the card.
+ */
+export const SEND_SCHEDULE_DAILY_LIMIT_MIN = 1;
+export const SEND_SCHEDULE_DAILY_LIMIT_MAX = 2000;
+export const SEND_SCHEDULE_DAILY_LIMIT_CHIPS = [25, 50, 100, 200] as const;
+/** Email "Auto increase" warm-up: day 1 allows 25 (or the daily limit if lower), then +10% per day the schedule sent. */
+export const SEND_SCHEDULE_WARMUP_START = 25;
+export const SEND_SCHEDULE_WARMUP_STEP = 0.1;
 
 const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
@@ -91,6 +101,18 @@ export const sendScheduleInputSchema = z
     /** WhatsApp only: the random gap between messages, seconds (null = the server's WHATSAPP_MIN/MAX_DELAY_SEC). */
     gapMinSeconds: z.number().int().min(SEND_SCHEDULE_GAP_FLOOR).max(SEND_SCHEDULE_GAP_CEILING).nullable().default(null),
     gapMaxSeconds: z.number().int().min(SEND_SCHEDULE_GAP_FLOOR).max(SEND_SCHEDULE_GAP_CEILING).nullable().default(null),
+    /** Email only: most emails per day from this schedule (null = no limit). Never 0. */
+    dailyLimit: z
+      .number()
+      .int("Whole numbers only")
+      .min(SEND_SCHEDULE_DAILY_LIMIT_MIN, `Daily limit must be at least ${SEND_SCHEDULE_DAILY_LIMIT_MIN}`)
+      .max(SEND_SCHEDULE_DAILY_LIMIT_MAX, `Daily limit must be at most ${SEND_SCHEDULE_DAILY_LIMIT_MAX}`)
+      .nullable()
+      .default(null),
+    /** Email only: warm up from 25 a day, +10% per sending day, up to the daily limit. */
+    autoIncrease: z.boolean().default(false),
+    /** Email only: the user confirmed that an end time earlier than the start means "past midnight". */
+    overnightConfirmed: z.boolean().default(false),
   })
   .superRefine((v, ctx) => {
     if (v.frequency === "weekly" && v.daysOfWeek.length === 0) {
@@ -200,6 +222,8 @@ export function stopReasonForStatus(status: string): string | null {
       return "paused";
     case "stopped_daily_cap":
       return "daily_cap";
+    case "stopped_daily_limit":
+      return "daily_limit";
     case "skipped_overlap":
       return "overlap";
     case "running":
@@ -453,6 +477,9 @@ export function explainRunNote(status: string, note: string | null): { reason: s
   if (status === "stopped_window") {
     return { reason: "Stopped at the end time; the rest wait for the next run.", fix: "If many are left each time, widen the window or shorten the gap." };
   }
+  if (status === "stopped_daily_limit") {
+    return { reason: "Stopped: this schedule's daily limit was reached; the rest continue tomorrow.", fix: "Raise “Daily limit” if you want to send more per day." };
+  }
   if (status === "stopped_daily_cap") {
     return { reason: "Stopped: today's call limit was reached; the rest wait for the next run.", fix: "Ask an admin to raise the daily call limit if this happens often." };
   }
@@ -486,4 +513,59 @@ export function windowFit(contacts: number, gapMin: number, gapMax: number, wind
   const needMinutes = Math.max(1, Math.round((contacts * avg) / 60));
   const fitCount = Math.max(1, Math.floor((windowMinutes * 60) / Math.max(1, avg)));
   return { avgSeconds: Math.round(avg), needMinutes, windowMinutes, fits: contacts * avg <= windowMinutes * 60, fitCount };
+}
+
+/* ------------------------------------------------------------------ email: window, daily limit, warm-up */
+
+/** An end time earlier than the start: the window runs past midnight. */
+export function windowCrossesMidnight(windowStart: string, windowEnd: string): boolean {
+  return hhmmToMinutes(windowEnd) < hhmmToMinutes(windowStart);
+}
+
+/** 1030 → "17 h 10 m", 60 → "1 h", 45 → "45 m". */
+export function formatWindowLength(minutes: number): string {
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  if (h === 0) return `${m} m`;
+  return m ? `${h} h ${m} m` : `${h} h`;
+}
+
+/** "2026-12-08": the calendar day of `at` in `tz` (the daily limit's day, resetting at 12:00 AM there). */
+export function dayKeyIn(tz: string, at = new Date()): string {
+  const p = zonedParts(at, tz);
+  return `${p.y}-${String(p.m).padStart(2, "0")}-${String(p.d).padStart(2, "0")}`;
+}
+
+/** Midnight at the start of a "YYYY-MM-DD" day in `tz`, and of the day after. */
+export function dayBoundsIn(day: string, tz: string): { start: Date; end: Date } {
+  const [y, m, d] = day.split("-").map(Number);
+  const start = zonedTimeToDate(y!, m!, d!, 0, 0, tz);
+  const next = new Date(Date.UTC(y!, m! - 1, d! + 1));
+  const end = zonedTimeToDate(next.getUTCFullYear(), next.getUTCMonth() + 1, next.getUTCDate(), 0, 0, tz);
+  return { start, end };
+}
+
+/** Warm-up: the first day's allowance (25, or the daily limit if lower). */
+export function warmupStart(dailyLimit: number): number {
+  return Math.max(1, Math.min(dailyLimit, SEND_SCHEDULE_WARMUP_START));
+}
+
+/**
+ * Warm-up: the next day's allowance. +10% (at least +1) after a day the schedule actually sent; unchanged after a day
+ * it didn't (paused, nothing to send), so a quiet week never jumps ahead. Never above the daily limit.
+ */
+export function nextWarmupAllowance(previous: number, sentThatDay: boolean, dailyLimit: number): number {
+  const prev = Math.min(previous, dailyLimit);
+  if (!sentThatDay) return Math.max(1, prev);
+  return Math.min(dailyLimit, Math.max(prev + 1, Math.ceil(prev * (1 + SEND_SCHEDULE_WARMUP_STEP))));
+}
+
+/**
+ * Email: how many emails the window fits at the average random gap ("Window fits about 90 emails at ~40 s each"), and
+ * whether the daily limit is above that (then the window is the real limit).
+ */
+export function emailWindowCapacity(gapMin: number, gapMax: number, windowMinutes: number, dailyLimit: number | null) {
+  const avgSeconds = Math.max(1, Math.round((gapMin + gapMax) / 2));
+  const fits = Math.max(1, Math.floor((windowMinutes * 60) / avgSeconds));
+  return { avgSeconds, fits, windowIsTheLimit: dailyLimit != null && dailyLimit > fits };
 }

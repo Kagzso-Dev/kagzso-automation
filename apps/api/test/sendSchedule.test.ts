@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
   alreadyRunMessage,
+  dayBoundsIn,
+  dayKeyIn,
+  emailWindowCapacity,
+  explainRunNote as explainNote,
+  formatWindowLength,
+  nextWarmupAllowance,
+  stopReasonForStatus,
+  warmupStart,
+  windowCrossesMidnight,
   nextRunPhrase,
   scheduleNextRun,
   buildSendScheduleCron,
@@ -359,5 +368,60 @@ describe("next run: one rule for the summary and the NEXT RUN card", () => {
   it("before the window → Today 8:00 AM", () => {
     const early = new Date("2026-12-08T01:00:00.000Z"); // 6:30 AM IST
     expect(nextRunPhrase(scheduleNextRun(sched, [], early), "Asia/Kolkata", early)).toBe("Today 8:00 AM");
+  });
+});
+
+describe("email: optional list, daily limit, warm-up, midnight check", () => {
+  const email = { ...base, frequency: "daily" as const, listId: null };
+
+  it("daily limit: empty = null (never 0), whole numbers 1–2,000", () => {
+    expect(sendScheduleInputSchema.parse(email).dailyLimit).toBeNull();
+    expect(sendScheduleInputSchema.parse({ ...email, dailyLimit: 50 }).dailyLimit).toBe(50);
+    for (const bad of [0, -5, 2001, 12.5]) expect(() => sendScheduleInputSchema.parse({ ...email, dailyLimit: bad })).toThrow();
+    expect(sendScheduleInputSchema.parse({ ...email, dailyLimit: 2000 }).dailyLimit).toBe(2000);
+  });
+
+  it("the list is optional", () => {
+    expect(sendScheduleInputSchema.parse(email).listId).toBeNull();
+  });
+
+  it("warm-up: 25, then +10% per day the schedule sent, never above the daily limit", () => {
+    expect(warmupStart(200)).toBe(25);
+    expect(warmupStart(10)).toBe(10);
+    const days: number[] = [warmupStart(200)];
+    for (let i = 0; i < 6; i++) days.push(nextWarmupAllowance(days[days.length - 1]!, true, 200));
+    expect(days).toEqual([25, 28, 31, 35, 39, 43, 48]);
+    expect(nextWarmupAllowance(31, false, 200)).toBe(31); // a day with no sends: no jump
+    expect(nextWarmupAllowance(195, true, 200)).toBe(200);
+    expect(nextWarmupAllowance(80, true, 50)).toBe(50); // limit lowered since
+    expect(nextWarmupAllowance(5, true, 200)).toBe(6); // at least +1
+  });
+
+  it("window: length, crossing midnight", () => {
+    expect(windowCrossesMidnight("18:00", "11:10")).toBe(true);
+    expect(windowCrossesMidnight("08:00", "09:00")).toBe(false);
+    expect(formatWindowLength(windowLengthMinutes("18:00", "11:10"))).toBe("17 h 10 m");
+    expect(formatWindowLength(60)).toBe("1 h");
+    expect(formatWindowLength(45)).toBe("45 m");
+  });
+
+  it("the IST day resets at 12:00 AM", () => {
+    // 8 Dec 2026, 11:59 PM IST = 18:29 UTC; 9 Dec 12:01 AM IST = 18:31 UTC.
+    expect(dayKeyIn("Asia/Kolkata", new Date("2026-12-08T18:29:00Z"))).toBe("2026-12-08");
+    expect(dayKeyIn("Asia/Kolkata", new Date("2026-12-08T18:31:00Z"))).toBe("2026-12-09");
+    const b = dayBoundsIn("2026-12-09", "Asia/Kolkata");
+    expect(b.start.toISOString()).toBe("2026-12-08T18:30:00.000Z");
+    expect(b.end.toISOString()).toBe("2026-12-09T18:30:00.000Z");
+  });
+
+  it("capacity: window fits about 90 emails at ~40 s; a higher daily limit means the window is the real limit", () => {
+    expect(emailWindowCapacity(20, 60, 60, null)).toEqual({ avgSeconds: 40, fits: 90, windowIsTheLimit: false });
+    expect(emailWindowCapacity(20, 60, 60, 200).windowIsTheLimit).toBe(true);
+    expect(emailWindowCapacity(20, 60, 60, 50).windowIsTheLimit).toBe(false);
+  });
+
+  it("stop reason daily_limit, explained in plain words", () => {
+    expect(stopReasonForStatus("stopped_daily_limit")).toBe("daily_limit");
+    expect(explainNote("stopped_daily_limit", "Stopped: daily limit reached (50 emails today)")?.reason).toMatch(/daily limit/);
   });
 });

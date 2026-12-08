@@ -63,7 +63,43 @@ describe("ContactStatsBar", () => {
     state.body = {};
     render(wrap(<ContactStatsBar channel="email" listKey="contacts" />));
     expect(await screen.findByText("Could not load")).toBeTruthy();
-    expect(screen.getAllByText("—")).toHaveLength(4);
+    // Email has five cards (+ "Remaining today").
+    expect(screen.getAllByText("—")).toHaveLength(5);
+  });
+
+  it("email with a daily limit: Sent today 12 / 50 with a bar, and Remaining today 38", async () => {
+    state.body = {
+      ...STATS,
+      channel: "email",
+      sentToday: 15,
+      scheduledSentToday: 12,
+      nextRun: { state: "scheduled", at: new Date(Date.now() + 3_600_000).toISOString(), endsAt: null },
+      daily: { limit: 50, configured: 50, sentToday: 12, remaining: 38, warmingUp: false },
+    };
+    render(wrap(<ContactStatsBar channel="email" listKey="contacts" />));
+    expect(await screen.findByText("/ 50")).toBeTruthy();
+    expect(screen.getByRole("progressbar", { name: "Sent today by the schedule" }).getAttribute("aria-valuenow")).toBe("12");
+    expect(screen.getByText("Remaining today")).toBeTruthy();
+    expect(screen.getByText("38")).toBeTruthy();
+    expect(screen.getByText("of the daily limit (50)")).toBeTruthy();
+  });
+
+  it("email without a daily limit: Remaining today says so", async () => {
+    state.body = {
+      ...STATS,
+      channel: "email",
+      nextRun: { state: "scheduled", at: new Date(Date.now() + 3_600_000).toISOString(), endsAt: null },
+      daily: { limit: null, configured: null, sentToday: 0, remaining: null, warmingUp: false },
+    };
+    render(wrap(<ContactStatsBar channel="email" listKey="contacts" />));
+    expect(await screen.findByText("No daily limit set")).toBeTruthy();
+  });
+
+  it("WhatsApp keeps four cards", async () => {
+    state.body = STATS;
+    render(wrap(<ContactStatsBar channel="whatsapp" listKey="whatsapp-contacts" />));
+    await screen.findByText("702");
+    expect(screen.queryByText("Remaining today")).toBeNull();
   });
 
   it("an error shows '—'", async () => {

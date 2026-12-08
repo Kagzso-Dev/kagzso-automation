@@ -5,6 +5,8 @@
 //   GET /api/send-schedule/:channel             the saved schedule, next start, contacts waiting, the last 20 runs
 //   GET /api/send-schedule/:channel/pending     ?templateId= (&listId= for email): how many the schedule would pick
 //                                               now, for the card's live summary ("9 waiting"); __default = default agent
+//   GET /api/send-schedule/email/list-pending   ?templateId=: the "List (optional)" counts { all, lists: {id: n} } —
+//                                               active contacts that have not had this template from the schedule
 //   PUT /api/send-schedule/:channel             ADMIN, EDITOR: Save & Start (saved switched on)
 //   PUT /api/send-schedule/:channel/enabled     ADMIN, EDITOR: the Enable/Disable switch { on }
 //
@@ -15,6 +17,7 @@ import { z } from "zod";
 import { isSendScheduleChannel, type SendScheduleChannel } from "@dispatch/shared";
 import { isChannelScheduleEnabled, sendScheduleFlags } from "../../config/sendSchedule.js";
 import { getSendScheduleView, pendingForChoice, saveSendSchedule, SendScheduleError, setSendScheduleEnabled } from "../../domain/sendSchedule.js";
+import { emailListPending } from "../../domain/sendScheduleEmail.js";
 import { authRequired, requireRole } from "../middleware/auth.js";
 import { badRequest, notFound, wrap } from "../errors.js";
 
@@ -56,6 +59,16 @@ sendScheduleRouter.get(
       .parse(req.query);
     const templateId = !q.templateId || q.templateId === "__default" ? null : q.templateId;
     res.json({ pending: await pendingForChoice(channelOf(req), templateId, q.listId || null) });
+  }),
+);
+
+sendScheduleRouter.get(
+  "/:channel/list-pending",
+  channelOn,
+  wrap(async (req, res) => {
+    if (channelOf(req) !== "email") throw notFound("List counts");
+    const q = z.object({ templateId: z.string().trim().max(191).optional() }).parse(req.query);
+    res.json(await emailListPending(q.templateId || null));
   }),
 );
 

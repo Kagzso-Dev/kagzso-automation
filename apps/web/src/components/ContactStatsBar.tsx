@@ -90,8 +90,8 @@ export function ContactStatsBar({ channel, listKey }: { channel: ContactStatsCha
 
   if (q.isLoading) {
     return (
-      <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4" role="status" aria-label="Loading contact stats">
-        {Array.from({ length: 4 }).map((_, i) => (
+      <div className={`mb-4 grid grid-cols-2 gap-3 ${channel === "email" ? "lg:grid-cols-5" : "lg:grid-cols-4"}`} role="status" aria-label="Loading contact stats">
+        {Array.from({ length: channel === "email" ? 5 : 4 }).map((_, i) => (
           <div key={i} className="rounded-xl border border-line/70 bg-surface p-4 shadow-card">
             <Skeleton className="h-3 w-24" />
             <Skeleton className="mt-3 h-7 w-16" />
@@ -105,10 +105,11 @@ export function ContactStatsBar({ channel, listKey }: { channel: ContactStatsCha
   if (!s) {
     // Error fallback: the cards stay, each showing "—".
     return (
-      <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4" title="Could not load the stats">
+      <div className={`mb-4 grid grid-cols-2 gap-3 ${channel === "email" ? "lg:grid-cols-5" : "lg:grid-cols-4"}`} title="Could not load the stats">
         <StatCard label="Total contacts" value={DASH} sub="Could not load" />
         <StatCard label="Pending for this template" value={DASH} />
         <StatCard label="Sent today" value={DASH} />
+        {channel === "email" && <StatCard label="Remaining today" value={DASH} />}
         <StatCard label="Next run" value={DASH} />
       </div>
     );
@@ -116,19 +117,72 @@ export function ContactStatsBar({ channel, listKey }: { channel: ContactStatsCha
 
   const next = nextRunText(s, now);
   const scheduleOff = s.nextRun.state === "off";
+  // Email with a daily limit: "Sent today 12 / 50" (this schedule's sends) + a bar, and "Remaining today".
+  const daily = channel === "email" ? (s.daily ?? null) : null;
+  const limited = daily?.limit != null ? daily : null;
   return (
-    <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4" data-testid="contact-stats" data-channel={channel}>
+    <div
+      className={`mb-4 grid grid-cols-2 gap-3 ${channel === "email" ? "lg:grid-cols-5" : "lg:grid-cols-4"}`}
+      data-testid="contact-stats"
+      data-channel={channel}
+    >
       <StatCard label="Total contacts" value={s.total.toLocaleString()} />
       <StatCard
         label="Pending for this template"
         value={s.pending == null ? DASH : s.pending.toLocaleString()}
         sub={scheduleOff ? "Scheduled sending is off" : s.pending == null ? "Save a schedule first" : "not sent this template yet"}
       />
-      <StatCard
-        label="Sent today"
-        value={s.sentToday.toLocaleString()}
-        sub={`${(s.scheduledSentToday ?? 0).toLocaleString()} by the schedule · ${timezoneLabel(s.timezone)} day`}
-      />
+      {limited ? (
+        <StatCard
+          label="Sent today"
+          value={
+            <span>
+              {limited.sentToday.toLocaleString()} <span className="text-base font-medium text-slate-550">/ {limited.limit!.toLocaleString()}</span>
+            </span>
+          }
+          sub={
+            <>
+              <span
+                className="mb-1 mt-1 block h-1.5 w-full overflow-hidden rounded-full bg-surface-muted"
+                role="progressbar"
+                aria-label="Sent today by the schedule"
+                aria-valuemin={0}
+                aria-valuemax={limited.limit!}
+                aria-valuenow={Math.min(limited.sentToday, limited.limit!)}
+              >
+                <span
+                  className={`block h-full rounded-full ${limited.sentToday >= limited.limit! ? "bg-ok" : "bg-accent"}`}
+                  style={{ width: `${Math.min(100, Math.round((limited.sentToday / Math.max(1, limited.limit!)) * 100))}%` }}
+                />
+              </span>
+              by the schedule{limited.warmingUp ? " (warming up)" : ""} · {s.sentToday.toLocaleString()} in all · {timezoneLabel(s.timezone)} day
+            </>
+          }
+        />
+      ) : (
+        <StatCard
+          label="Sent today"
+          value={s.sentToday.toLocaleString()}
+          sub={`${(s.scheduledSentToday ?? 0).toLocaleString()} by the schedule · ${timezoneLabel(s.timezone)} day`}
+        />
+      )}
+      {channel === "email" && (
+        <StatCard
+          label="Remaining today"
+          value={limited ? limited.remaining!.toLocaleString() : DASH}
+          sub={
+            scheduleOff
+              ? "Scheduled sending is off"
+              : limited
+                ? limited.remaining === 0
+                  ? "Daily limit reached: continues tomorrow"
+                  : `of the daily limit (${limited.limit!.toLocaleString()})`
+                : daily
+                  ? "No daily limit set"
+                  : "Save a schedule first"
+          }
+        />
+      )}
       <StatCard label="Next run" value={next.value} sub={next.sub} />
     </div>
   );

@@ -6,10 +6,12 @@ import {
   AI_CALL_LANGUAGE_NAMES,
   callLanguageOfChannel,
   callRunEstimate,
+  emailWindowCapacity,
   explainRunNote,
   formatDurationShort,
   formatHHMM12,
   formatMinutesRange,
+  formatWindowLength,
   formatNextRun,
   hhmmToMinutes,
   frequencyPhrase,
@@ -19,6 +21,9 @@ import {
   SEND_SCHEDULE_CALL_GAP_DEFAULT,
   SEND_SCHEDULE_CALL_GAP_MAX,
   SEND_SCHEDULE_CALL_GAP_MIN,
+  SEND_SCHEDULE_DAILY_LIMIT_CHIPS,
+  SEND_SCHEDULE_DAILY_LIMIT_MAX,
+  SEND_SCHEDULE_DAILY_LIMIT_MIN,
   SEND_SCHEDULE_DEFAULT_END,
   SEND_SCHEDULE_DEFAULT_GAP_MAX,
   SEND_SCHEDULE_DEFAULT_GAP_MIN,
@@ -32,10 +37,13 @@ import {
   SEND_SCHEDULE_LIMIT_MAX,
   SEND_SCHEDULE_LIMIT_MIN,
   timezoneLabel,
+  warmupStart,
+  windowCrossesMidnight,
   windowFit,
   windowLengthMinutes,
   windowPhrase,
   WEEKDAYS,
+  type EmailDailyState,
   type SendScheduleChannel,
   type SendScheduleConfig,
   type SendScheduleFlags,
@@ -66,6 +74,12 @@ export interface ScheduleView {
   minGapSeconds?: number | null;
   /** Calls: the server's own per-run cap (AI_CALLS_MAX_PER_RUN). */
   maxItemsPerRun?: number | null;
+  /** Email: the schedule's day (today's allowance, sent today). */
+  daily?: EmailDailyState | null;
+  /** Email: the random gap between emails (Settings → Bulk send pacing). */
+  emailGap?: { minSeconds: number; maxSeconds: number } | null;
+  /** Email: the saved list was deleted, so runs send to all active contacts. */
+  listMissing?: boolean;
   defaultTimezone: string;
 }
 
@@ -76,6 +90,7 @@ const RUN_STATUS: Record<string, { label: string; tone: BadgeTone }> = {
   stopped_window: { label: "Stopped: window ended", tone: "warn" },
   stopped_disabled: { label: "Stopped: paused", tone: "warn" },
   stopped_daily_cap: { label: "Stopped: daily cap", tone: "warn" },
+  stopped_daily_limit: { label: "Stopped: daily limit", tone: "ok" },
   cancelled: { label: "Cancelled", tone: "warn" },
   nothing_to_do: { label: "Nothing new", tone: "neutral" },
   not_started: { label: "Not started", tone: "warn" },
@@ -84,7 +99,27 @@ const RUN_STATUS: Record<string, { label: string; tone: BadgeTone }> = {
 };
 
 /** A run's stop reason in plain words ("Stopped: end time reached", "Completed: no pending contacts", …). */
-function stopReasonText(r: Pick<SendScheduleRunView, "stopReason" | "status" | "stoppedByDeadline">, isCalls: boolean): string | null {
+function stopReasonText(r: Pick<SendScheduleRunView, "stopReason" | "status" | "stoppedByDeadline">, isCalls: boolean, isEmail = false): string | null {
+  if (isEmail) {
+    // The Email Contacts card's own words.
+    switch (r.stopReason) {
+      case "deadline":
+        return "End time reached";
+      case "daily_limit":
+        return "Daily limit reached";
+      case "limit":
+        return "Per-run limit reached";
+      case "completed":
+      case "nothing_to_do":
+        return "Completed: no pending contacts";
+      case null:
+      case undefined:
+        if (r.status === "running") return null;
+        return r.stoppedByDeadline ? "End time reached" : null;
+      default:
+        break; // paused, cancelled, … as below
+    }
+  }
   switch (r.stopReason) {
     case "deadline":
       return "Stopped: end time reached";
@@ -97,6 +132,8 @@ function stopReasonText(r: Pick<SendScheduleRunView, "stopReason" | "status" | "
     case "cancelled":
       return "Stopped: cancelled";
     case "daily_cap":
+      return "Stopped: daily send cap reached";
+    case "daily_limit":
       return "Stopped: daily limit reached";
     case "failed":
       return "Stopped: error";
@@ -199,6 +236,10 @@ function emptyForm(channel: SendScheduleChannel): SendScheduleInput {
     contactsPerRun: wa ? SEND_SCHEDULE_DEFAULT_LIMIT : null,
     gapMinSeconds: wa ? SEND_SCHEDULE_DEFAULT_GAP_MIN : null,
     gapMaxSeconds: wa ? SEND_SCHEDULE_DEFAULT_GAP_MAX : null,
+    // Email: "Daily limit (optional)" empty = no limit; Auto increase off; a past-midnight window needs a tick.
+    dailyLimit: null,
+    autoIncrease: false,
+    overnightConfirmed: false,
   };
 }
 
@@ -206,7 +247,7 @@ function emptyForm(channel: SendScheduleChannel): SendScheduleInput {
  * The form for a saved schedule. A WhatsApp one saved before the limit existed gets the defaults; a call schedule
  * without "Calls per run" keeps NO limit (empty box), so its behaviour doesn't change.
  */
-function formFromSaved(channel: SendScheduleChannel, saved: SendScheduleConfig): SendScheduleInput {
+function formFromSaved(channel: SendScheduleChannel, saved: SendScheduleConfig, listMissing = false): SendScheduleInput {
   const base = emptyForm(channel);
   return {
     ...base,
@@ -217,11 +258,15 @@ function formFromSaved(channel: SendScheduleChannel, saved: SendScheduleConfig):
     windowEnd: saved.windowEnd,
     timezone: saved.timezone,
     templateId: saved.templateId,
-    listId: saved.listId,
+    // A list deleted since: the form shows "All active contacts", which is what the runs now do.
+    listId: listMissing ? null : saved.listId,
     gapSeconds: saved.gapSeconds ?? base.gapSeconds,
     contactsPerRun: channel.startsWith("calls-") ? (saved.contactsPerRun ?? null) : (saved.contactsPerRun ?? base.contactsPerRun),
     gapMinSeconds: saved.gapMinSeconds ?? base.gapMinSeconds,
     gapMaxSeconds: saved.gapMaxSeconds ?? base.gapMaxSeconds,
+    dailyLimit: saved.dailyLimit ?? null,
+    autoIncrease: saved.autoIncrease ?? false,
+    overnightConfirmed: saved.overnightConfirmed ?? false,
   };
 }
 
@@ -284,6 +329,10 @@ function summarySentence(
     next?: string | null;
     /** Prefix for `next` ("Next run" / "After Save & Start"). */
     nextLabel?: string;
+    /** Email: the chosen list's name (null = all active contacts), the random gap, today's allowance + sent. */
+    listName?: string | null;
+    emailGap?: { minSeconds: number; maxSeconds: number } | null;
+    today?: { limit: number; sent: number } | null;
   } = {},
 ): string {
   const words = wording(channel);
@@ -292,7 +341,19 @@ function summarySentence(
     parts.push(`Up to ${v.contactsPerRun ?? SEND_SCHEDULE_DEFAULT_LIMIT} contacts, one every ${v.gapMinSeconds ?? "?"}–${v.gapMaxSeconds ?? "?"} s.`);
     parts.push("Contacts that already got this template are skipped.");
   } else if (channel === "email") {
-    parts.push("One email at a time to the list's contacts, with the usual random gap.");
+    // "One email at a time to all active contacts (25 pending), random gap 20–60 s. Daily limit: 50. Today: 0 of 50 sent."
+    const who = opts.listName ? `the active contacts in “${opts.listName}”` : "all active contacts";
+    const pending = opts.waiting == null ? "" : ` (${opts.waiting.toLocaleString()} pending)`;
+    const gap = opts.emailGap ? `, random gap ${opts.emailGap.minSeconds}–${opts.emailGap.maxSeconds} s` : ", with the usual random gap";
+    parts.push(`One email at a time to ${who}${pending}${gap}.`);
+    const perRun = v.contactsPerRun;
+    if (perRun != null && Number.isFinite(perRun)) parts.push(`Up to ${perRun} ${perRun === 1 ? "email" : "emails"} per run.`);
+    const daily = v.dailyLimit;
+    if (daily != null && Number.isFinite(daily)) {
+      const today = opts.today?.limit ?? daily;
+      parts.push(today < daily ? `Daily limit: ${daily} (warming up: ${today} today).` : `Daily limit: ${daily}.`);
+      if (opts.today) parts.push(`Today: ${opts.today.sent} of ${today} sent.`);
+    }
     parts.push("Contacts that already got this template are skipped.");
   } else {
     const gap = v.gapSeconds ?? SEND_SCHEDULE_CALL_GAP_DEFAULT;
@@ -442,7 +503,7 @@ function Chip({ on, onClick, children, title }: { on: boolean; onClick: () => vo
 }
 
 /** "Last run (8 Dec): 8:00–8:41 AM · 12 answered, 3 not reached · Stopped: end time reached". */
-function lastRunLine(r: SendScheduleRunView, tz: string, isCalls: boolean): string {
+function lastRunLine(r: SendScheduleRunView, tz: string, isCalls: boolean, isEmail = false): string {
   const from = clock(r.startedAt, tz);
   const to = r.endedAt ? clock(r.endedAt, tz) : from;
   const span = to === from ? from : `${from}–${to}`;
@@ -450,7 +511,7 @@ function lastRunLine(r: SendScheduleRunView, tz: string, isCalls: boolean): stri
   if (runNeverStarted(r.status, r.note)) return `Last run (${day}): ${from} · 0 attempted, contacts stay pending`;
   const counts = isCalls ? `${r.sent} answered, ${r.failed} not reached` : `${r.sent} sent, ${r.failed} failed`;
   const skipped = r.skipped ? `, ${r.skipped} skipped` : "";
-  const reason = stopReasonText(r, isCalls);
+  const reason = stopReasonText(r, isCalls, isEmail);
   const by = reason ? ` · ${reason}` : "";
   return `Last run (${day}): ${span} · ${counts}${skipped}${by}`;
 }
@@ -502,18 +563,32 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
 
   // Calls: how many the chosen call flow would pick right now, for the live summary ("9 waiting"). The saved
   // schedule's own count comes with the view (pendingNow).
-  const choice = form && isCalls ? (form.templateId === null ? "__default" : form.templateId) : "";
+  // Email: the same for the chosen template + list ("25 pending"; no list = all active contacts).
+  const isEmail = channel === "email";
+  const choice = form && (isCalls || isEmail) ? (form.templateId === null ? "__default" : form.templateId) : "";
+  const choiceList = isEmail ? (form?.listId ?? "") : "";
   const pendingChoice = useQuery({
-    queryKey: ["send-schedule", channel, "pending", choice],
-    queryFn: () => api<{ pending: number | null }>(`/api/send-schedule/${channel}/pending?templateId=${encodeURIComponent(choice)}`),
-    enabled: isCalls && choice !== "",
+    queryKey: ["send-schedule", channel, "pending", choice, choiceList],
+    queryFn: () =>
+      api<{ pending: number | null }>(
+        `/api/send-schedule/${channel}/pending?templateId=${encodeURIComponent(choice)}${choiceList ? `&listId=${encodeURIComponent(choiceList)}` : ""}`,
+      ),
+    enabled: (isCalls || isEmail) && choice !== "",
+    staleTime: 30_000,
+  });
+  // Email "List (optional)": per-list counts of active contacts that haven't had the chosen template yet.
+  const listCounts = useQuery({
+    queryKey: ["send-schedule", "email", "list-pending", form?.templateId ?? ""],
+    queryFn: () =>
+      api<{ all: number; lists: Record<string, number> }>(`/api/send-schedule/email/list-pending?templateId=${encodeURIComponent(form?.templateId ?? "")}`),
+    enabled: isEmail && !!form && (editing || !view.data?.schedule),
     staleTime: 30_000,
   });
 
   // Fill the form once the saved schedule is known.
   useEffect(() => {
     if (!view.data || form) return;
-    setForm(saved ? formFromSaved(channel, saved) : emptyForm(channel));
+    setForm(saved ? formFromSaved(channel, saved, view.data.listMissing === true) : emptyForm(channel));
   }, [view.data, saved, form, channel]);
 
   const save = useMutation({
@@ -578,15 +653,14 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
 
   // Inline checks; Save & Start stays disabled until they pass.
   const templateError = form.templateId === "" ? words.pick : null;
-  const listError = channel === "email" && !form.listId ? "Pick a list to send to." : null;
   const daysError = form.frequency === "weekly" && form.daysOfWeek.length === 0 ? "Pick at least one day." : null;
   const timeError = form.windowStart === form.windowEnd ? "The end time must differ from the start time." : null;
   const limit = form.contactsPerRun ?? 0;
   const outOfRange = (n: number) => !Number.isInteger(n) || n < SEND_SCHEDULE_LIMIT_MIN || n > SEND_SCHEDULE_LIMIT_MAX;
-  // WhatsApp: required. Calls: empty = no limit, otherwise the same 1–500.
+  // WhatsApp: required. Calls / email: empty = no limit, otherwise the same 1–500.
   const limitError =
-    (wa && outOfRange(limit)) || (isCalls && form.contactsPerRun != null && outOfRange(form.contactsPerRun))
-      ? isCalls
+    (wa && outOfRange(limit)) || ((isCalls || isEmail) && form.contactsPerRun != null && outOfRange(form.contactsPerRun))
+      ? isCalls || isEmail
         ? `A whole number from ${SEND_SCHEDULE_LIMIT_MIN} to ${SEND_SCHEDULE_LIMIT_MAX}, or leave empty.`
         : `Between ${SEND_SCHEDULE_LIMIT_MIN} and ${SEND_SCHEDULE_LIMIT_MAX}.`
       : null;
@@ -616,10 +690,41 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
       : gMin > gMax
         ? "The maximum must be at least the minimum."
         : null;
-  const blocked = !!(templateError || listError || daysError || timeError || limitError || gapError || callGapError);
+  // Email: "Daily limit (optional)" 1–2,000 whole numbers or empty (never 0); a window past midnight needs a tick.
+  const dailyError =
+    isEmail &&
+    form.dailyLimit != null &&
+    (!Number.isInteger(form.dailyLimit) || form.dailyLimit < SEND_SCHEDULE_DAILY_LIMIT_MIN || form.dailyLimit > SEND_SCHEDULE_DAILY_LIMIT_MAX)
+      ? `A whole number from ${SEND_SCHEDULE_DAILY_LIMIT_MIN} to ${SEND_SCHEDULE_DAILY_LIMIT_MAX.toLocaleString()}, or leave empty.`
+      : null;
+  const validDaily = isEmail && !dailyError && form.dailyLimit != null ? form.dailyLimit : null;
+  const windowLen = formatWindowLength(windowLengthMinutes(form.windowStart, form.windowEnd));
+  const needsOvernightConfirm = isEmail && windowCrossesMidnight(form.windowStart, form.windowEnd);
+  const overnightError = needsOvernightConfirm && !form.overnightConfirmed;
+  const blocked = !!(templateError || daysError || timeError || limitError || gapError || callGapError || dailyError || overnightError);
+  // Email: today's allowance with the form's settings (a fresh warm-up starts at 25), for "Today: 0 of 50 sent".
+  const formToday =
+    validDaily == null
+      ? null
+      : {
+          limit: form.autoIncrease
+            ? saved?.autoIncrease && v.daily?.limit != null
+              ? Math.min(v.daily.limit, validDaily)
+              : warmupStart(validDaily)
+            : validDaily,
+          sent: v.daily?.sentToday ?? 0,
+        };
+  const savedToday = v.daily?.limit != null ? { limit: v.daily.limit, sent: v.daily.sentToday } : null;
+  // "Window fits about 90 emails at ~40 s each."
+  const emailCap =
+    isEmail && v.emailGap && !timeError
+      ? emailWindowCapacity(v.emailGap.minSeconds, v.emailGap.maxSeconds, windowLengthMinutes(form.windowStart, form.windowEnd), validDaily)
+      : null;
+  const counts = listCounts.data ?? null;
+  const formListName = isEmail ? (lists.find((l) => l.id === form.listId)?.name ?? null) : null;
   const fit = wa && !limitError && !gapError ? windowFit(limit, gMin, gMax, windowLengthMinutes(form.windowStart, form.windowEnd)) : null;
   const avgCall = v.avgCallSeconds ?? SEND_SCHEDULE_FALLBACK_CALL_SECONDS;
-  const formWaiting = isCalls && choice !== "" ? (pendingChoice.data?.pending ?? null) : null;
+  const formWaiting = (isCalls || isEmail) && choice !== "" ? (pendingChoice.data?.pending ?? null) : null;
   // How it's counted: the calls this run makes × (average call + gap), against the window.
   const callEstimate =
     isCalls && formWaiting != null && formWaiting > 0 && !limitError && !timeError && !callGapError
@@ -638,9 +743,12 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
           </h2>
           {saved && !showForm ? (
             <p className="text-sm text-slate-550">
-              “{optionName(saved.templateId) ?? words.what}”{channel === "email" ? ` to list “${listName ?? "list"}”` : ""} ·{" "}
+              “{optionName(saved.templateId) ?? words.what}” ·{" "}
               {summarySentence(channel, formFromSaved(channel, saved), {
-                waiting: isCalls ? v.pendingNow : null,
+                waiting: isCalls || isEmail ? v.pendingNow : null,
+                listName: isEmail && !v.listMissing ? (listName ?? null) : null,
+                emailGap: v.emailGap,
+                today: savedToday,
                 avgCallSeconds: v.avgCallSeconds,
                 maxItemsPerRun: v.maxItemsPerRun,
                 next: saved.enabled ? savedNext : null,
@@ -664,6 +772,12 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
         )}
       </div>
       {toggle.error && <ErrorNote error={toggle.error} />}
+      {isEmail && v.listMissing && (
+        <p className="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-sm text-ink" role="alert">
+          The saved list was deleted, so this schedule now sends to <span className="font-semibold">all active contacts</span>. To send to a
+          list again, click Edit schedule, pick one under “List (optional)”, then Save &amp; Start.
+        </p>
+      )}
       {savedGapTooLow && !showForm && (
         <p className="rounded-lg border border-crit/30 bg-crit/5 px-3 py-2 text-sm text-crit" role="alert">
           Gap between calls is {saved?.gapSeconds} s, below the {minGap} s minimum, so runs can't start. How to fix: click Edit
@@ -691,7 +805,7 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
           </p>
         </div>
       ) : lastRun ? (
-        <RunLine run={lastRun} text={lastRunLine(lastRun, tz, isCalls)} />
+        <RunLine run={lastRun} text={lastRunLine(lastRun, tz, isCalls, isEmail)} />
       ) : null}
 
       {showForm && (
@@ -757,15 +871,20 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
 
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <Field label="Start time" htmlFor={`sched-start-${channel}`}>
-              <TimePicker12 id={`sched-start-${channel}`} label="Start time" value={form.windowStart} onChange={(t) => set({ windowStart: t })} />
+              <TimePicker12
+                id={`sched-start-${channel}`}
+                label="Start time"
+                value={form.windowStart}
+                onChange={(t) => set({ windowStart: t, ...(isEmail ? { overnightConfirmed: false } : {}) })}
+              />
             </Field>
             <Field label="End time (hard stop)" htmlFor={`sched-end-${channel}`} error={timeError}>
               <TimePicker12
                 id={`sched-end-${channel}`}
                 label="End time"
                 value={form.windowEnd}
-                onChange={(t) => set({ windowEnd: t })}
-                suffix={overnight ? "(next day)" : null}
+                onChange={(t) => set({ windowEnd: t, ...(isEmail ? { overnightConfirmed: false } : {}) })}
+                suffix={overnight && (!isEmail || form.overnightConfirmed) ? "(next day)" : null}
                 invalid={!!timeError}
               />
             </Field>
@@ -778,7 +897,29 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
                 ))}
               </select>
             </Field>
+            {isEmail && !timeError && (
+              <div className="self-end pb-2 text-sm text-slate-550" data-testid="window-length">
+                Window length: <span className="font-semibold text-ink">{windowLen}</span>
+              </div>
+            )}
           </div>
+          {needsOvernightConfirm && (
+            <div className="rounded-lg border border-warn/50 bg-warn/10 px-3 py-2 text-sm" role="alert">
+              <p className="font-medium text-ink">This window crosses midnight and lasts {windowLen}. Is this correct?</p>
+              <label className="mt-1 inline-flex items-center gap-2 text-ink">
+                <input
+                  type="checkbox"
+                  checked={form.overnightConfirmed}
+                  onChange={(e) => set({ overnightConfirmed: e.target.checked })}
+                  aria-describedby={`sched-overnight-${channel}`}
+                />
+                Yes, it ends the next day
+              </label>
+              <p id={`sched-overnight-${channel}`} className="text-xs text-slate-550">
+                Save &amp; Start stays off until you tick this or change the times.
+              </p>
+            </div>
+          )}
 
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <div className="sm:col-span-1 lg:col-span-2">
@@ -825,17 +966,32 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
               </div>
             )}
 
-            {channel === "email" && (
-              <Field label="List" htmlFor={`sched-list-${channel}`} error={listError}>
-                <select id={`sched-list-${channel}`} className="input" required value={form.listId ?? ""} onChange={(e) => set({ listId: e.target.value || null })}>
-                  <option value="">Select…</option>
-                  {lists.map((l) => (
-                    <option key={l.id} value={l.id}>
-                      {l.name} ({l._count.members})
-                    </option>
-                  ))}
-                </select>
-              </Field>
+            {isEmail && (
+              <div className="sm:col-span-1 lg:col-span-2">
+                <Field
+                  label="List (optional)"
+                  htmlFor={`sched-list-${channel}`}
+                  hint={
+                    form.templateId
+                      ? "Counts: active contacts that haven't had this template yet."
+                      : "Counts: active contacts. Pick a template to see who is still pending."
+                  }
+                >
+                  <select id={`sched-list-${channel}`} className="input" value={form.listId ?? ""} onChange={(e) => set({ listId: e.target.value || null })}>
+                    <option value="">All active contacts{counts ? ` (${counts.all.toLocaleString()})` : ""}</option>
+                    {lists.map((l) => {
+                      const n = counts ? (counts.lists[l.id] ?? 0) : null;
+                      return (
+                        // A list with nobody to send to is greyed out (kept selectable only if it is the current choice).
+                        <option key={l.id} value={l.id} disabled={n === 0 && form.listId !== l.id}>
+                          {l.name}
+                          {n == null ? "" : ` (${n.toLocaleString()})`}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </Field>
+              </div>
             )}
 
             {isCalls && (
@@ -881,6 +1037,89 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
             )}
           </div>
 
+          {isEmail && (
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="sm:col-span-2">
+                <Field
+                  label="Daily limit (optional)"
+                  htmlFor={`sched-daily-${channel}`}
+                  error={dailyError}
+                  hint={dailyError ? null : `Most emails this schedule sends per day (${timezoneLabel(form.timezone)} day, from 12:00 AM). Empty = no limit.`}
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      id={`sched-daily-${channel}`}
+                      className="input w-28"
+                      type="number"
+                      inputMode="numeric"
+                      min={SEND_SCHEDULE_DAILY_LIMIT_MIN}
+                      max={SEND_SCHEDULE_DAILY_LIMIT_MAX}
+                      step={1}
+                      placeholder="No limit"
+                      aria-invalid={dailyError ? true : undefined}
+                      value={form.dailyLimit == null || Number.isNaN(form.dailyLimit) ? "" : form.dailyLimit}
+                      // A cleared box is null (no limit), never 0.
+                      onChange={(e) => {
+                        const raw = e.target.value.trim();
+                        const next = raw === "" ? (e.target.validity.badInput ? Number.NaN : null) : Number(raw);
+                        set({ dailyLimit: next, ...(next == null ? { autoIncrease: false } : {}) });
+                      }}
+                    />
+                    {SEND_SCHEDULE_DAILY_LIMIT_CHIPS.map((n) => (
+                      <Chip key={n} on={form.dailyLimit === n} onClick={() => set({ dailyLimit: n })}>
+                        {n}
+                      </Chip>
+                    ))}
+                    <Chip on={form.dailyLimit == null} onClick={() => set({ dailyLimit: null, autoIncrease: false })}>
+                      No limit
+                    </Chip>
+                  </div>
+                </Field>
+                <div className="mt-2 space-y-1 rounded-lg bg-surface-muted/60 px-3 py-2 text-xs text-slate-550">
+                  <p>New sender? Start with 25–50 per day and raise slowly.</p>
+                  <label className="inline-flex items-center gap-2 text-sm text-ink">
+                    <input
+                      type="checkbox"
+                      checked={form.autoIncrease && validDaily != null}
+                      disabled={validDaily == null}
+                      onChange={(e) => set({ autoIncrease: e.target.checked })}
+                    />
+                    Auto increase
+                  </label>
+                  <p>
+                    {validDaily == null
+                      ? "Set a daily limit first."
+                      : `Starts at ${warmupStart(validDaily)} a day, +10% each day the schedule sends, up to ${validDaily}.`}
+                    {form.autoIncrease && validDaily != null && formToday ? ` Today: ${formToday.limit}.` : ""}
+                  </p>
+                </div>
+              </div>
+              <div className="sm:col-span-2">
+                <Field
+                  label="Emails per run (optional)"
+                  htmlFor={`sched-perrun-${channel}`}
+                  error={limitError}
+                  hint="Leave empty to send until the end time."
+                >
+                  <input
+                    id={`sched-perrun-${channel}`}
+                    className="input w-28"
+                    type="number"
+                    inputMode="numeric"
+                    min={SEND_SCHEDULE_LIMIT_MIN}
+                    max={SEND_SCHEDULE_LIMIT_MAX}
+                    step={1}
+                    aria-invalid={limitError ? true : undefined}
+                    value={form.contactsPerRun == null || Number.isNaN(form.contactsPerRun) ? "" : form.contactsPerRun}
+                    onChange={(e) =>
+                      set({ contactsPerRun: e.target.value.trim() === "" ? (e.target.validity.badInput ? Number.NaN : null) : Number(e.target.value) })
+                    }
+                  />
+                </Field>
+              </div>
+            </div>
+          )}
+
           {wa && (
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <div className="sm:col-span-2">
@@ -923,8 +1162,23 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
                 maxItemsPerRun: v.maxItemsPerRun,
                 next: formNext,
                 nextLabel: formNextLabel,
+                listName: formListName,
+                emailGap: v.emailGap,
+                today: formToday,
               })}
             </p>
+            {emailCap && (
+              <p className={emailCap.windowIsTheLimit ? "font-medium text-warn" : "text-xs text-slate-550"}>
+                Window fits about {emailCap.fits.toLocaleString()} emails at ~{emailCap.avgSeconds} s each.
+                {emailCap.windowIsTheLimit
+                  ? formToday && formToday.limit < (validDaily ?? 0) && formToday.limit <= emailCap.fits
+                    ? ` Your daily limit (${validDaily}) is higher than that, so once the warm-up passes ${emailCap.fits} a day, the window is the real limit.`
+                    : ` Your daily limit (${validDaily}) is higher than that, so the window is the real limit.`
+                  : validDaily != null
+                    ? ` The daily limit (${validDaily}) stops it first.`
+                    : ""}
+              </p>
+            )}
             {fit && (
               <p className={fit.fits ? "text-ok" : "text-warn"}>
                 {limit} contacts at ~{fit.avgSeconds} s each needs ~{fit.needMinutes} min,{" "}
@@ -952,7 +1206,8 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
             <p className="text-xs text-slate-550">
               Before each {words.unit} the clock is checked: at the end time it stops{isCalls ? " (a call already connected finishes)" : ""}
               {wa ? ", and it also stops once the contacts-per-run limit is reached, whichever comes first" : ""}
-              {isCalls && form.contactsPerRun != null ? ", and it also stops once the calls-per-run limit is reached, whichever comes first" : ""}. The rest
+              {isCalls && form.contactsPerRun != null ? ", and it also stops once the calls-per-run limit is reached, whichever comes first" : ""}
+              {isEmail ? ", at the daily limit and at the emails-per-run limit, whichever comes first" : ""}. The rest
               wait for the next run.
             </p>
           </div>
@@ -969,7 +1224,7 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
                 className="btn-ghost"
                 onClick={() => {
                   setEditing(false);
-                  setForm(formFromSaved(channel, saved));
+                  setForm(formFromSaved(channel, saved, v.listMissing === true));
                 }}
               >
                 Cancel
@@ -1017,7 +1272,7 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
                         <td className="px-4 py-3">{r.status === "running" ? "—" : r.pendingLeft}</td>
                       </>
                     )}
-                    <td className="px-4 py-3">{stopReasonText(r, isCalls) ?? "—"}</td>
+                    <td className="px-4 py-3">{stopReasonText(r, isCalls, isEmail) ?? "—"}</td>
                   </tr>
                 );
               })}
