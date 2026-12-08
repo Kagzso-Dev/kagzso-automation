@@ -9,6 +9,7 @@ import { DEFAULT_AI_CALL_LANGUAGE, knownBusiness, maskPhone, stageForCallResult,
 import { prisma } from "../prisma.js";
 import { logger } from "../logger.js";
 import { addCustomerEvent, cancelPendingFollowups, createFollowupDrafts } from "./aiCallFollowups.js";
+import { archiveCallCustomerForStage } from "./contactArchive.js";
 
 const FINAL = ["COMPLETED", "NO_ANSWER", "BUSY", "FAILED", "CANCELLED"];
 /** Stages that are a fact, not an AI suggestion — no review needed. */
@@ -178,5 +179,17 @@ export function syncCustomerFromLog(logId: string): Promise<void> {
       data: { status: "CANCELLED", error: "Replaced by a newer call result" },
     });
     await createFollowupDrafts(updated, stage, { sourceCallLogId: logId });
+    // "Remove contact after Interested / Not interested" (this language's switch, default off). Other results stay in
+    // the list so the next run retries them.
+    const archived = await archiveCallCustomerForStage(
+      { id: customer.id, language: customer.language, archivedAt: customer.archivedAt },
+      stage,
+      logId,
+    );
+    if (archived === "archived") {
+      await addCustomerEvent({ customerId: customer.id, type: "archived", stage, detail: "Removed from the list after the call result", refId: logId });
+    } else if (archived === "restored") {
+      await addCustomerEvent({ customerId: customer.id, type: "restored", stage, detail: "Back in the list: the call result changed", refId: logId });
+    }
   });
 }

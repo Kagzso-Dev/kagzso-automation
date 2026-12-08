@@ -123,7 +123,7 @@ export async function whatsappDashboard(span: DashboardSpan, opts: { includeUnre
     }),
     prisma.whatsAppInboundMessage.count({ where: { sentAt: { gte: r.start, lte: r.end } } }),
     prisma.whatsAppInboundMessage.count({ where: { sentAt: { gte: r.start, lte: r.end }, contextMessageId: { not: null } } }),
-    prisma.whatsAppContact.count({ where: { status: "ACTIVE" } }),
+    prisma.whatsAppContact.count({ where: { status: "ACTIVE", archivedAt: null } }),
     listWhatsAppSendBatches(),
     opts.includeUnread ? unreadTotals() : Promise.resolve(null),
   ]);

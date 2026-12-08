@@ -80,7 +80,8 @@ export const updateContactInput = createContactInput.partial().extend({
 
 export const listContactsQuery = z.object({
   search: z.string().optional(),
-  status: contactStatus.optional(),
+  // "ARCHIVED" = the contacts "Remove contact from list after send" archived (0048); any other value lists active ones.
+  status: z.union([contactStatus, z.literal("ARCHIVED")]).optional(),
   listId: z.string().optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(200).default(50),
@@ -418,7 +419,8 @@ export const updateWhatsAppContactInput = createWhatsAppContactInput.partial().e
 
 export const listWhatsAppContactsQuery = z.object({
   search: z.string().optional(),
-  status: whatsAppContactStatus.optional(),
+  // "ARCHIVED" = archived by "Remove contact from list after send" (0048); other values list active contacts.
+  status: z.union([whatsAppContactStatus, z.literal("ARCHIVED")]).optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(200).default(50),
 });

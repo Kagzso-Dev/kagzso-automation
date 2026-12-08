@@ -113,6 +113,12 @@ export const sendScheduleInputSchema = z
     autoIncrease: z.boolean().default(false),
     /** Email only: the user confirmed that an end time earlier than the start means "past midnight". */
     overnightConfirmed: z.boolean().default(false),
+    /**
+     * "Remove contact from list after send" (calls: "after Interested / Not interested"). Default OFF. When on, a
+     * successful scheduled send (calls: an Interested / Not interested result) archives the contact (migration 0048).
+     * Each channel and each call language has its own switch.
+     */
+    removeAfterSend: z.boolean().default(false),
   })
   .superRefine((v, ctx) => {
     if (v.frequency === "weekly" && v.daysOfWeek.length === 0) {

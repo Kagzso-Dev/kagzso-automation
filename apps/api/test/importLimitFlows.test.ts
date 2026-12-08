@@ -134,6 +134,7 @@ describe("Contacts → Import file (csv-import job)", () => {
       created: 5,
       updated: 1,
       duplicates: 2,
+      alreadyArchived: 0, // migration 0048: no archived contact in this file
       skipped: 1,
       rejectedDomain: 1,
       failed: 2,
@@ -204,6 +205,7 @@ describe("over HTTP", () => {
         created: imported,
         updated: 0,
         duplicates: 0,
+        alreadyArchived: 0, // migration 0048: no archived contact in this file
         failed: 0,
         skipped: 0,
         total: imported,

@@ -11,7 +11,10 @@ import { isHardStopEnabled } from "../config/hardStop.js";
 import { HARD_STOP_IMPORT_BATCH, recordImportRowsNotImported, stopAllSince } from "../domain/hardStop.js";
 import type { ContactImportJob } from "./queues.js";
 
-/** The job's result, read by GET /api/contacts/import/:jobId. created + updated + duplicates + failed = selectedRows. */
+/**
+ * The job's result, read by GET /api/contacts/import/:jobId.
+ * created + updated + duplicates + alreadyArchived + failed = selectedRows.
+ */
 export interface ContactImportResult extends ImportLimit {
   /** New contacts. */
   created: number;
@@ -19,6 +22,11 @@ export interface ContactImportResult extends ImportLimit {
   updated: number;
   /** Rows repeating an email from an earlier row of the file. Applied to that contact, as before. */
   duplicates: number;
+  /**
+   * Rows whose email belongs to a contact "Remove contact from list after send" archived (0048): skipped, never
+   * re-added to the list or updated, so it is never sent again. Restore brings one back.
+   */
+  alreadyArchived: number;
   /** Rows without a usable email address. */
   skipped: number;
   /** Rows whose email domain is not on the approved sending list (BLOCKLIST mode: is on the blocked list). */
@@ -50,6 +58,8 @@ export async function processContactImport(
   let skipped = noEmail; // no usable email address
   let rejectedDomain = 0; // email domain not on the approved list
   const seen = new Set<string>();
+  const archivedEmails = new Set<string>(); // archived (0048): every row with one of these is "already archived"
+  let alreadyArchived = 0;
   // Hard stop (ENABLE_HARD_STOP): before each batch of HARD_STOP_IMPORT_BATCH rows, a Stop all applied since this
   // import started ends it. The batch being written finishes; the rest are recorded for the cancelled-rows CSV.
   const hardStop = isHardStopEnabled();
@@ -86,9 +96,18 @@ export async function processContactImport(
       businessName: row.businessName || undefined,
       customFields: row.customFields,
     };
+    if (archivedEmails.has(email)) {
+      alreadyArchived++;
+      continue;
+    }
     const repeated = seen.has(email);
     seen.add(email);
-    const existing = repeated ? null : await prisma.contact.findUnique({ where: { email } });
+    const existing = repeated ? null : await prisma.contact.findUnique({ where: { email }, select: { id: true, archivedAt: true } });
+    if (existing?.archivedAt) {
+      archivedEmails.add(email);
+      alreadyArchived++;
+      continue;
+    }
     const contact = await prisma.contact.upsert({
       where: { email },
       create: { email, ...data },
@@ -110,6 +129,7 @@ export async function processContactImport(
     created,
     updated,
     duplicates,
+    alreadyArchived,
     skipped,
     rejectedDomain,
     failed: skipped + rejectedDomain,

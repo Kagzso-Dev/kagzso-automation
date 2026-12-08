@@ -58,7 +58,8 @@ import {
 } from "../../domain/aiCallCustomers.js";
 import { buildSampleCustomersWorkbook } from "../../domain/aiCallCustomerSample.js";
 import { flowHasIdentityOpening } from "../../domain/aiAgents.js";
-import { createManualFollowup, FollowupError } from "../../domain/aiCallFollowups.js";
+import { addCustomerEvent, createManualFollowup, FollowupError } from "../../domain/aiCallFollowups.js";
+import { restoreCallCustomer } from "../../domain/contactArchive.js";
 import { prisma } from "../../prisma.js";
 import { authRequired, requireRole } from "../middleware/auth.js";
 import { AppError, badRequest, wrap } from "../errors.js";
@@ -98,7 +99,8 @@ aiCallCustomersRouter.get(
   "/",
   readLimiter,
   wrap(async (req, res) => {
-    res.json(await listCustomers(listAiCallCustomersQuery.parse(req.query)));
+    const { stage, ...q } = listAiCallCustomersQuery.parse(req.query);
+    res.json(await listCustomers({ ...q, ...(stage === "ARCHIVED" ? { archived: true } : { stage }) }));
   }),
 );
 
@@ -159,6 +161,24 @@ aiCallCustomersRouter.post(
     const { rows } = importAiCallCustomersInput.parse(req.body);
     const { language } = aiCallLanguageQuery.parse(req.query);
     res.json(await guarded(importCustomers(rows, req.user!.email, language)));
+  }),
+);
+
+// Restore: an archived customer goes back to the main list (0048). The call history is kept, so the schedule still
+// never calls it again with the same flow.
+aiCallCustomersRouter.post(
+  "/:id/restore",
+  writeLimiter,
+  wrap(async (req, res) => {
+    const id = String(req.params.id ?? "");
+    const restored = await restoreCallCustomer(id);
+    if (restored) {
+      await addCustomerEvent({ customerId: id, type: "restored", detail: "Restored to the list", actorEmail: req.user!.email });
+    } else {
+      const exists = await prisma.aiCallCustomer.findFirst({ where: { id, deletedAt: null }, select: { id: true } });
+      if (!exists) throw new AppError(404, "Customer not found", "not_found");
+    }
+    res.json({ restored });
   }),
 );
 

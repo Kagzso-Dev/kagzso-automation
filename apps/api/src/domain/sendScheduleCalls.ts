@@ -52,7 +52,7 @@ function languageOf(channel: string) {
 
 async function notCalledCustomers(channel: string) {
   return prisma.aiCallCustomer.findMany({
-    where: { deletedAt: null, language: languageOf(channel), doNotCall: false, stage: "NOT_CALLED" },
+    where: { deletedAt: null, archivedAt: null, language: languageOf(channel), doNotCall: false, stage: "NOT_CALLED" },
     orderBy: { createdAt: "asc" },
     take: 5000,
     select: { id: true, customerName: true, gender: true, followUpDetail: true, phone: true },

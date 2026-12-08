@@ -53,7 +53,8 @@ export async function fanOutCampaign(campaignId: string, runDate: string): Promi
       return total;
     }
     const members = await prisma.listMembership.findMany({
-      where: { listId: campaign.listId },
+      // Archived contacts (0048, "Remove contact from list after send") have left the list: no campaign email either.
+      where: { listId: campaign.listId, contact: { archivedAt: null } },
       select: { contactId: true },
       orderBy: { contactId: "asc" },
       take: BATCH,

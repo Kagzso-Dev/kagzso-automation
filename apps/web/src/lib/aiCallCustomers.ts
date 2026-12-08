@@ -27,6 +27,9 @@ export interface AiCallCustomer {
   doNotCallSetIn?: AiCallLanguage | null;
   lastCalledAt: string | null;
   createdAt: string;
+  /** Archived by the schedule's "Remove contact after Interested / Not interested" (0048); listed only under "Archived". */
+  archivedAt?: string | null;
+  archiveReason?: string | null;
   /** Sentiment and interest from the newest AI Agent call that has them (list only); shown beside the stage, never instead. */
   lastInsight?: { sentiment: AiCallSentiment | null; interest: AiCallInterest | null; at: string } | null;
 }
@@ -142,6 +145,8 @@ export interface ImportSummary {
   imported: number;
   skipped: number;
   duplicates: number;
+  /** Already in this list but archived (0048): skipped, not re-added. Absent from an older API. */
+  alreadyArchived?: number;
   doNotCall: number;
   problems: { row: number; errors: string[] }[];
 }

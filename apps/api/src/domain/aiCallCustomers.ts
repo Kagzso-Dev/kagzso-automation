@@ -64,7 +64,10 @@ async function liveOrThrow(id: string): Promise<AiCallCustomer> {
 
 /** "A customer with this phone number already exists in the Tamil list": the list that has the number. */
 async function duplicateMessage(phone: string, language: AiCallLanguage): Promise<string> {
-  const same = await prisma.aiCallCustomer.findFirst({ where: { activePhone: phone, language }, select: { id: true } });
+  const same = await prisma.aiCallCustomer.findFirst({ where: { activePhone: phone, language }, select: { id: true, archivedAt: true } });
+  if (same?.archivedAt) {
+    return `This number is archived in the ${AI_CALL_LANGUAGE_NAMES[language]} list (pick "Archived" in the stage filter to restore it)`;
+  }
   if (same) return `A customer with this phone number already exists in the ${AI_CALL_LANGUAGE_NAMES[language]} list`;
   // Only until migration 0030 is applied: the database still allows a number in one list only.
   const other = await prisma.aiCallCustomer.findFirst({ where: { activePhone: phone }, select: { language: true } });
@@ -203,11 +206,14 @@ export async function listCustomers(q: {
   search?: string;
   gender?: string;
   stage?: AiCallCustomerStage;
+  /** true = only the customers "Remove contact after Interested / Not interested" archived (0048). */
+  archived?: boolean;
   page: number;
   pageSize: number;
 }) {
   const language = q.language ?? DEFAULT_AI_CALL_LANGUAGE;
-  const where: Prisma.AiCallCustomerWhereInput = { deletedAt: null, language };
+  // Archived customers (0048) are only listed under the "Archived" filter.
+  const where: Prisma.AiCallCustomerWhereInput = { deletedAt: null, language, archivedAt: q.archived ? { not: null } : null };
   if (q.gender) where.gender = q.gender;
   if (q.stage) where.stage = q.stage;
   if (q.search) {
@@ -279,7 +285,7 @@ async function latestInsights(customerIds: string[]): Promise<Map<string, { sent
 /** Every live customer of one language's list, for the AI Call modal's "Saved customers" source. */
 export async function callableCustomers(language: AiCallLanguage = DEFAULT_AI_CALL_LANGUAGE) {
   return prisma.aiCallCustomer.findMany({
-    where: { deletedAt: null, language },
+    where: { deletedAt: null, archivedAt: null, language },
     orderBy: { createdAt: "desc" },
     take: 5000,
     select: { id: true, customerName: true, gender: true, followUpDetail: true, phone: true, stage: true, doNotCall: true },
@@ -292,6 +298,8 @@ export interface ImportSummary {
   imported: number;
   skipped: number;
   duplicates: number;
+  /** Already in this list but archived (0048): skipped, never re-added or re-called. */
+  alreadyArchived: number;
   doNotCall: number;
   problems: { row: number; errors: string[] }[];
 }
@@ -315,7 +323,7 @@ export async function importCustomers(
   actorEmail: string,
   language: AiCallLanguage = DEFAULT_AI_CALL_LANGUAGE,
 ): Promise<ImportSummary> {
-  const summary: ImportSummary = { imported: 0, skipped: 0, duplicates: 0, doNotCall: 0, problems: [] };
+  const summary: ImportSummary = { imported: 0, skipped: 0, duplicates: 0, alreadyArchived: 0, doNotCall: 0, problems: [] };
   const valid: { row: number; data: Prisma.AiCallCustomerCreateManyInput }[] = [];
   const seen = new Set<string>();
   rows.forEach((r, i) => {
@@ -349,17 +357,23 @@ export async function importCustomers(
     });
   });
 
-  // Already saved in this list (the same number may also be in another language's list).
-  const existing = new Set(
+  // Already saved in this list (the same number may also be in another language's list). Archived ones keep their
+  // number, so they are found here too and reported as "already archived".
+  const existing = new Map(
     (
       await prisma.aiCallCustomer.findMany({
         where: { activePhone: { in: valid.map((v) => v.data.phone) }, language },
-        select: { phone: true },
+        select: { phone: true, archivedAt: true },
       })
-    ).map((c) => c.phone),
+    ).map((c) => [c.phone, c.archivedAt != null] as const),
   );
   const dnc = await loadDoNotCallPhones(cc());
   for (const v of valid) {
+    if (existing.get(v.data.phone) === true) {
+      summary.alreadyArchived++;
+      if (summary.problems.length < 200) summary.problems.push({ row: v.row, errors: ["Already archived (not re-added)"] });
+      continue;
+    }
     if (existing.has(v.data.phone)) {
       summary.duplicates++;
       if (summary.problems.length < 200) summary.problems.push({ row: v.row, errors: ["Number already saved"] });
@@ -541,7 +555,7 @@ export async function importCustomersToLanguages(
       out.push({ language, failed: false, ...(await importCustomers(rows, actorEmail, language)) });
     } catch (err) {
       logger.warn({ language, err: err instanceof Error ? err.message : String(err) }, "ai call customers: import into a language list failed");
-      out.push({ language, failed: true, imported: 0, skipped: 0, duplicates: 0, doNotCall: 0, problems: [] });
+      out.push({ language, failed: true, imported: 0, skipped: 0, duplicates: 0, alreadyArchived: 0, doNotCall: 0, problems: [] });
     }
   }
   return out;

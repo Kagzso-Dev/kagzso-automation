@@ -343,7 +343,11 @@ describe("email retries, campaign fan-out and Stop all", () => {
 
   it("a fan-out part way stops at its next chunk and never overwrites PAUSED", async () => {
     const c = campaign("k1", "SCHEDULED");
-    for (let i = 0; i < 501; i++) hs.seed("listMembership", { listId: c.listId, contactId: `m${String(i).padStart(4, "0")}` });
+    for (let i = 0; i < 501; i++) {
+      const id = `m${String(i).padStart(4, "0")}`;
+      hs.seed("contact", { id, email: `${id}@test`, archivedAt: null }); // a membership always has its contact (FK)
+      hs.seed("listMembership", { listId: c.listId, contactId: id });
+    }
     // Press the stop as the first chunk's last email is queued.
     let queued = 0;
     const upsert = hs.model("job").upsert;
@@ -658,6 +662,7 @@ describe("flag off: every worker runs exactly its earlier code", () => {
 
   it("campaign fan-out: same writes and payloads as before (no dispatchedAt)", async () => {
     hs.seed("campaign", { id: "k1", name: "K", status: "SCHEDULED", scheduleType: "ONCE", listId: "L", templateId: "t1" });
+    hs.seed("contact", { id: "m1", email: "m1@test", archivedAt: null });
     hs.seed("listMembership", { listId: "L", contactId: "m1" });
     expect(await fanOutCampaign("k1", "2026-11-18")).toBe(1);
     expect(hs.model("campaign").update).toHaveBeenLastCalledWith({ where: { id: "k1" }, data: { status: "SENT" } });

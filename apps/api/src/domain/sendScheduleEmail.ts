@@ -20,6 +20,7 @@ import {
   type SendScheduleConfig,
 } from "@dispatch/shared";
 import { logger } from "../logger.js";
+import { archiveEmailContactAfterSend } from "./contactArchive.js";
 import { prisma } from "../prisma.js";
 import { deliverEmail } from "./delivery.js";
 import { getBulkSendDelays, getSetting, setSetting } from "./settings.js";
@@ -57,11 +58,11 @@ export function scheduledKey(templateId: string, contactId: string): string {
 
 type Member = { contactId: string; addedAt: Date; updatedAt: Date; email: string; name: string | null };
 
-/** The run's contacts: the list's active members, or with no list every active contact. Oldest first. */
+/** The run's contacts: the list's active members, or with no list every active contact (archived left out). Oldest first. */
 async function emailMembers(listId: string | null): Promise<Member[]> {
   if (!listId) {
     const rows = await prisma.contact.findMany({
-      where: { status: "ACTIVE" },
+      where: { status: "ACTIVE", archivedAt: null },
       orderBy: { createdAt: "asc" },
       select: { id: true, createdAt: true, updatedAt: true, email: true, firstName: true, lastName: true },
     });
@@ -74,7 +75,7 @@ async function emailMembers(listId: string | null): Promise<Member[]> {
     }));
   }
   const rows = await prisma.listMembership.findMany({
-    where: { listId, contact: { status: "ACTIVE" } },
+    where: { listId, contact: { status: "ACTIVE", archivedAt: null } },
     orderBy: { addedAt: "asc" },
     select: {
       contactId: true,
@@ -161,7 +162,7 @@ export async function emailListPending(templateId: string | null): Promise<{ all
     prisma.$queryRaw<Array<{ listId: string; n: bigint | number }>>`
       SELECT lm.listId AS listId, COUNT(*) AS n
       FROM ListMembership lm
-      JOIN Contact c ON c.id = lm.contactId AND c.status = 'ACTIVE'
+      JOIN Contact c ON c.id = lm.contactId AND c.status = 'ACTIVE' AND c.archivedAt IS NULL
       LEFT JOIN scheduled_send_ledger l ON l.channel = 'email' AND l.templateId = ${tpl} AND l.contactId = lm.contactId
       WHERE l.contactId IS NULL
       GROUP BY lm.listId`,
@@ -169,7 +170,7 @@ export async function emailListPending(templateId: string | null): Promise<{ all
       SELECT COUNT(*) AS n
       FROM Contact c
       LEFT JOIN scheduled_send_ledger l ON l.channel = 'email' AND l.templateId = ${tpl} AND l.contactId = c.id
-      WHERE c.status = 'ACTIVE' AND l.contactId IS NULL`,
+      WHERE c.status = 'ACTIVE' AND c.archivedAt IS NULL AND l.contactId IS NULL`,
   ]);
   const lists: Record<string, number> = {};
   for (const r of perList) lists[r.listId] = Number(r.n);
@@ -371,6 +372,10 @@ export async function scheduledBatchStep(batchId: string): Promise<{ handled: fa
         const now = new Date();
         await setLedger(CH, templateId, item.contactId, { status: "sent", sentAt: now });
         await prisma.manualSendBatchItem.update({ where: { id: item.id }, data: { status: "SENT", sentAt: now, error: null, emailLogId: outcome.emailLogId } });
+        // "Remove contact from list after send" (default off): only a send that succeeded archives the contact.
+        await archiveEmailContactAfterSend(item.contactId).catch((err) =>
+          logger.warn({ contactId: item.contactId, err: err instanceof Error ? err.message : String(err) }, "email archive after send failed"),
+        );
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

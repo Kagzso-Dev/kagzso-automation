@@ -69,17 +69,29 @@ describe("each channel counts only its own table", () => {
     const s = await getContactStats("calls-ta");
     expect(s).toMatchObject({ total: 57, sentToday: 4 });
     expect(tablesRead()).toEqual(["$queryRaw", "aiCallCustomer", "scheduledSendLedger"]);
-    expect(db.aiCallCustomer.count).toHaveBeenCalledWith({ where: { deletedAt: null, language: "ta" } });
+    expect(db.aiCallCustomer.count).toHaveBeenCalledWith({ where: { deletedAt: null, archivedAt: null, language: "ta" } });
+    expect(db.aiCallCustomer.count).toHaveBeenCalledWith({ where: { deletedAt: null, archivedAt: { not: null }, language: "ta" } });
     expect(db.$queryRaw.mock.calls[0]?.slice(1)).toContain("ta"); // the language is a bound value of the join
     expect(db.scheduledSendLedger.count.mock.calls[0]?.[0]).toMatchObject({ where: { channel: "calls-ta" } });
   });
 
-  it("Total is a plain COUNT(*): no search or status filter reaches it", async () => {
+  it("Total is a COUNT(*) of active (non-archived) contacts: no search or status filter reaches it", async () => {
     const { getContactStats } = await import("../src/domain/contactStats.js");
     await getContactStats("email");
     await getContactStats("whatsapp");
-    expect(db.contact.count).toHaveBeenCalledWith();
-    expect(db.whatsAppContact.count).toHaveBeenCalledWith();
+    expect(db.contact.count).toHaveBeenCalledWith({ where: { archivedAt: null } });
+    expect(db.whatsAppContact.count).toHaveBeenCalledWith({ where: { archivedAt: null } });
+  });
+
+  it("archived contacts (0048) are counted apart: Total leaves them out, 'archived' has them", async () => {
+    db.contact.count.mockImplementation(async (a?: unknown) => ((a as { where?: { archivedAt?: unknown } } | undefined)?.where?.archivedAt === null ? 40 : 3));
+    const { getContactStats } = await import("../src/domain/contactStats.js");
+    const s = await getContactStats("email");
+    expect(s.total).toBe(40);
+    expect(s.archived).toBe(3);
+    expect(db.contact.count).toHaveBeenCalledWith({ where: { archivedAt: { not: null } } });
+    db.contact.count.mockReset();
+    db.contact.count.mockResolvedValue(0);
   });
 
   it("no schedule: pending and next run say so; switch off: 'off'", async () => {
@@ -142,7 +154,7 @@ describe("GET /api/contacts/stats", () => {
     const b = (await (await get("?channel=whatsapp&search=abc&status=BLOCKED")).json()) as { total: number };
     expect(a.total).toBe(702);
     expect(b.total).toBe(702);
-    expect(db.whatsAppContact.count).toHaveBeenCalledWith();
+    expect(db.whatsAppContact.count).toHaveBeenCalledWith({ where: { archivedAt: null } });
     db.whatsAppContact.count.mockResolvedValue(0);
   });
 

@@ -34,6 +34,8 @@ const RELATIONS: Record<string, Record<string, Relation>> = {
   aiCallRunFlow: { flowVersion: { model: "callFlowVersion", kind: "one", fk: "flowVersionId" } },
   callFlowVersion: { flow: { model: "callFlow", kind: "one", fk: "flowId" } },
   aiCallCustomerCall: { customer: { model: "aiCallCustomer", kind: "one", fk: "customerId" } },
+  // Campaign fan-out leaves out archived contacts (migration 0048): listMembership → contact.
+  listMembership: { contact: { model: "contact", kind: "one", fk: "contactId" } },
 };
 
 const UNIQUE: Record<string, string[][]> = {

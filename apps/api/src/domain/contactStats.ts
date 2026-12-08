@@ -8,6 +8,8 @@
 //                   deleted)               via ai_call_customer_calls)
 //
 // Total is a plain COUNT(*) with the list's base filter only: no search, no status filter, so it never moves with them.
+// Archived contacts (0048) are left out of Total and counted on their own ("<n> archived"). Sent today counts sends,
+// not contacts, so a contact archived after today's send still counts.
 // Read-only; no migration.
 
 import {
@@ -23,12 +25,16 @@ import { prisma } from "../prisma.js";
 import { getSendSchedule, pendingForSchedule } from "./sendSchedule.js";
 import { emailDailyState } from "./sendScheduleEmail.js";
 
-/** COUNT(*) of the channel's contacts table, with the same base filter as that page's list. */
-export async function totalContacts(channel: ContactStatsChannel): Promise<number> {
-  if (channel === "email") return prisma.contact.count();
-  if (channel === "whatsapp") return prisma.whatsAppContact.count();
+/**
+ * COUNT(*) of the channel's contacts table, with the same base filter as that page's list. archived = false (Total):
+ * active contacts only; true: the ones "Remove contact from list after send" archived (migration 0048).
+ */
+export async function totalContacts(channel: ContactStatsChannel, archived = false): Promise<number> {
+  const archivedAt = archived ? { not: null } : null;
+  if (channel === "email") return prisma.contact.count({ where: { archivedAt } });
+  if (channel === "whatsapp") return prisma.whatsAppContact.count({ where: { archivedAt } });
   const language = callLanguageOfChannel(channel);
-  return prisma.aiCallCustomer.count({ where: { deletedAt: null, language: language ?? "en" } });
+  return prisma.aiCallCustomer.count({ where: { deletedAt: null, archivedAt, language: language ?? "en" } });
 }
 
 /** Sent today on this channel only: emails sent, WhatsApp messages sent, calls placed to this language's customers. */
@@ -51,8 +57,9 @@ export async function getContactStats(channel: ContactStatsChannel, now = new Da
   const timezone = schedule?.timezone ?? SEND_SCHEDULE_DEFAULT_TIMEZONE;
   const since = startOfTodayIn(timezone, now);
 
-  const [total, sentToday, scheduledSentToday, pending, runs] = await Promise.all([
+  const [total, archived, sentToday, scheduledSentToday, pending, runs] = await Promise.all([
     totalContacts(channel),
+    totalContacts(channel, true),
     sentTodayCount(channel, since),
     prisma.scheduledSendLedger.count({ where: { channel, status: "sent", sentAt: { gte: since } } }),
     schedule ? pendingForSchedule(channel, schedule) : Promise.resolve(null),
@@ -72,5 +79,5 @@ export async function getContactStats(channel: ContactStatsChannel, now = new Da
   // Email: the schedule's daily limit today ("Sent today 12 / 50", "Remaining today").
   const daily = channel === "email" && scheduleOn && schedule ? await emailDailyState(schedule, now).catch(() => null) : null;
 
-  return { channel, total, pending, sentToday, scheduledSentToday, timezone, nextRun, daily };
+  return { channel, total, archived, pending, sentToday, scheduledSentToday, timezone, nextRun, daily };
 }

@@ -303,7 +303,8 @@ export const listAiCallCustomersQuery = z.object({
   language: aiCallLanguage.default(DEFAULT_AI_CALL_LANGUAGE),
   search: z.string().trim().max(100).optional(),
   gender: z.enum(["male", "female", "unspecified"]).optional(),
-  stage: z.enum(AI_CALL_STAGES).optional(),
+  // "ARCHIVED" = archived by "Remove contact after Interested / Not interested" (0048); stages list active customers.
+  stage: z.union([z.enum(AI_CALL_STAGES), z.literal("ARCHIVED")]).optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(25),
 });

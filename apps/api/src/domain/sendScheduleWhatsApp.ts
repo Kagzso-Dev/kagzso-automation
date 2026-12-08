@@ -13,6 +13,7 @@
 import type { ScheduledSendRun } from "@prisma/client";
 import { alreadyRunMessage, startOfTodayIn, windowLengthMinutes, type SendScheduleConfig } from "@dispatch/shared";
 import { logger } from "../logger.js";
+import { archiveWhatsAppContactAfterSend } from "./contactArchive.js";
 import { prisma } from "../prisma.js";
 import { whatsappConfig } from "../config/whatsapp.js";
 import { normalizeWhatsAppPhone } from "./whatsappPhone.js";
@@ -50,7 +51,7 @@ const CH = "whatsapp";
 
 async function activeContacts() {
   const rows = await prisma.whatsAppContact.findMany({
-    where: { status: "ACTIVE" },
+    where: { status: "ACTIVE", archivedAt: null },
     orderBy: { createdAt: "asc" },
     select: { id: true, phone: true, firstName: true, lastName: true, businessName: true, createdAt: true, updatedAt: true },
   });
@@ -203,7 +204,7 @@ export const whatsappScheduleAdapter: ScheduleChannelAdapter = {
   async stats(_cfg, timezone) {
     const since = startOfTodayIn(timezone);
     const [totalContacts, sentToday, scheduledSentToday] = await Promise.all([
-      prisma.whatsAppContact.count(),
+      prisma.whatsAppContact.count({ where: { archivedAt: null } }),
       prisma.whatsAppSend.count({ where: { sentAt: { gte: since } } }),
       prisma.scheduledSendLedger.count({ where: { channel: CH, status: "sent", sentAt: { gte: since } } }),
     ]);
@@ -302,6 +303,10 @@ export async function scheduledWhatsAppStep(batchId: string): Promise<{ handled:
       where: { id: item.id },
       data: { status: "SENT", provider: "meta", providerMessageId, sentAt: now, error: null },
     });
+    // "Remove contact from list after send" (default off): only a send that succeeded archives the contact.
+    await archiveWhatsAppContactAfterSend(contactId!).catch((err) =>
+      logger.warn({ contactId, err: err instanceof Error ? err.message : String(err) }, "whatsapp archive after send failed"),
+    );
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     await setLedger(CH, batch.templateId, contactId!, { status: "failed", error: message });

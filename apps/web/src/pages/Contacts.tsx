@@ -15,7 +15,7 @@ import { SendWhatsApp } from "../components/SendWhatsApp";
 import { useWhatsAppConfig, WHATSAPP_NOT_CONFIGURED_HINT } from "../lib/whatsapp";
 import { AiCallModal } from "../components/AiCallModal";
 import { useAiCallsConfig } from "../lib/aiCalls";
-import { formatPhoneDisplay } from "@dispatch/shared";
+import { archiveReasonLabel, formatPhoneDisplay } from "@dispatch/shared";
 import { PhoneInput, phoneInputOk } from "../components/PhoneInput";
 import { ImportCountsSummary, ImportSummaryCard } from "../components/ImportSummary";
 import { fullNumber } from "../lib/numberFormat";
@@ -29,6 +29,9 @@ interface Contact {
   businessName?: string | null;
   status: string;
   createdAt: string;
+  /** Archived by the schedule's "Remove contact from list after send" (migration 0048); listed only under "Archived". */
+  archivedAt?: string | null;
+  archiveReason?: string | null;
 }
 interface Page {
   items: Contact[];
@@ -99,7 +102,8 @@ export function ContactsPage() {
   const items = query.data?.items ?? [];
   // Only ACTIVE contacts are eligible for a send; the rest are filtered out by
   // suppression on the server anyway.
-  const selectableIds = items.filter((c) => c.status === "ACTIVE").map((c) => c.id);
+  // Archived contacts (the "Archived" filter) are never sent to from here: Restore them first.
+  const selectableIds = items.filter((c) => c.status === "ACTIVE" && !c.archivedAt).map((c) => c.id);
   const selectedOnPage = selectableIds.filter((id) => selectedIds.has(id));
   const allSelected = selectableIds.length > 0 && selectedOnPage.length === selectableIds.length;
 
@@ -129,7 +133,7 @@ export function ContactsPage() {
   // WhatsApp bulk send — a fully separate code path. Eligible = selected contacts
   // that have a phone number; the rest are shown as skipped.
   const waConfigured = whatsAppConfig.data?.configured ?? false;
-  const waEligible = items.filter((c) => selectedIds.has(c.id) && c.status === "ACTIVE" && c.phone);
+  const waEligible = items.filter((c) => selectedIds.has(c.id) && c.status === "ACTIVE" && !c.archivedAt && c.phone);
   const waSkippedNoPhone = selectedIds.size - waEligible.length;
   const waRecipients =
     waSendOpen && waEligible.length
@@ -143,7 +147,7 @@ export function ContactsPage() {
       : null;
 
   function openBulkSend() {
-    const selected = items.filter((c) => selectedIds.has(c.id) && c.status === "ACTIVE");
+    const selected = items.filter((c) => selectedIds.has(c.id) && c.status === "ACTIVE" && !c.archivedAt);
     if (!selected.length) {
       setSendHint("Select at least one active contact to send to, or use “Select all”.");
       return;
@@ -167,6 +171,12 @@ export function ContactsPage() {
 
   const del = useMutation({
     mutationFn: (id: string) => api(`/api/contacts/${id}`, { method: "DELETE" }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["contacts"] }),
+  });
+
+  // Restore an archived contact to the main list (its send history stays, so the schedule never re-sends the same template).
+  const restore = useMutation({
+    mutationFn: (id: string) => api(`/api/contacts/${id}/restore`, { method: "POST", notify: "Contact restored to the list" }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["contacts"] }),
   });
 
@@ -327,6 +337,7 @@ export function ContactsPage() {
           {["ACTIVE", "UNSUBSCRIBED", "BOUNCED", "COMPLAINED"].map((s) => (
             <option key={s}>{s}</option>
           ))}
+          <option value="ARCHIVED">Archived</option>
         </select>
       </div>
 
@@ -398,8 +409,8 @@ export function ContactsPage() {
                     className="align-middle"
                     aria-label={`Select ${c.email}`}
                     checked={selectedIds.has(c.id)}
-                    disabled={c.status !== "ACTIVE"}
-                    title={c.status === "ACTIVE" ? undefined : "Contact is not active"}
+                    disabled={c.status !== "ACTIVE" || !!c.archivedAt}
+                    title={c.archivedAt ? "Archived: restore it first" : c.status === "ACTIVE" ? undefined : "Contact is not active"}
                     onChange={(e) => toggleOne(c.id, e.target.checked)}
                   />
                 </td>
@@ -411,12 +422,27 @@ export function ContactsPage() {
                 <td className="whitespace-nowrap px-4 py-2.5">{showPhone(c.phone)}</td>
                 <td className="px-4 py-2.5">
                   <Badge tone={statusTone[c.status] ?? "neutral"}>{c.status}</Badge>
+                  {c.archivedAt && (
+                    <span className="ml-1.5" title={`Archived ${new Date(c.archivedAt).toLocaleString()}`}>
+                      <Badge tone="neutral">Archived · {archiveReasonLabel(c.archiveReason)}</Badge>
+                    </span>
+                  )}
                 </td>
                 <td className="px-4 py-2.5 text-slate-550">
                   {new Date(c.createdAt).toLocaleDateString()}
                 </td>
                 <td className={ROW_ACTIONS_CELL}>
                   <div className="flex items-center justify-end gap-3">
+                    {c.archivedAt && (
+                      <button
+                        className="text-xs font-medium text-accent-ink hover:underline disabled:opacity-50"
+                        disabled={restore.isPending}
+                        title="Bring this contact back to the main list"
+                        onClick={() => restore.mutate(c.id)}
+                      >
+                        Restore
+                      </button>
+                    )}
                     <button
                       className="text-xs text-accent-ink hover:underline"
                       title="Edit this contact"
@@ -488,6 +514,8 @@ interface ContactImportResult {
   updated: number;
   /** The same email again later in the file: applied to that contact. */
   duplicates: number;
+  /** The email belongs to an archived contact (0048): skipped, not re-added. Absent from older workers. */
+  alreadyArchived?: number;
   /** No usable email address. */
   skipped: number;
   /** Email domain not on the approved sending list (domainMode BLOCKLIST: on the blocked list). */
@@ -554,6 +582,7 @@ export function ContactImportStatus({ jobId, filename, onDismiss }: { jobId: str
         : `${n(r.rejectedDomain)} with an email domain not on the approved list (Settings)`
       : null,
     r.duplicates ? `${n(r.duplicates)} repeating an email from an earlier row (applied to that contact)` : null,
+    r.alreadyArchived ? `${n(r.alreadyArchived)} already archived (skipped, not re-added; restore them from the Archived filter)` : null,
     r.hardStop
       ? `Stopped: ${n(r.hardStop.notImported)} not imported (${r.hardStop.reason}; download them from Send Queue → Stop all running sends)`
       : null,
@@ -573,6 +602,7 @@ export function ContactImportStatus({ jobId, filename, onDismiss }: { jobId: str
             duplicates: r.duplicates,
             skippedOverLimit: r.skippedOverLimit,
           }}
+          extra={r.alreadyArchived ? [{ label: "Already archived", value: r.alreadyArchived, tone: "warn" }] : []}
           details={details}
         />
       ) : (

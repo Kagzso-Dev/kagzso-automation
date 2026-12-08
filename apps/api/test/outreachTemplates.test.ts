@@ -23,6 +23,8 @@ function contact(businessName: string | null): Contact {
     status: "ACTIVE",
     createdAt: new Date(),
     updatedAt: new Date(),
+    archivedAt: null,
+    archiveReason: null,
   };
 }
 

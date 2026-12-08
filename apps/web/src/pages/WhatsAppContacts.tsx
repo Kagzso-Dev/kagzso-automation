@@ -14,7 +14,7 @@ import { useConfirm } from "../components/confirm";
 import { useToast } from "../components/toast";
 import { SendWhatsApp, type WhatsAppRecipient } from "../components/SendWhatsApp";
 import { useWhatsAppConfig, WHATSAPP_NOT_CONFIGURED_HINT } from "../lib/whatsapp";
-import { formatPhoneDisplay } from "@dispatch/shared";
+import { archiveReasonLabel, formatPhoneDisplay } from "@dispatch/shared";
 import { PhoneInput, phoneInputOk } from "../components/PhoneInput";
 import { ImportCountsSummary, ImportSummaryCard } from "../components/ImportSummary";
 import { fullNumber } from "../lib/numberFormat";
@@ -31,6 +31,8 @@ interface WhatsAppImportResult {
   updated: number;
   /** The same number again later in the file: applied to that contact. */
   duplicates: number;
+  /** The number belongs to an archived contact (0048): skipped, not re-added. */
+  alreadyArchived?: number;
   /** No usable phone number. */
   failed: number;
 }
@@ -43,6 +45,9 @@ interface WContact {
   businessName?: string | null;
   status: string;
   createdAt: string;
+  /** Archived by the schedule's "Remove contact from list after send" (migration 0048); listed only under "Archived". */
+  archivedAt?: string | null;
+  archiveReason?: string | null;
   /** Display only: the latest WhatsApp send to this number (never hides the contact or blocks a send). */
   lastResult?: { status: string; errorCode: string | null; at: string; cooldownUntil: string | null; duplicate?: boolean } | null;
   /** Scheduled sending on: this contact's state for the saved template (null = not tried yet). */
@@ -189,7 +194,8 @@ export function WhatsAppContactsPage() {
 
   const items = query.data?.items ?? [];
   // Active contacts can be sent to or paused; paused ones can be resumed (or deleted).
-  const selectableIds = items.filter((c) => c.status === "ACTIVE" || c.status === "PAUSED").map((c) => c.id);
+  // Archived contacts (the "Archived" filter) are never sent to from here: Restore them first.
+  const selectableIds = items.filter((c) => (c.status === "ACTIVE" || c.status === "PAUSED") && !c.archivedAt).map((c) => c.id);
   const selectedOnPage = selectableIds.filter((id) => selectedIds.has(id));
   const allSelected = selectableIds.length > 0 && selectedOnPage.length === selectableIds.length;
 
@@ -214,6 +220,12 @@ export function WhatsAppContactsPage() {
 
   const del = useMutation({
     mutationFn: (id: string) => api(`/api/whatsapp/contacts/${id}`, { method: "DELETE" }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["whatsapp-contacts"] }),
+  });
+
+  // Restore an archived contact to the main list (its send history stays, so the schedule never re-sends the same template).
+  const restore = useMutation({
+    mutationFn: (id: string) => api(`/api/whatsapp/contacts/${id}/restore`, { method: "POST", notify: "Contact restored to the list" }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["whatsapp-contacts"] }),
   });
 
@@ -288,7 +300,7 @@ export function WhatsAppContactsPage() {
 
   const configured = config.data?.configured ?? false;
   const activeSelectedCount = items.filter(
-    (c) => selectedIds.has(c.id) && c.status === "ACTIVE",
+    (c) => selectedIds.has(c.id) && c.status === "ACTIVE" && !c.archivedAt,
   ).length;
 
   function openSend() {
@@ -302,7 +314,7 @@ export function WhatsAppContactsPage() {
 
   const sendTargets: WhatsAppRecipient[] | null = sendOpen
     ? items
-        .filter((c) => selectedIds.has(c.id) && c.status === "ACTIVE")
+        .filter((c) => selectedIds.has(c.id) && c.status === "ACTIVE" && !c.archivedAt)
         .map((c) => ({
           id: c.id,
           phone: c.phone,
@@ -351,11 +363,19 @@ export function WhatsAppContactsPage() {
         <ImportSummaryCard title={`Import summary: ${importResult.filename}`} onDismiss={() => setImportResult(null)}>
           <ImportCountsSummary
             counts={{ ...importResult.result, imported: importResult.result.created + importResult.result.updated }}
+            extra={
+              importResult.result.alreadyArchived
+                ? [{ label: "Already archived", value: importResult.result.alreadyArchived, tone: "warn" }]
+                : []
+            }
             details={[
               `Imported: ${fullNumber.format(importResult.result.created)} new, ${fullNumber.format(importResult.result.updated)} already saved (updated)`,
               importResult.result.failed ? `${fullNumber.format(importResult.result.failed)} without a usable phone number` : null,
               importResult.result.duplicates
                 ? `${fullNumber.format(importResult.result.duplicates)} repeating a number from an earlier row (applied to that contact)`
+                : null,
+              importResult.result.alreadyArchived
+                ? `${fullNumber.format(importResult.result.alreadyArchived)} already archived (skipped, not re-added; restore them from the Archived filter)`
                 : null,
             ]
               .filter(Boolean)
@@ -415,6 +435,7 @@ export function WhatsAppContactsPage() {
           {STATUSES.map((s) => (
             <option key={s}>{s}</option>
           ))}
+          <option value="ARCHIVED">Archived</option>
         </select>
       </div>
 
@@ -501,8 +522,10 @@ export function WhatsAppContactsPage() {
                     className="align-middle"
                     aria-label={`Select ${c.phone}`}
                     checked={selectedIds.has(c.id)}
-                    disabled={c.status !== "ACTIVE" && c.status !== "PAUSED"}
-                    title={c.status === "ACTIVE" || c.status === "PAUSED" ? undefined : "Contact is not active"}
+                    disabled={(c.status !== "ACTIVE" && c.status !== "PAUSED") || !!c.archivedAt}
+                    title={
+                      c.archivedAt ? "Archived: restore it first" : c.status === "ACTIVE" || c.status === "PAUSED" ? undefined : "Contact is not active"
+                    }
                     onChange={(e) => toggleOne(c.id, e.target.checked)}
                   />
                 </td>
@@ -513,6 +536,11 @@ export function WhatsAppContactsPage() {
                 <td className="px-4 py-2.5">{c.businessName || "—"}</td>
                 <td className="px-4 py-2.5">
                   <Badge tone={statusTone[c.status] ?? "neutral"}>{scheduleOn ? statusLabel(c.status) : c.status}</Badge>
+                  {c.archivedAt && (
+                    <span className="ml-1.5" title={`Archived ${new Date(c.archivedAt).toLocaleString()}`}>
+                      <Badge tone="neutral">Archived · {archiveReasonLabel(c.archiveReason)}</Badge>
+                    </span>
+                  )}
                 </td>
                 {scheduleOn && (
                   <td className="px-4 py-2.5">
@@ -532,6 +560,16 @@ export function WhatsAppContactsPage() {
                 </td>
                 <td className={ROW_ACTIONS_CELL}>
                   <div className="flex items-center justify-end gap-3">
+                    {c.archivedAt && (
+                      <button
+                        className="text-xs font-medium text-accent-ink hover:underline disabled:opacity-50"
+                        disabled={restore.isPending}
+                        title="Bring this contact back to the main list"
+                        onClick={() => restore.mutate(c.id)}
+                      >
+                        Restore
+                      </button>
+                    )}
                     <button
                       className="text-xs text-accent-ink hover:underline"
                       title="Edit this contact"

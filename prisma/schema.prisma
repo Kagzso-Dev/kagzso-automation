@@ -59,6 +59,13 @@ model Contact {
   memberships  ListMembership[]
   emailLogs    EmailLog[]
   unsubscribe  Unsubscribe?
+  // Auto-remove after send (0048): set when the schedule's "Remove contact" switch archived this contact.
+  // Hidden from lists, counts and schedule runs; the "already sent" / unsubscribe / import duplicate
+  // checks still see it. Restore clears both.
+  archivedAt   DateTime?
+  archiveReason String? @db.VarChar(16) // sent | interested | not_interested
+
+  @@index([archivedAt])
 }
 
 // Approved recipient domains. When the table is empty there is no restriction;
@@ -359,7 +366,13 @@ model WhatsAppContact {
   updatedAt    DateTime              @updatedAt
   sends        WhatsAppSend[]
   inbound      WhatsAppInboundMessage[]
+  // Auto-remove after send (0048): set when the schedule's "Remove contact" switch archived this contact.
+  // Hidden from lists, counts and schedule runs; the "already sent" / unsubscribe / import duplicate
+  // checks still see it. Restore clears both.
+  archivedAt   DateTime?
+  archiveReason String? @db.VarChar(16) // sent | interested | not_interested
 
+  @@index([archivedAt])
   @@map("whatsapp_contacts")
 }
 
@@ -723,8 +736,14 @@ model AiCallCustomer {
   calls          AiCallCustomerCall[]
   events         AiCallCustomerEvent[]
   followups      AiCallFollowup[]
+  // Auto-remove after send (0048): set when the schedule's "Remove contact" switch archived this customer (call language switch).
+  // Hidden from lists, counts and schedule runs; the "already sent" / unsubscribe / import duplicate
+  // checks still see it. Restore clears both.
+  archivedAt   DateTime?
+  archiveReason String? @db.VarChar(16) // sent | interested | not_interested
 
   @@unique([activePhone, language])
+  @@index([language, archivedAt])
   @@index([deletedAt, stage])
   @@index([phone])
   @@index([language, deletedAt])

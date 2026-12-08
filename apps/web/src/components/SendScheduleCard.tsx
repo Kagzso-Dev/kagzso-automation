@@ -51,6 +51,7 @@ import {
   type SendScheduleInput,
   type SendScheduleRunView,
   type SendScheduleStats,
+  removeAfterSendLabel,
 } from "@dispatch/shared";
 import { api } from "../lib/api";
 import { refreshContactStats } from "../lib/contactStats";
@@ -240,6 +241,8 @@ function emptyForm(channel: SendScheduleChannel): SendScheduleInput {
     dailyLimit: null,
     autoIncrease: false,
     overnightConfirmed: false,
+    // "Remove contact from list after send": OFF until turned on (migration 0048).
+    removeAfterSend: false,
   };
 }
 
@@ -267,6 +270,7 @@ function formFromSaved(channel: SendScheduleChannel, saved: SendScheduleConfig, 
     dailyLimit: saved.dailyLimit ?? null,
     autoIncrease: saved.autoIncrease ?? false,
     overnightConfirmed: saved.overnightConfirmed ?? false,
+    removeAfterSend: saved.removeAfterSend ?? false,
   };
 }
 
@@ -753,6 +757,11 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
                 maxItemsPerRun: v.maxItemsPerRun,
                 next: saved.enabled ? savedNext : null,
               })}
+              {saved.removeAfterSend
+                ? isCalls
+                  ? " Customers leave the list after Interested / Not interested."
+                  : " Contacts leave the list after a successful send."
+                : ""}
               {!saved.enabled ? " Paused: no run starts until you resume." : ""}
             </p>
           ) : !saved ? (
@@ -1209,6 +1218,26 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
               {isCalls && form.contactsPerRun != null ? ", and it also stops once the calls-per-run limit is reached, whichever comes first" : ""}
               {isEmail ? ", at the daily limit and at the emails-per-run limit, whichever comes first" : ""}. The rest
               wait for the next run.
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-line px-3 py-2">
+            <label className="inline-flex items-center gap-2 text-sm font-medium text-ink">
+              <input
+                type="checkbox"
+                role="switch"
+                aria-checked={form.removeAfterSend}
+                checked={form.removeAfterSend}
+                onChange={(e) => set({ removeAfterSend: e.target.checked })}
+              />
+              {removeAfterSendLabel(isCalls)}
+            </label>
+            <p className="mt-1 text-xs text-slate-550">
+              {isCalls
+                ? "Off: nobody leaves the list. On: a customer whose call ends Interested or Not interested moves to “Archived”. Not answered, busy, call back later and failed stay, so the next run retries them."
+                : `Off: nobody leaves the list. On: a contact whose ${words.unit} was sent successfully moves to “Archived”. A failed or bounced send stays in the list.`}{" "}
+              Archived {words.who} are never sent the same {isCalls ? "flow" : "template"} again, and you can restore them from the
+              “Archived” filter.
             </p>
           </div>
 

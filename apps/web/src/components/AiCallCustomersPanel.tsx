@@ -9,6 +9,7 @@ import {
   AI_CALL_MANUAL_STAGES,
   AI_CALL_STAGE_LABELS,
   AI_CALL_STAGES,
+  archiveReasonLabel,
   checkAiCallCustomerRow,
   formatPhoneDisplay,
   parseOptIn,
@@ -96,7 +97,9 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
   useEffect(() => setSelected(new Set()), [search, gender, stage, page]);
 
   const items = query.data?.items ?? [];
-  const allOnPage = items.length > 0 && items.every((c) => selected.has(c.id));
+  // Archived customers (the "Archived" filter) can't be ticked for Call / Edit / Delete selected: Restore them first.
+  const selectable = items.filter((c) => !c.archivedAt);
+  const allOnPage = selectable.length > 0 && selectable.every((c) => selected.has(c.id));
   const toggle = (id: string, on: boolean) =>
     setSelected((prev) => {
       const next = new Set(prev);
@@ -104,6 +107,16 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
       else next.delete(id);
       return next;
     });
+
+  // Restore an archived customer to the list (its call history stays, so the schedule never calls it with the same flow again).
+  const restore = useMutation({
+    mutationFn: (id: string) => api<{ restored: boolean }>(`/api/ai-call-customers/${id}/restore`, { method: "POST", notify: false }),
+    onSuccess: () => {
+      toast.success("Customer restored to the list");
+      void qc.invalidateQueries({ queryKey: ["ai-call-customers"] });
+    },
+    onError: (err) => toast.fromError(err, "Could not restore"),
+  });
 
   const del = useMutation({
     mutationFn: (ids: string[]) =>
@@ -192,6 +205,7 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
               {AI_CALL_STAGE_LABELS[s]}
             </option>
           ))}
+          <option value="ARCHIVED">Archived</option>
         </select>
       </div>
 
@@ -246,13 +260,13 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
                 aria-label="Select all customers on this page"
                 checked={allOnPage}
                 ref={(el) => {
-                  if (el) el.indeterminate = !allOnPage && items.some((c) => selected.has(c.id));
+                  if (el) el.indeterminate = !allOnPage && selectable.some((c) => selected.has(c.id));
                 }}
-                disabled={items.length === 0}
+                disabled={selectable.length === 0}
                 onChange={(e) =>
                   setSelected((prev) => {
                     const next = new Set(prev);
-                    for (const c of items) e.target.checked ? next.add(c.id) : next.delete(c.id);
+                    for (const c of selectable) e.target.checked ? next.add(c.id) : next.delete(c.id);
                     return next;
                   })
                 }
@@ -275,6 +289,8 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
                     className="align-middle"
                     aria-label={`Select ${c.customerName ?? c.phone}`}
                     checked={selected.has(c.id)}
+                    disabled={!!c.archivedAt}
+                    title={c.archivedAt ? "Archived: restore it first" : undefined}
                     onChange={(e) => toggle(c.id, e.target.checked)}
                   />
                 </td>
@@ -300,6 +316,11 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
                       Interest: <InterestBadge interest={c.lastInsight.interest} />
                     </div>
                   )}
+                  {c.archivedAt && (
+                    <div className="mt-0.5" title={`Archived ${new Date(c.archivedAt).toLocaleString()}`}>
+                      <Badge tone="neutral">Archived · {archiveReasonLabel(c.archiveReason)}</Badge>
+                    </div>
+                  )}
                   {c.needsReview && <div className="mt-0.5 text-[11px] text-warn">suggested — review</div>}
                   {c.doNotCallSetIn && (
                     <div className="mt-0.5 text-[11px] text-crit" title="Never called from any list">
@@ -310,6 +331,16 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
                 <td className="px-4 py-2.5 text-slate-550">{new Date(c.createdAt).toLocaleDateString()}</td>
                 <td className={ROW_ACTIONS_CELL}>
                   <div className="flex items-center justify-end gap-3">
+                    {c.archivedAt && (
+                      <button
+                        className="text-xs font-medium text-accent-ink hover:underline disabled:opacity-50"
+                        disabled={restore.isPending}
+                        title="Bring this customer back to the list"
+                        onClick={() => restore.mutate(c.id)}
+                      >
+                        Restore
+                      </button>
+                    )}
                     <button className="text-xs text-accent-ink hover:underline" onClick={() => setEditing(c)}>
                       Edit
                     </button>
@@ -682,7 +713,10 @@ function ImportFlow({ onClose }: { onClose: () => void }) {
               duplicates: duplicates + result.duplicates,
               skippedOverLimit,
             }}
-            extra={[{ label: "Do not call", value: result.doNotCall, tone: result.doNotCall ? "warn" : "neutral" }]}
+            extra={[
+              { label: "Do not call", value: result.doNotCall, tone: result.doNotCall ? "warn" : "neutral" },
+              ...(result.alreadyArchived ? [{ label: "Already archived", value: result.alreadyArchived, tone: "warn" as const }] : []),
+            ]}
           />
         </div>
         {result.doNotCall > 0 && (
@@ -690,7 +724,8 @@ function ImportFlow({ onClose }: { onClose: () => void }) {
         )}
         {result.problems.length > 0 && (
           <p className="mb-3 text-sm text-slate-550">
-            {result.problems.length} row{result.problems.length === 1 ? " was" : "s were"} not imported because the number is already saved.
+            {result.problems.length} row{result.problems.length === 1 ? " was" : "s were"} not imported because the number is already saved
+            {result.alreadyArchived ? ` (${result.alreadyArchived} of them archived: restore them from the “Archived” filter)` : ""}.
           </p>
         )}
         <div className="flex justify-end gap-2">
@@ -1042,6 +1077,8 @@ const EVENT_LABEL: Record<string, string> = {
   call_cancelled: "Call cancelled before dialling",
   call_result: "Call result",
   business_learned: "Business learned on the call",
+  archived: "Removed from the list (archived)",
+  restored: "Restored to the list",
   call_insights: "Call insights: sentiment and interest",
   do_not_call: "Do not call",
   stage_changed: "Stage changed",

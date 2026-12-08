@@ -21,6 +21,7 @@ import {
 } from "../../domain/whatsappCredentials.js";
 import { getPhoneNumberInfo } from "../../services/whatsapp.js";
 import { getTemplateVerification } from "../../domain/whatsappTemplateVerify.js";
+import { restoreWhatsAppContact } from "../../domain/contactArchive.js";
 import { getArchivedTemplateIds, setTemplateArchived } from "../../domain/whatsappTemplateArchive.js";
 import { getHeaderMediaMap, headerKindForFormat } from "../../domain/whatsappTemplateHeader.js";
 import { mediaView } from "../../domain/whatsappMedia.js";
@@ -99,8 +100,11 @@ whatsappRouter.get(
   "/contacts",
   wrap(async (req, res) => {
     const q = listWhatsAppContactsQuery.parse(req.query);
+    const archivedOnly = q.status === "ARCHIVED";
     const where = {
-      ...(q.status ? { status: q.status } : {}),
+      // Archived contacts (0048) are only listed under the "Archived" filter.
+      archivedAt: archivedOnly ? { not: null } : null,
+      ...(q.status && !archivedOnly ? { status: q.status as Exclude<typeof q.status, "ARCHIVED"> } : {}),
       // MySQL _ci collation makes `contains` case-insensitive already.
       ...(q.search
         ? {
@@ -231,6 +235,18 @@ whatsappRouter.post(
   }),
 );
 
+// Restore: an archived contact goes back to the main list. Its send history is kept, so the schedule still never
+// re-sends it the same template.
+whatsappRouter.post(
+  "/contacts/:id/restore",
+  wrap(async (req, res) => {
+    const { id } = idParam.parse(req.params);
+    const contact = await prisma.whatsAppContact.findUnique({ where: { id }, select: { id: true } });
+    if (!contact) throw notFound("Contact");
+    res.json({ restored: await restoreWhatsAppContact(id) });
+  }),
+);
+
 whatsappRouter.delete(
   "/contacts/bulk",
   wrap(async (req, res) => {
@@ -272,8 +288,15 @@ whatsappRouter.post(
     let created = 0;
     let updated = 0;
     let duplicates = 0; // a number repeated in the file: applied to that contact, as before
+    // Archived by "Remove contact from list after send" (0048): skipped, never re-added or updated, never re-sent.
+    let alreadyArchived = 0;
+    const archivedPhones = new Set<string>();
     const seen = new Set<string>();
     for (const row of contacts) {
+      if (archivedPhones.has(row.phone)) {
+        alreadyArchived++;
+        continue;
+      }
       const data = {
         firstName: row.firstName || undefined,
         lastName: row.lastName || undefined,
@@ -281,7 +304,14 @@ whatsappRouter.post(
       };
       const repeated = seen.has(row.phone);
       seen.add(row.phone);
-      const existing = repeated ? null : await prisma.whatsAppContact.findUnique({ where: { phone: row.phone } });
+      const existing = repeated
+        ? null
+        : await prisma.whatsAppContact.findUnique({ where: { phone: row.phone }, select: { id: true, archivedAt: true } });
+      if (existing?.archivedAt) {
+        archivedPhones.add(row.phone);
+        alreadyArchived++;
+        continue;
+      }
       await prisma.whatsAppContact.upsert({
         where: { phone: row.phone },
         create: { phone: row.phone, ...data },
@@ -291,8 +321,8 @@ whatsappRouter.post(
       else if (existing) updated++;
       else created++;
     }
-    // created + updated + duplicates + failed = selectedRows. skipped = failed: rows without a usable number.
-    res.json({ ...limit, created, updated, duplicates, failed: noPhone, skipped: noPhone, total: contacts.length });
+    // created + updated + duplicates + alreadyArchived + failed = selectedRows. skipped = failed: rows without a number.
+    res.json({ ...limit, created, updated, duplicates, alreadyArchived, failed: noPhone, skipped: noPhone, total: contacts.length });
   }),
 );
 

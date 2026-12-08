@@ -275,6 +275,7 @@ export async function saveSendSchedule(
       gapMaxSeconds: cfg.gapMaxSeconds,
       dailyLimit: cfg.dailyLimit,
       autoIncrease: cfg.autoIncrease,
+      removeAfterSend: cfg.removeAfterSend,
       savedBy,
     },
     "send schedule saved and started",

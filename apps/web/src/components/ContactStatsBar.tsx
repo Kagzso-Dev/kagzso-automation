@@ -126,7 +126,11 @@ export function ContactStatsBar({ channel, listKey }: { channel: ContactStatsCha
       data-testid="contact-stats"
       data-channel={channel}
     >
-      <StatCard label="Total contacts" value={s.total.toLocaleString()} />
+      <StatCard
+        label="Total contacts"
+        value={s.total.toLocaleString()}
+        sub={s.archived ? `${s.archived.toLocaleString()} archived` : undefined}
+      />
       <StatCard
         label="Pending for this template"
         value={s.pending == null ? DASH : s.pending.toLocaleString()}

@@ -15,7 +15,8 @@ listsRouter.get(
   wrap(async (_req, res) => {
     const lists = await prisma.list.findMany({
       orderBy: { createdAt: "desc" },
-      include: { _count: { select: { members: true, campaigns: true } } },
+      // Member counts leave out archived contacts (0048), like the Contacts list.
+      include: { _count: { select: { members: { where: { contact: { archivedAt: null } } }, campaigns: true } } },
     });
     res.json({ items: lists });
   }),
@@ -38,8 +39,8 @@ listsRouter.get(
     const list = await prisma.list.findUnique({
       where: { id },
       include: {
-        members: { include: { contact: true }, orderBy: { addedAt: "desc" }, take: 500 },
-        _count: { select: { members: true } },
+        members: { where: { contact: { archivedAt: null } }, include: { contact: true }, orderBy: { addedAt: "desc" }, take: 500 },
+        _count: { select: { members: { where: { contact: { archivedAt: null } } } } },
       },
     });
     if (!list) throw notFound("List");
@@ -76,7 +77,7 @@ listsRouter.get(
     const list = await prisma.list.findUnique({ where: { id: listId } });
     if (!list) throw notFound("List");
     const members = await prisma.listMembership.findMany({
-      where: { listId },
+      where: { listId, contact: { archivedAt: null } },
       include: { contact: true },
       orderBy: { addedAt: "desc" },
     });

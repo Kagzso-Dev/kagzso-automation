@@ -74,6 +74,13 @@ export async function applyWhatsAppStatusEvent(ev: WhatsAppStatusEvent): Promise
 
   await prisma.whatsAppSend.update({ where: { id: send.id }, data });
   logger.info({ whatsappSendId: send.id, status: mapped }, "whatsapp status event applied");
+  // A failed send never counts as done: a contact archived as "sent" by this send goes back to the list (0048).
+  if (mapped === "FAILED" && send.whatsappContactId) {
+    await prisma.whatsAppContact.updateMany({
+      where: { id: send.whatsappContactId, archiveReason: "sent", archivedAt: { gte: send.sentAt ?? send.createdAt } },
+      data: { archivedAt: null, archiveReason: null },
+    });
+  }
   // Lead-gen batches delete a recipient only once delivery is confirmed (never on a failure).
   if (mapped === "DELIVERED" || mapped === "READ") await purgeConfirmedRecipient(send.id);
 }

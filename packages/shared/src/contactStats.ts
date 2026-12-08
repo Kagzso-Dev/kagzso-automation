@@ -30,8 +30,10 @@ export type ContactStatsNextRunState = "off" | "none" | "paused" | "running" | "
 
 export interface ContactStats {
   channel: ContactStatsChannel;
-  /** COUNT(*) of this channel's contacts table (calls: that language, deleted ones left out). No search or filter. */
+  /** COUNT(*) of this channel's active contacts (archived left out; calls: that language, deleted left out too). No filter. */
   total: number;
+  /** Archived contacts ("Remove contact from list after send"): left out of `total`, shown as "<n> archived". */
+  archived: number;
   /** This channel's contacts that have not got the saved schedule's template yet; null = no schedule (or switch off). */
   pending: number | null;
   /** Sent today (the time zone's day) on this channel: emails sent, WhatsApp messages sent, calls placed. */

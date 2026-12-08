@@ -93,6 +93,7 @@ interface WhatsAppImportResult {
   created: number;
   updated: number;
   duplicates: number;
+  alreadyArchived?: number;
   failed: number;
 }
 
@@ -202,6 +203,7 @@ function WhatsAppFlow({ file, onClose, onBack }: { file: File; onClose: () => vo
           extra={[
             { label: "Excluded (already used)", value: done.excluded },
             { label: "Filtered out", value: done.filteredOut },
+            ...(r.alreadyArchived ? [{ label: "Already archived", value: r.alreadyArchived, tone: "warn" as const }] : []),
           ]}
           details={[
             `Imported: ${n(r.created)} new, ${n(r.updated)} already saved (updated)`,
@@ -287,6 +289,7 @@ interface VoicecallDone {
   failed: number;
   duplicates: number;
   doNotCall: number;
+  alreadyArchived: number;
   excluded: number;
   filteredOut: number;
   invalid: number;
@@ -368,6 +371,7 @@ export function VoicecallImportFilter({
         failed: invalid + sum("skipped"),
         duplicates: repeated + sum("duplicates"),
         doNotCall: sum("doNotCall"),
+        alreadyArchived: one ? (one.alreadyArchived ?? 0) : (many ?? []).reduce((s, r) => s + (r.alreadyArchived ?? 0), 0),
         excluded: excludedIdx.size,
         filteredOut,
         invalid,
@@ -447,6 +451,7 @@ export function VoicecallImportFilter({
           }}
           extra={[
             { label: "Do not call", value: done.doNotCall, tone: done.doNotCall ? "warn" : "neutral" },
+            ...(done.alreadyArchived ? [{ label: "Already archived", value: done.alreadyArchived, tone: "warn" as const }] : []),
             { label: "Excluded (already used)", value: done.excluded },
             { label: "Filtered out", value: done.filteredOut },
           ]}

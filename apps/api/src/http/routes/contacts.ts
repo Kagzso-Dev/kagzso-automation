@@ -24,6 +24,7 @@ import {
   sendManualEmail,
 } from "../../domain/manualSend.js";
 import { deleteEmailBatch } from "../../domain/sendHistoryDelete.js";
+import { restoreEmailContact } from "../../domain/contactArchive.js";
 import { authRequired } from "../middleware/auth.js";
 import { AppError, badRequest, notFound, wrap } from "../errors.js";
 
@@ -34,8 +35,11 @@ contactsRouter.get(
   "/",
   wrap(async (req, res) => {
     const q = listContactsQuery.parse(req.query);
+    const archivedOnly = q.status === "ARCHIVED";
     const where = {
-      ...(q.status ? { status: q.status } : {}),
+      // Archived contacts (0048) are only listed under the "Archived" filter.
+      archivedAt: archivedOnly ? { not: null } : null,
+      ...(q.status && !archivedOnly ? { status: q.status as Exclude<typeof q.status, "ARCHIVED"> } : {}),
       ...(q.listId ? { memberships: { some: { listId: q.listId } } } : {}),
       // MySQL columns use a _ci collation, so `contains` is already
       // case-insensitive; Prisma's `mode` option is Postgres-only.
@@ -126,6 +130,19 @@ contactsRouter.delete(
       prisma.contact.deleteMany({ where: { id: { in: unique } } }),
     ]);
     res.json({ deleted: count });
+  }),
+);
+
+// Restore: an archived contact goes back to the main list. Its send history is kept, so the schedule still never
+// re-sends it the same template.
+contactsRouter.post(
+  "/:id/restore",
+  wrap(async (req, res) => {
+    const { id } = idParam.parse(req.params);
+    const contact = await prisma.contact.findUnique({ where: { id }, select: { id: true } });
+    if (!contact) throw notFound("Contact");
+    const restored = await restoreEmailContact(id);
+    res.json({ restored });
   }),
 );
 
