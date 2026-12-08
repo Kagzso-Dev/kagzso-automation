@@ -11,6 +11,7 @@ import { useConfirm } from "../../confirm";
 import { PageHeader, ROW_ACTIONS_CELL, TABLE_ROW } from "../../PageHeader";
 import { Tooltip } from "../../Tooltip";
 import { Badge, EmptyState, ErrorNote, SkeletonCards, Spinner, Table, type BadgeTone } from "../../ui";
+import { MetaInsightsLink } from "../metaInsights/MetaInsightsLink";
 import { MetaAdsHistory } from "./MetaAdsHistory";
 import { MetaAdsWizard } from "./MetaAdsWizard";
 
@@ -72,6 +73,7 @@ export function MetaAdsPage({ config }: { config: MetaAdsConfig }) {
         secondaryActions={[{ label: "Refresh", onClick: () => void qc.invalidateQueries({ queryKey: ["automation", "meta-ads"] }), title: "Load campaigns again" }]}
       />
 
+      <MetaInsightsLink />
       <div className="card">
         <div className="font-semibold text-ink">Meta ad account</div>
         {list.isLoading ? (

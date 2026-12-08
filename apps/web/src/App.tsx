@@ -30,6 +30,7 @@ import { LinkedInAutomationPage } from "./pages/LinkedInAutomation";
 import { InstagramAutomationPage } from "./pages/InstagramAutomation";
 import { MetaAdsAutomationPage } from "./pages/MetaAdsAutomation";
 import { GoogleAdsAutomationPage } from "./pages/GoogleAdsAutomation";
+import { MetaInsightsAutomationPage } from "./pages/MetaInsightsAutomation";
 import { canSeePath } from "./lib/navAccess";
 import type { ReactNode } from "react";
 
@@ -103,6 +104,7 @@ export function App() {
         <Route path="/automation/instagram" element={<InstagramAutomationPage />} />
         <Route path="/automation/meta-ads" element={<MetaAdsAutomationPage />} /> {/* Dashboard unless ENABLE_AUTOMATION + ENABLE_META_ADS_PAGE (admins) */}
         <Route path="/automation/google-ads" element={<GoogleAdsAutomationPage />} /> {/* Dashboard unless ENABLE_AUTOMATION + ENABLE_GOOGLE_ADS (admins) */}
+        <Route path="/automation/meta-ads/insights" element={<MetaInsightsAutomationPage />} /> {/* read-only; Dashboard unless ENABLE_AUTOMATION + ENABLE_META_ADS_PAGE + ENABLE_META_INSIGHTS (admins) */}
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="/login" element={<Navigate to="/" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />
