@@ -2,12 +2,16 @@
 // its own schedule, switch, runs and ledger rows (channel "whatsapp").
 //
 // A run = a normal WhatsApp drip batch (whatsapp_send_batches, shown in Send Queue → WhatsApp) of the ACTIVE WhatsApp
-// contacts that have not had the chosen template from the schedule yet, oldest first, with the usual random gap
-// (WHATSAPP_MIN/MAX_DELAY_SEC). "Sent" = Meta accepted the message (as in the Send Queue). The 131049 marketing
-// cooldown and the header media work exactly as in a manual WhatsApp send.
+// contacts that have not had the chosen template from the schedule yet, oldest first. "Sent" = Meta accepted the
+// message (as in the Send Queue). The 131049 marketing cooldown and the header media work exactly as in a manual
+// WhatsApp send. Paused contacts (status PAUSED) are not ACTIVE, so they are left out.
+//
+// Migration 0047: a run holds at most "Contacts per run" (cfg.contactsPerRun) sendable contacts, and the gap between
+// messages is random between cfg.gapMinSeconds and cfg.gapMaxSeconds (a schedule saved before 0047 has neither: no
+// limit, and WHATSAPP_MIN/MAX_DELAY_SEC as before). The run stops at the limit or the end time, whichever comes first.
 
 import type { ScheduledSendRun } from "@prisma/client";
-import { alreadyRunMessage, windowLengthMinutes, type SendScheduleConfig } from "@dispatch/shared";
+import { alreadyRunMessage, startOfTodayIn, windowLengthMinutes, type SendScheduleConfig } from "@dispatch/shared";
 import { logger } from "../logger.js";
 import { prisma } from "../prisma.js";
 import { whatsappConfig } from "../config/whatsapp.js";
@@ -72,8 +76,11 @@ export const whatsappScheduleAdapter: ScheduleChannelAdapter = {
     const members = await activeContacts();
     const ledger = await ledgerFor(CH, template.id, members.map((m) => m.contactId));
     const { pending, duplicate } = splitCandidates(members, ledger, lastRunAt);
-    const { minDelaySec, maxDelaySec } = whatsappConfig;
-    const picked = pending.slice(0, itemsForWindow(windowLengthMinutes(cfg.windowStart, cfg.windowEnd), minDelaySec));
+    const minDelaySec = cfg.gapMinSeconds ?? whatsappConfig.minDelaySec;
+    const maxDelaySec = Math.max(minDelaySec, cfg.gapMaxSeconds ?? whatsappConfig.maxDelaySec);
+    const windowCap = itemsForWindow(windowLengthMinutes(cfg.windowStart, cfg.windowEnd), minDelaySec);
+    const limit = cfg.contactsPerRun ?? null;
+    const cap = limit != null ? Math.min(limit, windowCap) : windowCap;
 
     type Item = {
       whatsappContactId: string;
@@ -104,7 +111,13 @@ export const whatsappScheduleAdapter: ScheduleChannelAdapter = {
       const { vars: _v, ...s } = seed(member);
       return { ...s, status: "SKIPPED" as const, error: alreadyRunMessage(sentAt, cfg.timezone) };
     });
-    for (const m of picked) {
+    // Oldest first until `cap` contacts are queued. A contact that can't be sent (no number, an empty variable) is
+    // skipped on the way and doesn't use up a slot.
+    let queued = 0;
+    let looked = 0;
+    for (const m of pending) {
+      if (queued >= cap) break;
+      looked++;
       const { vars, ...s } = seed(m);
       const missing = missingTemplateVariables(template, vars);
       const reason = !s.phone
@@ -114,13 +127,20 @@ export const whatsappScheduleAdapter: ScheduleChannelAdapter = {
           : null;
       items.push({ ...s, status: reason ? "SKIPPED" : "QUEUED", error: reason });
       if (reason) await markLedgerSkipped(CH, template.id, m.contactId, run.id, reason);
+      else queued++;
     }
+    const waiting = pending.length - looked;
     if (items.length === 0) return endRunNow(run.id, "nothing_to_do", "No new WhatsApp contacts");
+    // More are waiting because of "Contacts per run" (not the window): finishing them all = "stopped by: limit".
+    const cutByLimit = limit != null && waiting > 0 && queued >= limit;
 
     const batch = await prisma.whatsAppSendBatch.create({
       data: { templateId: template.id, minDelaySec, maxDelaySec, total: items.length, items: { create: items } },
     });
-    const linked = await prisma.scheduledSendRun.update({ where: { id: run.id }, data: { batchId: batch.id } });
+    const linked = await prisma.scheduledSendRun.update({
+      where: { id: run.id },
+      data: { batchId: batch.id, stopReason: cutByLimit ? "limit" : null },
+    });
     await enqueueWhatsAppBulkSend({ batchId: batch.id });
     logger.info(
       {
@@ -128,9 +148,11 @@ export const whatsappScheduleAdapter: ScheduleChannelAdapter = {
         runId: run.id,
         batchId: batch.id,
         windowEndAt: run.windowEndAt.toISOString(),
-        toSend: items.filter((i) => i.status === "QUEUED").length,
+        toSend: queued,
+        contactsPerRun: limit,
+        gapSeconds: [minDelaySec, maxDelaySec],
         alreadySent: duplicate.length,
-        waitingForLaterRuns: pending.length - picked.length,
+        waitingForLaterRuns: waiting,
       },
       "scheduled run started",
     );
@@ -166,6 +188,26 @@ export const whatsappScheduleAdapter: ScheduleChannelAdapter = {
     const members = await activeContacts();
     const ledger = await ledgerFor(CH, run.templateId, members.map((m) => m.contactId));
     return members.filter((m) => !ledger.has(m.contactId)).length;
+  },
+
+  async progress(run) {
+    if (!run.batchId) return null;
+    const rows = await prisma.whatsAppSend.groupBy({ by: ["status"], where: { batchId: run.batchId }, _count: { _all: true } });
+    const c: Record<string, number> = {};
+    for (const r of rows) c[r.status] = r._count._all;
+    const sent = (c.SENT ?? 0) + (c.DELIVERED ?? 0) + (c.READ ?? 0);
+    const failed = c.FAILED ?? 0;
+    return { sent, failed, toSend: sent + failed + (c.QUEUED ?? 0) + (c.SENDING ?? 0) };
+  },
+
+  async stats(_cfg, timezone) {
+    const since = startOfTodayIn(timezone);
+    const [totalContacts, sentToday, scheduledSentToday] = await Promise.all([
+      prisma.whatsAppContact.count(),
+      prisma.whatsAppSend.count({ where: { sentAt: { gte: since } } }),
+      prisma.scheduledSendLedger.count({ where: { channel: CH, status: "sent", sentAt: { gte: since } } }),
+    ]);
+    return { totalContacts, sentToday, scheduledSentToday };
   },
 };
 

@@ -154,3 +154,71 @@ describe("each channel on its own", () => {
     expect(sendScheduleInputSchema.safeParse({ ...base, frequency: "daily", gapSeconds: 2 }).success).toBe(false);
   });
 });
+
+describe("WhatsApp card upgrade (migration 0047)", () => {
+  it("contacts per run and the gap: bounds, both-or-neither, max ≥ min", async () => {
+    const { sendScheduleInputSchema: s } = await import("@dispatch/shared");
+    const ok = { ...base, frequency: "daily" as const, contactsPerRun: 50, gapMinSeconds: 20, gapMaxSeconds: 60 };
+    expect(s.safeParse(ok).success).toBe(true);
+    expect(s.safeParse({ ...ok, contactsPerRun: 0 }).success).toBe(false);
+    expect(s.safeParse({ ...ok, contactsPerRun: 501 }).success).toBe(false);
+    expect(s.safeParse({ ...ok, gapMinSeconds: 70 }).success).toBe(false);
+    expect(s.safeParse({ ...ok, gapMaxSeconds: null }).success).toBe(false);
+    // A schedule saved before 0047 (no new fields) still parses: no limit, server gaps.
+    const old = s.parse({ ...base, frequency: "daily" });
+    expect([old.contactsPerRun, old.gapMinSeconds, old.gapMaxSeconds]).toEqual([null, null, null]);
+  });
+
+  it("stop reasons: limit | deadline | completed", async () => {
+    const { stopReasonForStatus } = await import("@dispatch/shared");
+    expect(stopReasonForStatus("stopped_limit")).toBe("limit");
+    expect(stopReasonForStatus("stopped_window")).toBe("deadline");
+    expect(stopReasonForStatus("done")).toBe("completed");
+    expect(stopReasonForStatus("stopped_disabled")).toBe("paused");
+    expect(stopReasonForStatus("running")).toBeNull();
+  });
+
+  it("does it fit in the window", async () => {
+    const { windowFit } = await import("@dispatch/shared");
+    expect(windowFit(50, 20, 60, 60)).toMatchObject({ avgSeconds: 40, needMinutes: 33, fits: true });
+    const tight = windowFit(200, 20, 60, 60);
+    expect(tight.fits).toBe(false);
+    expect(tight.fitCount).toBe(90);
+  });
+
+  it("next run in IST: today, tomorrow, open now, weekly, monthly", async () => {
+    const { nextScheduleWindow, formatNextRun, formatHHMM12, windowPhrase } = await import("@dispatch/shared");
+    const v = { ...base, frequency: "daily" as const };
+    // 06:00 IST = 00:30 UTC
+    const early = new Date("2026-12-08T00:30:00Z");
+    const n1 = nextScheduleWindow(v, early)!;
+    expect(n1.start.toISOString()).toBe("2026-12-08T02:30:00.000Z"); // 08:00 IST
+    expect(n1.openNow).toBe(false);
+    expect(formatNextRun(n1.start, "Asia/Kolkata", early)).toBe("Today 8:00 AM");
+    // 08:30 IST: window open
+    const inside = new Date("2026-12-08T03:00:00Z");
+    expect(nextScheduleWindow(v, inside)!.openNow).toBe(true);
+    // 10:00 IST: tomorrow
+    const late = new Date("2026-12-08T04:30:00Z");
+    const n2 = nextScheduleWindow(v, late)!;
+    expect(formatNextRun(n2.start, "Asia/Kolkata", late)).toBe("Tomorrow 8:00 AM");
+    // weekly Mon only (2026-12-08 is a Tuesday) → next Monday 14 Dec
+    const w = nextScheduleWindow({ ...v, frequency: "weekly", daysOfWeek: [1] }, late)!;
+    expect(w.start.toISOString()).toBe("2026-12-14T02:30:00.000Z");
+    // monthly day 5 → 5 Jan
+    const m = nextScheduleWindow({ ...v, frequency: "monthly", dayOfMonth: 5 }, late)!;
+    expect(m.start.toISOString()).toBe("2027-01-05T02:30:00.000Z");
+    expect(formatHHMM12("00:05")).toBe("12:05 AM");
+    expect(formatHHMM12("20:30")).toBe("8:30 PM");
+    expect(windowPhrase(v)).toBe("8:00 AM–9:00 AM IST");
+  });
+
+  it("an overnight window opened yesterday is still open after midnight", async () => {
+    const { nextScheduleWindow } = await import("@dispatch/shared");
+    const v = { ...base, frequency: "daily" as const, windowStart: "23:00", windowEnd: "01:00" };
+    const afterMidnight = new Date("2026-12-08T19:00:00Z"); // 00:30 IST on the 9th
+    const n = nextScheduleWindow(v, afterMidnight)!;
+    expect(n.openNow).toBe(true);
+    expect(n.start.toISOString()).toBe("2026-12-08T17:30:00.000Z");
+  });
+});

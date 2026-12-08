@@ -34,6 +34,8 @@ import {
 } from "../../domain/whatsappSend.js";
 import { deleteWhatsAppBatch } from "../../domain/sendHistoryDelete.js";
 import { authRequired, requireRole } from "../middleware/auth.js";
+import { isWhatsAppScheduleEnabled } from "../../config/sendSchedule.js";
+import { getSendSchedule, ledgerFor } from "../../domain/sendSchedule.js";
 import { AppError, badRequest, conflict, notFound, wrap } from "../errors.js";
 
 export const whatsappRouter = Router();
@@ -126,9 +128,33 @@ whatsappRouter.get(
       where: { phone: { in: items.map((c) => c.phone) } },
       orderBy: { createdAt: "desc" },
       distinct: ["phone"],
-      select: { phone: true, status: true, errorCode: true, createdAt: true, sentAt: true, deliveredAt: true, readAt: true, failedAt: true },
+      select: { phone: true, status: true, errorCode: true, error: true, createdAt: true, sentAt: true, deliveredAt: true, readAt: true, failedAt: true },
     });
     const byPhone = new Map(latest.map((s) => [s.phone, s]));
+    // Scheduled sending on (ENABLE_WHATSAPP_SCHEDULE): each contact's state for the saved template, and when it was
+    // last sent anything. Off: neither is read, and the response is as before.
+    let schedule: Map<string, { status: string; sentAt: Date | null; error: string | null }> | null = null;
+    let lastSent: Map<string, Date> | null = null;
+    if (isWhatsAppScheduleEnabled()) {
+      const cfg = await getSendSchedule("whatsapp");
+      if (cfg?.templateId) {
+        const rows = await ledgerFor("whatsapp", cfg.templateId, items.map((c) => c.id));
+        schedule = new Map();
+        const errors = await prisma.scheduledSendLedger.findMany({
+          where: { channel: "whatsapp", templateId: cfg.templateId, contactId: { in: items.map((c) => c.id) }, error: { not: null } },
+          select: { contactId: true, error: true },
+        });
+        const errorOf = new Map(errors.map((e) => [e.contactId, e.error]));
+        for (const [id, r] of rows) schedule.set(id, { status: r.status, sentAt: r.sentAt, error: errorOf.get(id) ?? null });
+      }
+      const sentRows = await prisma.whatsAppSend.findMany({
+        where: { phone: { in: items.map((c) => c.phone) }, sentAt: { not: null } },
+        orderBy: { sentAt: "desc" },
+        distinct: ["phone"],
+        select: { phone: true, sentAt: true },
+      });
+      lastSent = new Map(sentRows.map((r) => [r.phone, r.sentAt!]));
+    }
     const cooldownMs = whatsappConfig.marketingCooldownHours * 60 * 60 * 1000;
     res.json({
       items: items.map((c) => {
@@ -137,11 +163,23 @@ whatsappRouter.get(
           s?.errorCode === ECOSYSTEM_LIMIT_CODE && s.failedAt && cooldownMs && s.failedAt.getTime() + cooldownMs > Date.now()
             ? new Date(s.failedAt.getTime() + cooldownMs)
             : null;
+        const sched = schedule?.get(c.id);
         return {
           ...c,
           lastResult: s
-            ? { status: s.status, errorCode: s.errorCode, at: s.failedAt ?? s.readAt ?? s.deliveredAt ?? s.sentAt ?? s.createdAt, cooldownUntil }
+            ? {
+                status: s.status,
+                errorCode: s.errorCode,
+                at: s.failedAt ?? s.readAt ?? s.deliveredAt ?? s.sentAt ?? s.createdAt,
+                cooldownUntil,
+                // "This data was already run on …" — the schedule skipped a duplicate.
+                duplicate: s.status === "SKIPPED" && (s.error ?? "").startsWith("This data was already run on"),
+              }
             : null,
+          ...(schedule
+            ? { scheduleStatus: sched ? { status: sched.status, sentAt: sched.sentAt, error: sched.error } : null }
+            : {}),
+          ...(lastSent ? { lastSentAt: lastSent.get(c.phone) ?? null } : {}),
         };
       }),
       total,
@@ -174,6 +212,24 @@ whatsappRouter.put(
 // DELETE /contacts/:id, applied to each given id. Registered before "/contacts/:id"
 // so "bulk" isn't read as an id. Only the ids sent are touched — never "all".
 const bulkDeleteWhatsAppContactsInput = z.object({ ids: z.array(z.string().min(1)).min(1).max(1000) });
+
+// "Pause contact" / "Resume" for the checked rows (scheduled sending, migration 0047). PAUSED is not ACTIVE, so a paused
+// contact gets no WhatsApp message, scheduled or manual, until resumed. Only ACTIVE ↔ PAUSED: an unsubscribed or
+// blocked contact is never switched by this.
+const bulkPauseWhatsAppContactsInput = z.object({ ids: z.array(z.string().min(1)).min(1).max(1000), paused: z.boolean() });
+
+whatsappRouter.post(
+  "/contacts/bulk-pause",
+  wrap(async (req, res) => {
+    if (!isWhatsAppScheduleEnabled()) throw notFound("Route");
+    const { ids, paused } = bulkPauseWhatsAppContactsInput.parse(req.body);
+    const { count } = await prisma.whatsAppContact.updateMany({
+      where: { id: { in: [...new Set(ids)] }, status: paused ? "ACTIVE" : "PAUSED" },
+      data: { status: paused ? "PAUSED" : "ACTIVE" },
+    });
+    res.json({ updated: count });
+  }),
+);
 
 whatsappRouter.delete(
   "/contacts/bulk",

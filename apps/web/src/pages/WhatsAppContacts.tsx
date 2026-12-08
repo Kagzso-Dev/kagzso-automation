@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
-import { Plus, Send, Trash2, Upload } from "lucide-react";
+import { Pause, Play, Plus, Send, Trash2, Upload } from "lucide-react";
 import { FILTER_ROW, FILTER_SELECT, PageHeader, ROW_ACTIONS_CELL, SEARCH_INPUT, TABLE_ROW } from "../components/PageHeader";
 import { BulkActionBar } from "../components/BulkActionBar";
-import { Badge, ErrorNote, Modal, Spinner, Table } from "../components/ui";
+import { Badge, EmptyState, ErrorNote, Modal, Skeleton, Table, type BadgeTone } from "../components/ui";
 import { SectionHardStopButton, SectionHardStopStatus } from "../components/HardStopButton";
-import { SendScheduleCard } from "../components/SendScheduleCard"; // renders nothing unless ENABLE_WHATSAPP_SCHEDULE
+// Both render nothing unless ENABLE_WHATSAPP_SCHEDULE; useScheduleOn adds the schedule columns and Pause / Resume.
+import { SendScheduleCard, SendScheduleStatsRow, useScheduleOn } from "../components/SendScheduleCard";
 import { useConfirm } from "../components/confirm";
 import { useToast } from "../components/toast";
 import { SendWhatsApp, type WhatsAppRecipient } from "../components/SendWhatsApp";
@@ -41,7 +42,11 @@ interface WContact {
   status: string;
   createdAt: string;
   /** Display only: the latest WhatsApp send to this number (never hides the contact or blocks a send). */
-  lastResult?: { status: string; errorCode: string | null; at: string; cooldownUntil: string | null } | null;
+  lastResult?: { status: string; errorCode: string | null; at: string; cooldownUntil: string | null; duplicate?: boolean } | null;
+  /** Scheduled sending on: this contact's state for the saved template (null = not tried yet). */
+  scheduleStatus?: { status: string; sentAt: string | null; error: string | null } | null;
+  /** Scheduled sending on: when anything was last sent to this number. */
+  lastSentAt?: string | null;
 }
 interface Page {
   items: WContact[];
@@ -63,7 +68,9 @@ const RESULT_TONE: Record<string, "ok" | "warn" | "crit" | "neutral"> = {
 /** "Failed · 131049", with the cooldown end when one applies. */
 function LastResult({ r }: { r: WContact["lastResult"] }) {
   if (!r) return <span className="text-slate-400">—</span>;
-  const label = `${r.status.charAt(0)}${r.status.slice(1).toLowerCase()}${r.errorCode ? ` · ${r.errorCode}` : ""}`;
+  const label = r.duplicate
+    ? "Skipped (duplicate)"
+    : `${r.status.charAt(0)}${r.status.slice(1).toLowerCase()}${r.errorCode ? ` · ${r.errorCode}` : ""}`;
   return (
     <span title={`Latest WhatsApp send: ${new Date(r.at).toLocaleString()}`}>
       <Badge tone={RESULT_TONE[r.status] ?? "neutral"}>{label}</Badge>
@@ -76,12 +83,66 @@ function LastResult({ r }: { r: WContact["lastResult"] }) {
   );
 }
 
-const STATUSES = ["ACTIVE", "UNSUBSCRIBED", "BLOCKED"];
+const BASE_STATUSES = ["ACTIVE", "UNSUBSCRIBED", "BLOCKED"];
+/** PAUSED ("Pause contact", migration 0047) is offered only while scheduled sending is on. */
+const statusesFor = (scheduleOn: boolean) => (scheduleOn ? [...BASE_STATUSES, "PAUSED"] : BASE_STATUSES);
 const statusTone: Record<string, "ok" | "warn" | "crit" | "neutral"> = {
   ACTIVE: "ok",
   UNSUBSCRIBED: "warn",
   BLOCKED: "crit",
+  PAUSED: "neutral",
 };
+const statusLabel = (s: string) => `${s.charAt(0)}${s.slice(1).toLowerCase()}`;
+
+/** The contact's state for the scheduled template: Sent / Failed / Skipped / Sending / Pending. */
+function ScheduleState({ c }: { c: WContact }) {
+  const s = c.scheduleStatus;
+  if (s === undefined) {
+    return (
+      <span className="text-slate-400" title="Save a schedule (with a template) first">
+        —
+      </span>
+    );
+  }
+  if (c.lastResult?.duplicate) return <Badge tone="warn">Skipped (duplicate)</Badge>;
+  if (!s) {
+    return c.status === "ACTIVE" ? (
+      <Badge tone="accent">Pending</Badge>
+    ) : (
+      <span className="text-slate-400" title="Only active contacts are sent to">
+        —
+      </span>
+    );
+  }
+  const map: Record<string, { label: string; tone: BadgeTone }> = {
+    sent: { label: "Sent", tone: "ok" },
+    failed: { label: "Failed", tone: "crit" },
+    skipped: { label: "Skipped", tone: "warn" },
+    sending: { label: "Sending", tone: "accent" },
+  };
+  const m = map[s.status] ?? { label: s.status, tone: "neutral" as BadgeTone };
+  const title = s.status === "sent" && s.sentAt ? `Sent ${new Date(s.sentAt).toLocaleString()}` : (s.error ?? undefined);
+  return (
+    <span title={title}>
+      <Badge tone={m.tone}>{m.label}</Badge>
+    </span>
+  );
+}
+
+/** Loading rows shaped like the table (checkbox, phone, name, …). */
+function TableSkeleton({ cols }: { cols: number }) {
+  return (
+    <div className="rounded-xl border border-line/70 bg-surface shadow-card" role="status" aria-label="Loading contacts">
+      {Array.from({ length: 6 }).map((_, r) => (
+        <div key={r} className="flex h-14 items-center gap-4 border-b border-line-subtle px-4 last:border-0">
+          {Array.from({ length: cols }).map((__, c) => (
+            <Skeleton key={c} className={c === 0 ? "h-4 w-4" : "h-3.5 flex-1"} />
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
 
 /** Required, and valid for its country (shared PhoneInput rules; +91 = 10-digit mobile). */
 const phoneOk = (s: string) => phoneInputOk(s, true);
@@ -92,6 +153,8 @@ export function WhatsAppContactsPage() {
   const qc = useQueryClient();
   const confirm = useConfirm();
   const config = useWhatsAppConfig();
+  const scheduleOn = useScheduleOn("whatsapp");
+  const STATUSES = statusesFor(scheduleOn);
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
   const [page, setPage] = useState(1);
@@ -123,7 +186,8 @@ export function WhatsAppContactsPage() {
   }, [selectedIds]);
 
   const items = query.data?.items ?? [];
-  const selectableIds = items.filter((c) => c.status === "ACTIVE").map((c) => c.id);
+  // Active contacts can be sent to or paused; paused ones can be resumed (or deleted).
+  const selectableIds = items.filter((c) => c.status === "ACTIVE" || c.status === "PAUSED").map((c) => c.id);
   const selectedOnPage = selectableIds.filter((id) => selectedIds.has(id));
   const allSelected = selectableIds.length > 0 && selectedOnPage.length === selectableIds.length;
 
@@ -168,6 +232,21 @@ export function WhatsAppContactsPage() {
       return qc.invalidateQueries({ queryKey: ["whatsapp-contacts"] });
     },
     onError: (err) => toast.fromError(err, "Couldn't delete the selected contacts"),
+  });
+
+  // "Pause contact" / "Resume" (scheduled sending on): ACTIVE ↔ PAUSED for the ticked rows on this page.
+  const pauseIds = items.filter((c) => selectedIds.has(c.id) && c.status === "ACTIVE").map((c) => c.id);
+  const resumeIds = items.filter((c) => selectedIds.has(c.id) && c.status === "PAUSED").map((c) => c.id);
+  const bulkPause = useMutation({
+    mutationFn: ({ ids, paused }: { ids: string[]; paused: boolean }) =>
+      api<{ updated: number }>("/api/whatsapp/contacts/bulk-pause", { method: "POST", json: { ids, paused }, notify: false }),
+    onSuccess: (r, { paused }) => {
+      setSelectedIds(new Set());
+      toast.success(`${r.updated} contact${r.updated === 1 ? "" : "s"} ${paused ? "paused" : "resumed"}`);
+      void qc.invalidateQueries({ queryKey: ["send-schedule", "whatsapp"] });
+      return qc.invalidateQueries({ queryKey: ["whatsapp-contacts"] });
+    },
+    onError: (err) => toast.fromError(err, "Couldn't change the selected contacts"),
   });
 
   async function deleteSelected() {
@@ -258,6 +337,7 @@ export function WhatsAppContactsPage() {
       />
       <SectionHardStopStatus section="WHATSAPP" />
       <SendScheduleCard channel="whatsapp" />
+      <SendScheduleStatsRow channel="whatsapp" />
 
       {importMut.isPending && <div className="mb-3 text-sm text-slate-550">Uploading file…</div>}
       {importMut.error && (
@@ -348,6 +428,22 @@ export function WhatsAppContactsPage() {
             title: configured ? "Send a template to the selected active contacts" : WHATSAPP_NOT_CONFIGURED_HINT,
             onClick: openSend,
           },
+          scheduleOn &&
+            pauseIds.length > 0 && {
+              label: `Pause (${pauseIds.length})`,
+              icon: Pause,
+              disabled: bulkPause.isPending,
+              title: "Pause the selected contacts: no WhatsApp message (scheduled or manual) until resumed",
+              onClick: () => bulkPause.mutate({ ids: pauseIds, paused: true }),
+            },
+          scheduleOn &&
+            resumeIds.length > 0 && {
+              label: `Resume (${resumeIds.length})`,
+              icon: Play,
+              disabled: bulkPause.isPending,
+              title: "Make the selected paused contacts active again",
+              onClick: () => bulkPause.mutate({ ids: resumeIds, paused: false }),
+            },
           bulkDeleteIds.length > 0 && {
             label: `Delete (${bulkDeleteIds.length})`,
             icon: Trash2,
@@ -360,12 +456,17 @@ export function WhatsAppContactsPage() {
       />
 
       {query.isLoading ? (
-        <Spinner />
+        <TableSkeleton cols={scheduleOn ? 9 : 7} />
       ) : query.error ? (
         <ErrorNote error={query.error} />
+      ) : items.length === 0 ? (
+        <EmptyState title={search || status ? "No contacts match" : "No WhatsApp contacts yet"}>
+          {search || status ? "Try another search or status." : "Import a .csv or .xlsx file, or add a contact by hand."}
+        </EmptyState>
       ) : (
         <>
           <Table
+            stickyHeader={scheduleOn}
             head={[
               <input
                 key="all"
@@ -383,21 +484,23 @@ export function WhatsAppContactsPage() {
               "Name",
               "Business",
               "Status",
+              ...(scheduleOn ? ["Schedule"] : []),
               "Last result",
+              ...(scheduleOn ? ["Last sent"] : []),
               "Added",
               "",
             ]}
           >
             {items.map((c) => (
-              <tr key={c.id} className={TABLE_ROW}>
+              <tr key={c.id} className={`${TABLE_ROW}${selectedIds.has(c.id) ? " bg-accent-soft/40" : ""}`}>
                 <td className="px-4 py-2.5">
                   <input
                     type="checkbox"
                     className="align-middle"
                     aria-label={`Select ${c.phone}`}
                     checked={selectedIds.has(c.id)}
-                    disabled={c.status !== "ACTIVE"}
-                    title={c.status === "ACTIVE" ? undefined : "Contact is not active"}
+                    disabled={c.status !== "ACTIVE" && c.status !== "PAUSED"}
+                    title={c.status === "ACTIVE" || c.status === "PAUSED" ? undefined : "Contact is not active"}
                     onChange={(e) => toggleOne(c.id, e.target.checked)}
                   />
                 </td>
@@ -407,11 +510,21 @@ export function WhatsAppContactsPage() {
                 </td>
                 <td className="px-4 py-2.5">{c.businessName || "—"}</td>
                 <td className="px-4 py-2.5">
-                  <Badge tone={statusTone[c.status] ?? "neutral"}>{c.status}</Badge>
+                  <Badge tone={statusTone[c.status] ?? "neutral"}>{scheduleOn ? statusLabel(c.status) : c.status}</Badge>
                 </td>
+                {scheduleOn && (
+                  <td className="px-4 py-2.5">
+                    <ScheduleState c={c} />
+                  </td>
+                )}
                 <td className="px-4 py-2.5">
                   <LastResult r={c.lastResult} />
                 </td>
+                {scheduleOn && (
+                  <td className="whitespace-nowrap px-4 py-2.5 text-slate-550">
+                    {c.lastSentAt ? new Date(c.lastSentAt).toLocaleDateString() : "—"}
+                  </td>
+                )}
                 <td className="px-4 py-2.5 text-slate-550">
                   {new Date(c.createdAt).toLocaleDateString()}
                 </td>
@@ -581,6 +694,8 @@ function EditContactModal({ contact, onClose }: { contact: WContact | null; onCl
 
 function EditContactForm({ contact, onClose }: { contact: WContact; onClose: () => void }) {
   const qc = useQueryClient();
+  // PAUSED only while scheduled sending is on (or when this contact already is paused).
+  const STATUSES = statusesFor(useScheduleOn("whatsapp") || contact.status === "PAUSED");
   const [form, setForm] = useState({
     phone: contact.phone,
     firstName: contact.firstName ?? "",

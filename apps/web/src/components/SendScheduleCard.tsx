@@ -1,14 +1,28 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarClock } from "lucide-react";
+import { CalendarClock, Pause, Play } from "lucide-react";
 import {
   AI_CALL_LANGUAGE_NAMES,
-  buildSendScheduleCron,
   callLanguageOfChannel,
-  describeSendSchedule,
+  formatNextRun,
+  frequencyPhrase,
+  nextScheduleWindow,
   SEND_SCHEDULE_DEFAULT_END,
+  SEND_SCHEDULE_DEFAULT_GAP_MAX,
+  SEND_SCHEDULE_DEFAULT_GAP_MIN,
+  SEND_SCHEDULE_DEFAULT_LIMIT,
   SEND_SCHEDULE_DEFAULT_START,
+  SEND_SCHEDULE_DEFAULT_TIMEZONE,
+  SEND_SCHEDULE_GAP_CEILING,
+  SEND_SCHEDULE_GAP_FLOOR,
+  SEND_SCHEDULE_LIMIT_CHIPS,
+  SEND_SCHEDULE_LIMIT_MAX,
+  SEND_SCHEDULE_LIMIT_MIN,
+  timezoneLabel,
+  windowFit,
+  windowLengthMinutes,
+  windowPhrase,
   WEEKDAYS,
   type SendScheduleChannel,
   type SendScheduleConfig,
@@ -16,29 +30,31 @@ import {
   type SendScheduleFrequency,
   type SendScheduleInput,
   type SendScheduleRunView,
+  type SendScheduleStats,
 } from "@dispatch/shared";
 import { api } from "../lib/api";
 import { callFlowsHidden, useAiCallsConfig } from "../lib/aiCalls";
 import { useCallFlows } from "../lib/callFlows";
-import { Switch } from "./Switch";
-import { Badge, ErrorNote, Table, type BadgeTone } from "./ui";
+import { Badge, ErrorNote, Skeleton, Table, type BadgeTone } from "./ui";
 
 const CONFIG_QUERY = ["send-schedule", "config"];
 const viewQuery = (channel: SendScheduleChannel) => ["send-schedule", channel];
 
-interface ScheduleView {
+export interface ScheduleView {
   schedule: SendScheduleConfig | null;
   nextRunAt: string | null;
   pendingNow: number | null;
   runs: SendScheduleRunView[];
+  stats: SendScheduleStats | null;
   defaultTimezone: string;
 }
 
 const RUN_STATUS: Record<string, { label: string; tone: BadgeTone }> = {
   running: { label: "Running", tone: "accent" },
   done: { label: "Done", tone: "ok" },
+  stopped_limit: { label: "Stopped: limit reached", tone: "ok" },
   stopped_window: { label: "Stopped: window ended", tone: "warn" },
-  stopped_disabled: { label: "Stopped: switched off", tone: "warn" },
+  stopped_disabled: { label: "Stopped: paused", tone: "warn" },
   stopped_daily_cap: { label: "Stopped: daily cap", tone: "warn" },
   cancelled: { label: "Cancelled", tone: "warn" },
   nothing_to_do: { label: "Nothing new", tone: "neutral" },
@@ -47,31 +63,138 @@ const RUN_STATUS: Record<string, { label: string; tone: BadgeTone }> = {
   failed: { label: "Failed", tone: "crit" },
 };
 
+/** stopReason → "stopped by: …" words. */
+const STOP_REASON: Record<string, string> = {
+  limit: "limit",
+  deadline: "end time",
+  completed: "all sent",
+  paused: "paused",
+  cancelled: "cancelled",
+  daily_cap: "daily cap",
+  failed: "error",
+  nothing_to_do: "nothing new",
+  not_started: "not started",
+  overlap: "previous run still going",
+};
+
+/** The flags (which channels have scheduling on). Shared by the card, the stats row and the pages. */
+export function useSendScheduleFlags() {
+  return useQuery({
+    queryKey: CONFIG_QUERY,
+    queryFn: () => api<SendScheduleFlags>("/api/send-schedule/config"),
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+}
+
+function flagOf(channel: SendScheduleChannel): keyof SendScheduleFlags {
+  return channel === "email" ? "email" : channel === "whatsapp" ? "whatsapp" : "calls";
+}
+
+/** True once the API says this channel's scheduling is on. */
+export function useScheduleOn(channel: SendScheduleChannel): boolean {
+  return useSendScheduleFlags().data?.[flagOf(channel)] === true;
+}
+
+function useScheduleView(channel: SendScheduleChannel, enabled: boolean) {
+  return useQuery({
+    queryKey: viewQuery(channel),
+    queryFn: () => api<ScheduleView>(`/api/send-schedule/${channel}`),
+    enabled,
+    // Faster while a run is going, so the progress bar moves.
+    refetchInterval: (q) => (q.state.data?.runs.some((r) => r.status === "running") ? 5_000 : 30_000),
+  });
+}
+
+/** Ticks every `ms` (for countdowns). */
+function useNow(ms = 1000): Date {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const t = setInterval(() => setNow(new Date()), ms);
+    return () => clearInterval(t);
+  }, [ms]);
+  return now;
+}
+
+/** 3725 s → "1h 02m 05s"; "<1 min" pieces trimmed for long waits ("3d 4h"). */
+function countdown(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${String(m).padStart(2, "0")}m ${String(sec).padStart(2, "0")}s`;
+  return `${m}m ${String(sec).padStart(2, "0")}s`;
+}
+
+function clock(iso: string, tz: string): string {
+  try {
+    return new Date(iso).toLocaleTimeString("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" });
+  } catch {
+    return new Date(iso).toLocaleTimeString();
+  }
+}
+
 function when(iso: string | null): string {
   return iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "—";
 }
 
-function emptyForm(tz: string, isCalls: boolean): SendScheduleInput {
+function isWhatsApp(channel: SendScheduleChannel) {
+  return channel === "whatsapp";
+}
+
+function emptyForm(channel: SendScheduleChannel): SendScheduleInput {
+  const wa = isWhatsApp(channel);
   return {
     frequency: "daily",
     daysOfWeek: [1, 2, 3, 4, 5],
     dayOfMonth: 1,
     windowStart: SEND_SCHEDULE_DEFAULT_START,
     windowEnd: SEND_SCHEDULE_DEFAULT_END,
-    timezone: tz,
+    timezone: SEND_SCHEDULE_DEFAULT_TIMEZONE,
     templateId: "",
     listId: null,
-    gapSeconds: isCalls ? 30 : null,
+    gapSeconds: channel.startsWith("calls-") ? 30 : null,
+    contactsPerRun: wa ? SEND_SCHEDULE_DEFAULT_LIMIT : null,
+    gapMinSeconds: wa ? SEND_SCHEDULE_DEFAULT_GAP_MIN : null,
+    gapMaxSeconds: wa ? SEND_SCHEDULE_DEFAULT_GAP_MAX : null,
+  };
+}
+
+/** The form for a saved schedule (a WhatsApp one saved before the limit existed gets the defaults). */
+function formFromSaved(channel: SendScheduleChannel, saved: SendScheduleConfig): SendScheduleInput {
+  const base = emptyForm(channel);
+  return {
+    ...base,
+    frequency: saved.frequency,
+    daysOfWeek: saved.daysOfWeek.length ? saved.daysOfWeek : base.daysOfWeek,
+    dayOfMonth: saved.dayOfMonth ?? 1,
+    windowStart: saved.windowStart,
+    windowEnd: saved.windowEnd,
+    timezone: saved.timezone,
+    templateId: saved.templateId,
+    listId: saved.listId,
+    gapSeconds: saved.gapSeconds ?? base.gapSeconds,
+    contactsPerRun: saved.contactsPerRun ?? base.contactsPerRun,
+    gapMinSeconds: saved.gapMinSeconds ?? base.gapMinSeconds,
+    gapMaxSeconds: saved.gapMaxSeconds ?? base.gapMaxSeconds,
   };
 }
 
 /** Per channel: what is sent and to whom, for the words on the card. */
 function wording(channel: SendScheduleChannel) {
   const lang = callLanguageOfChannel(channel);
-  if (channel === "email") return { what: "template", to: "the list's contacts", unit: "email", page: "/send-queue" };
-  if (channel === "whatsapp") return { what: "WhatsApp template", to: "all active WhatsApp contacts", unit: "message", page: "/send-queue" };
+  if (channel === "email") {
+    return { what: "template", field: "Email template", pick: "Pick an email template to start.", to: "the list's contacts", unit: "email", page: "/send-queue" };
+  }
+  if (channel === "whatsapp") {
+    return { what: "template", field: "WhatsApp template", pick: "Pick a WhatsApp template to start.", to: "active WhatsApp contacts", unit: "message", page: "/send-queue" };
+  }
   return {
     what: "call flow",
+    field: "Call flow (AI agent)",
+    pick: "Pick a call flow to start.",
     to: `the ${AI_CALL_LANGUAGE_NAMES[lang!]} customers still “Not called”`,
     unit: "call",
     page: lang === "en" ? "/ai-call-customers" : `/${lang}/ai-call-customers`,
@@ -79,22 +202,46 @@ function wording(channel: SendScheduleChannel) {
 }
 
 /**
- * "Scheduled sending" card. One per channel, each completely separate: email (Contacts), WhatsApp (WhatsApp
- * Contacts) and AI calls (each language's Voicecall Contact page). Renders nothing while that channel's .env switch
- * (ENABLE_SEND_SCHEDULE / ENABLE_WHATSAPP_SCHEDULE / ENABLE_CALL_SCHEDULE) is off, so the page is exactly as before.
- * Daily / Weekly / Monthly, a start and an end time, what to send, Save & Start, then an Enable/Disable switch and
- * the run log. Sending happens in the worker; this card only saves and shows.
+ * The window the next run happens in. An open window whose run has already happened (it finished, hit its limit, …)
+ * doesn't run again, so the next one is the following window.
  */
-export function SendScheduleCard({ channel }: { channel: SendScheduleChannel }) {
-  const config = useQuery({
-    queryKey: CONFIG_QUERY,
-    queryFn: () => api<SendScheduleFlags>("/api/send-schedule/config"),
-    staleTime: 5 * 60_000,
-    retry: false,
-  });
-  const flag = channel === "email" ? "email" : channel === "whatsapp" ? "whatsapp" : "calls";
-  if (config.data?.[flag] !== true) return null;
-  return <SendScheduleBody channel={channel} />;
+function upcomingWindow(v: SendScheduleInput, runs: SendScheduleRunView[], now: Date) {
+  const w = nextScheduleWindow(v, now);
+  if (!w?.openNow) return w;
+  const ranAlready = runs.some(
+    (r) => r.status !== "running" && r.status !== "skipped_overlap" && new Date(r.startedAt).getTime() >= w.start.getTime() - 60_000,
+  );
+  return ranAlready ? nextScheduleWindow(v, new Date(w.end.getTime() + 1000)) : w;
+}
+
+/** "Every day, 8:00 AM–9:00 AM IST. Up to 50 contacts, one every 20–60 s. … Next run: Tomorrow 8:00 AM." */
+function summarySentence(
+  channel: SendScheduleChannel,
+  v: SendScheduleInput,
+  now: Date,
+  opts: { runs?: SendScheduleRunView[]; paused?: boolean } = {},
+): string {
+  const words = wording(channel);
+  const parts = [`${frequencyPhrase(v)}, ${windowPhrase(v)}.`];
+  if (isWhatsApp(channel)) {
+    parts.push(`Up to ${v.contactsPerRun ?? SEND_SCHEDULE_DEFAULT_LIMIT} contacts, one every ${v.gapMinSeconds ?? "?"}–${v.gapMaxSeconds ?? "?"} s.`);
+    parts.push("Contacts that already got this template are skipped.");
+  } else if (channel === "email") {
+    parts.push("One email at a time to the list's contacts, with the usual random gap.");
+    parts.push("Contacts that already got this template are skipped.");
+  } else {
+    parts.push(`One call at a time to ${words.to}, ${v.gapSeconds ?? 30} s between calls.`);
+    parts.push("Customers already called with this flow are skipped.");
+  }
+  const next = opts.paused ? null : upcomingWindow(v, opts.runs ?? [], now);
+  if (next) {
+    parts.push(
+      next.openNow
+        ? `Next run: now (the window is open until ${clock(next.end.toISOString(), v.timezone)}).`
+        : `Next run: ${formatNextRun(next.start, v.timezone, now)}.`,
+    );
+  }
+  return parts.join(" ");
 }
 
 type Option = { id: string | null; name: string };
@@ -132,31 +279,137 @@ function useWhatToSend(channel: SendScheduleChannel) {
   return { options, lists: lists.data?.items ?? [] };
 }
 
+/* ------------------------------------------------------------------ small pieces */
+
+/** Active (green) / Paused (grey) / Running now (blue, pulsing). */
+function StatusPill({ state }: { state: "active" | "paused" | "running" }) {
+  if (state === "running") {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-soft px-2.5 py-0.5 text-xs font-semibold text-accent-ink">
+        <span className="relative flex h-2 w-2" aria-hidden>
+          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-accent opacity-75" />
+          <span className="relative inline-flex h-2 w-2 rounded-full bg-accent" />
+        </span>
+        Running now
+      </span>
+    );
+  }
+  return state === "active" ? (
+    <span className="inline-flex items-center gap-1.5 rounded-full bg-ok-soft px-2.5 py-0.5 text-xs font-semibold text-ok">
+      <span className="h-2 w-2 rounded-full bg-ok" aria-hidden />
+      Active
+    </span>
+  ) : (
+    <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-muted px-2.5 py-0.5 text-xs font-semibold text-slate-550">
+      <span className="h-2 w-2 rounded-full bg-slate-400" aria-hidden />
+      Paused
+    </span>
+  );
+}
+
+function ProgressBar({ done, total, label }: { done: number; total: number; label: string }) {
+  const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+  return (
+    <div>
+      <div className="mb-1 flex justify-between text-xs text-slate-550">
+        <span>{label}</span>
+        <span>{pct}%</span>
+      </div>
+      <div
+        className="h-2 overflow-hidden rounded-full bg-surface-muted"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={total}
+        aria-valuenow={done}
+        aria-label={label}
+      >
+        <div className="h-full rounded-full bg-accent transition-[width] duration-500" style={{ width: `${pct}%` }} />
+      </div>
+    </div>
+  );
+}
+
+function Field({ label, htmlFor, children, error, hint }: { label: string; htmlFor?: string; children: ReactNode; error?: string | null; hint?: ReactNode }) {
+  return (
+    <div>
+      {htmlFor ? (
+        <label className="label" htmlFor={htmlFor}>
+          {label}
+        </label>
+      ) : (
+        <span className="label">{label}</span>
+      )}
+      {children}
+      {error ? (
+        <p className="mt-1 text-xs text-crit" role="alert">
+          {error}
+        </p>
+      ) : hint ? (
+        <p className="mt-1 text-xs text-slate-550">{hint}</p>
+      ) : null}
+    </div>
+  );
+}
+
+function Chip({ on, onClick, children, title }: { on: boolean; onClick: () => void; children: ReactNode; title?: string }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      title={title}
+      onClick={onClick}
+      className={`min-w-[2.75rem] rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+        on ? "border-accent bg-accent text-white" : "border-line bg-surface text-ink hover:bg-surface-muted"
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
+
+/** "Last run: 8:00–8:41 AM · 50 sent, 0 failed · stopped by: limit". */
+function lastRunLine(r: SendScheduleRunView, tz: string, isCalls: boolean): string {
+  const from = clock(r.startedAt, tz);
+  const to = r.endedAt ? clock(r.endedAt, tz) : from;
+  const span = to === from ? from : `${from}–${to}`;
+  const day = new Date(r.startedAt).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  const counts = isCalls ? `${r.sent} answered, ${r.failed} not reached` : `${r.sent} sent, ${r.failed} failed`;
+  const skipped = r.skipped ? `, ${r.skipped} skipped` : "";
+  const by = r.stopReason ? ` · stopped by: ${STOP_REASON[r.stopReason] ?? r.stopReason}` : "";
+  return `Last run (${day}): ${span} · ${counts}${skipped}${by}`;
+}
+
+/* ------------------------------------------------------------------ the card */
+
+/**
+ * "Scheduled sending" card. One per channel, each completely separate: email (Contacts), WhatsApp (WhatsApp
+ * Contacts) and AI calls (each language's Voicecall Contact page). Renders nothing while that channel's .env switch
+ * (ENABLE_SEND_SCHEDULE / ENABLE_WHATSAPP_SCHEDULE / ENABLE_CALL_SCHEDULE) is off, so the page is exactly as before.
+ * Sending happens in the worker; this card only saves and shows.
+ */
+export function SendScheduleCard({ channel }: { channel: SendScheduleChannel }) {
+  if (!useScheduleOn(channel)) return null;
+  return <SendScheduleBody channel={channel} />;
+}
+
 function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
   const qc = useQueryClient();
   const isCalls = channel.startsWith("calls-");
+  const wa = isWhatsApp(channel);
   const words = wording(channel);
-  const view = useQuery({
-    queryKey: viewQuery(channel),
-    queryFn: () => api<ScheduleView>(`/api/send-schedule/${channel}`),
-    refetchInterval: 30_000,
-  });
+  const view = useScheduleView(channel, true);
   const { options, lists } = useWhatToSend(channel);
+  const now = useNow(30_000);
 
   const saved = view.data?.schedule ?? null;
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState<SendScheduleInput | null>(null);
 
-  // Fill the form once the saved schedule (or the server's time zone) is known.
+  // Fill the form once the saved schedule is known.
   useEffect(() => {
     if (!view.data || form) return;
-    const base = emptyForm(saved?.timezone ?? view.data.defaultTimezone, isCalls);
-    setForm(
-      saved
-        ? { ...base, ...saved, daysOfWeek: saved.daysOfWeek.length ? saved.daysOfWeek : base.daysOfWeek, dayOfMonth: saved.dayOfMonth ?? 1 }
-        : base,
-    );
-  }, [view.data, saved, form, isCalls]);
+    setForm(saved ? formFromSaved(channel, saved) : emptyForm(channel));
+  }, [view.data, saved, form, channel]);
 
   const save = useMutation({
     mutationFn: (body: SendScheduleInput) =>
@@ -171,17 +424,23 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
       api<{ schedule: SendScheduleConfig }>(`/api/send-schedule/${channel}/enabled`, {
         method: "PUT",
         json: { on },
-        notify: on ? "Scheduled sending is on" : "Scheduled sending is off",
+        notify: on ? "Schedule resumed" : "Schedule paused",
       }),
     onSuccess: () => void qc.invalidateQueries({ queryKey: viewQuery(channel) }),
   });
 
   if (view.isLoading || (!form && !view.error)) {
-    return <section className="card mb-4 p-4 text-sm text-slate-550">Loading schedule…</section>;
+    return (
+      <section className="card mb-4 space-y-3" aria-busy="true" aria-label="Loading schedule">
+        <Skeleton className="h-5 w-48" />
+        <Skeleton className="h-4 w-full max-w-xl" />
+        <Skeleton className="h-4 w-2/3 max-w-md" />
+      </section>
+    );
   }
   if (view.error || !view.data || !form) {
     return (
-      <section className="card mb-4 p-4">
+      <section className="card mb-4">
         <ErrorNote error={view.error} />
       </section>
     );
@@ -190,231 +449,435 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
   const v = view.data;
   const set = (patch: Partial<SendScheduleInput>) => setForm({ ...form, ...patch });
   const showForm = editing || !saved;
-  const tzOptions = [...new Set([v.defaultTimezone, "Asia/Kolkata", "UTC", form.timezone])];
+  const tz = saved?.timezone ?? form.timezone;
+  const tzOptions = [...new Set([SEND_SCHEDULE_DEFAULT_TIMEZONE, "UTC", v.defaultTimezone, form.timezone])];
   const optionName = (id: string | null) => options.find((o) => o.id === id)?.name;
   const listName = lists.find((l) => l.id === saved?.listId)?.name;
   const running = v.runs.find((r) => r.status === "running");
+  const lastRun = v.runs.find((r) => r.status !== "running" && r.status !== "skipped_overlap");
+  const state: "active" | "paused" | "running" = running ? "running" : saved?.enabled ? "active" : "paused";
   // The form's select uses "" for "nothing picked" and "__default" for the English default agent (null).
   const selectValue = form.templateId === null ? "__default" : form.templateId;
 
+  // Inline checks; Save & Start stays disabled until they pass.
+  const templateError = form.templateId === "" ? words.pick : null;
+  const listError = channel === "email" && !form.listId ? "Pick a list to send to." : null;
+  const daysError = form.frequency === "weekly" && form.daysOfWeek.length === 0 ? "Pick at least one day." : null;
+  const timeError = form.windowStart === form.windowEnd ? "The end time must differ from the start time." : null;
+  const limit = form.contactsPerRun ?? 0;
+  const limitError =
+    wa && (!Number.isInteger(limit) || limit < SEND_SCHEDULE_LIMIT_MIN || limit > SEND_SCHEDULE_LIMIT_MAX)
+      ? `Between ${SEND_SCHEDULE_LIMIT_MIN} and ${SEND_SCHEDULE_LIMIT_MAX}.`
+      : null;
+  const gMin = form.gapMinSeconds ?? 0;
+  const gMax = form.gapMaxSeconds ?? 0;
+  const gapError = !wa
+    ? null
+    : !Number.isInteger(gMin) || !Number.isInteger(gMax) || gMin < SEND_SCHEDULE_GAP_FLOOR || gMax > SEND_SCHEDULE_GAP_CEILING
+      ? `Whole seconds, ${SEND_SCHEDULE_GAP_FLOOR}–${SEND_SCHEDULE_GAP_CEILING}.`
+      : gMin > gMax
+        ? "The maximum must be at least the minimum."
+        : null;
+  const blocked = !!(templateError || listError || daysError || timeError || limitError || gapError);
+  const fit = wa && !limitError && !gapError ? windowFit(limit, gMin, gMax, windowLengthMinutes(form.windowStart, form.windowEnd)) : null;
+  const domOptions = [...new Set([...Array.from({ length: 28 }, (_, i) => i + 1), form.dayOfMonth ?? 1])].sort((a, b) => a - b);
+
   return (
-    <section className="card mb-4 space-y-4 p-4">
+    <section className="card mb-4 space-y-4">
+      {/* Header: title, status pill, Pause / Resume + Edit. */}
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="space-y-1">
-          <h2 className="flex items-center gap-2 font-semibold text-ink">
+        <div className="min-w-0 space-y-1">
+          <h2 className="flex flex-wrap items-center gap-2 font-semibold text-ink">
             <CalendarClock size={18} aria-hidden /> Scheduled {isCalls ? "calls" : "sending"}
-            {saved && <Badge tone={saved.enabled ? "ok" : "neutral"}>{saved.enabled ? "On" : "Off"}</Badge>}
+            {saved && <StatusPill state={state} />}
           </h2>
-          {saved ? (
+          {saved && !showForm ? (
             <p className="text-sm text-slate-550">
-              {describeSendSchedule(saved)} ({saved.timezone}) · “{optionName(saved.templateId) ?? words.what}” to{" "}
-              {channel === "email" ? `list “${listName ?? "list"}”` : words.to}
-              {isCalls && saved.gapSeconds ? `, ${saved.gapSeconds} s between calls` : ""}
-              {saved.enabled && v.nextRunAt ? ` · next start ${when(v.nextRunAt)}` : ""}
-              {v.pendingNow != null ? ` · ${v.pendingNow} waiting` : ""}
+              “{optionName(saved.templateId) ?? words.what}”{channel === "email" ? ` to list “${listName ?? "list"}”` : ""} ·{" "}
+              {summarySentence(channel, formFromSaved(channel, saved), now, { runs: v.runs, paused: !saved.enabled })}
+              {!saved.enabled ? " Paused: no run starts until you resume." : ""}
             </p>
-          ) : (
+          ) : !saved ? (
             <p className="text-sm text-slate-550">
               Send automatically inside a time window. New {channel === "email" ? "contacts imported into the list" : isCalls ? "customers" : "contacts"} are
               picked up by the next run.
             </p>
-          )}
-          {running && (
-            <p className="text-sm text-ink">
-              Running now:{" "}
-              <Link className="underline" to={words.page}>
-                {isCalls ? "see the call run" : "see Send Queue"}
-              </Link>
-              , stops at {when(running.windowEndAt)}.
-            </p>
-          )}
+          ) : null}
         </div>
-        {saved && (
-          <div className="flex items-center gap-3">
-            <span className="text-sm text-slate-550">{saved.enabled ? "Enabled" : "Disabled"}</span>
-            <Switch on={saved.enabled} label="Scheduled sending on or off" disabled={toggle.isPending} onChange={(next) => toggle.mutate(next)} />
-            {!editing && (
-              <button type="button" className="btn-ghost" onClick={() => setEditing(true)}>
-                Edit schedule
-              </button>
-            )}
+        {saved && !showForm && (
+          <div className="flex flex-wrap items-center gap-2">
+            <PauseResume saved={saved} pending={toggle.isPending} onToggle={(on) => toggle.mutate(on)} />
+            <button type="button" className="btn-ghost" onClick={() => setEditing(true)}>
+              Edit schedule
+            </button>
           </div>
         )}
       </div>
       {toggle.error && <ErrorNote error={toggle.error} />}
 
+      {/* Running now: progress, or the last run's one-line result. */}
+      {running ? (
+        <div className="space-y-2 rounded-lg border border-accent/30 bg-accent-soft/40 p-3">
+          {running.progress ? (
+            <ProgressBar
+              done={running.progress.sent + running.progress.failed}
+              total={running.progress.toSend}
+              label={`${running.progress.sent} / ${running.progress.toSend} sent${running.progress.failed ? ` · ${running.progress.failed} failed` : ""}${
+                running.runLimit ? ` (limit ${running.runLimit})` : ""
+              }`}
+            />
+          ) : null}
+          <p className="text-sm text-ink">
+            Running since {clock(running.startedAt, tz)}, stops by {clock(running.windowEndAt, tz)} at the latest ·{" "}
+            <Link className="font-medium text-accent-ink underline" to={words.page}>
+              {isCalls ? "see the call run" : "see Send Queue"}
+            </Link>
+          </p>
+        </div>
+      ) : lastRun ? (
+        <p className="text-sm text-ink" title={lastRun.note ?? undefined}>
+          {lastRunLine(lastRun, tz, isCalls)}
+        </p>
+      ) : null}
+
       {showForm && (
         <form
-          className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3"
+          className="space-y-4"
           onSubmit={(e) => {
             e.preventDefault();
-            save.mutate(form);
+            if (!blocked) save.mutate(form);
           }}
         >
-          <div>
-            <label className="label" htmlFor={`sched-frequency-${channel}`}>Frequency</label>
-            <select
-              id={`sched-frequency-${channel}`}
-              className="input"
-              value={form.frequency}
-              onChange={(e) => set({ frequency: e.target.value as SendScheduleFrequency })}
-            >
-              <option value="daily">Daily</option>
-              <option value="weekly">Weekly</option>
-              <option value="monthly">Monthly</option>
-            </select>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <Field label="Frequency" htmlFor={`sched-frequency-${channel}`}>
+              <select
+                id={`sched-frequency-${channel}`}
+                className="input"
+                value={form.frequency}
+                onChange={(e) => set({ frequency: e.target.value as SendScheduleFrequency })}
+              >
+                <option value="daily">Daily</option>
+                <option value="weekly">Weekly</option>
+                <option value="monthly">Monthly</option>
+              </select>
+            </Field>
+
+            {form.frequency === "weekly" && (
+              <div className="sm:col-span-2 lg:col-span-3">
+                <Field label="Days of the week" error={daysError}>
+                  <div className="flex flex-wrap gap-2 pt-1" role="group" aria-label="Days of the week">
+                    {WEEKDAYS.map((d) => {
+                      const on = form.daysOfWeek.includes(d.value);
+                      return (
+                        <Chip
+                          key={d.value}
+                          on={on}
+                          title={d.label}
+                          onClick={() => set({ daysOfWeek: on ? form.daysOfWeek.filter((x) => x !== d.value) : [...form.daysOfWeek, d.value] })}
+                        >
+                          {d.short}
+                        </Chip>
+                      );
+                    })}
+                  </div>
+                </Field>
+              </div>
+            )}
+
+            {form.frequency === "monthly" && (
+              <Field
+                label="Day of the month"
+                htmlFor={`sched-dom-${channel}`}
+                hint={(form.dayOfMonth ?? 1) > 28 ? "Months without that day are skipped." : undefined}
+              >
+                <select id={`sched-dom-${channel}`} className="input" value={form.dayOfMonth ?? 1} onChange={(e) => set({ dayOfMonth: Number(e.target.value) })}>
+                  {domOptions.map((d) => (
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            )}
           </div>
 
-          {form.frequency === "weekly" && (
-            <div className="sm:col-span-2">
-              <span className="label">Days of the week</span>
-              <div className="flex flex-wrap gap-2" role="group" aria-label="Days of the week">
-                {WEEKDAYS.map((d) => {
-                  const on = form.daysOfWeek.includes(d.value);
-                  return (
-                    <button
-                      key={d.value}
-                      type="button"
-                      aria-pressed={on}
-                      title={d.label}
-                      className={on ? "btn-primary" : "btn-ghost"}
-                      onClick={() => set({ daysOfWeek: on ? form.daysOfWeek.filter((x) => x !== d.value) : [...form.daysOfWeek, d.value] })}
-                    >
-                      {d.short}
-                    </button>
-                  );
-                })}
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <Field label="Start time" htmlFor={`sched-start-${channel}`}>
+              <input id={`sched-start-${channel}`} className="input" type="time" required value={form.windowStart} onChange={(e) => set({ windowStart: e.target.value })} />
+            </Field>
+            <Field label="End time (hard stop)" htmlFor={`sched-end-${channel}`} error={timeError}>
+              <input id={`sched-end-${channel}`} className="input" type="time" required value={form.windowEnd} onChange={(e) => set({ windowEnd: e.target.value })} />
+            </Field>
+            <Field label="Time zone" htmlFor={`sched-tz-${channel}`}>
+              <select id={`sched-tz-${channel}`} className="input" value={form.timezone} onChange={(e) => set({ timezone: e.target.value })}>
+                {tzOptions.map((z) => (
+                  <option key={z} value={z}>
+                    {z === "Asia/Kolkata" ? "India (IST)" : `${z} (${timezoneLabel(z)})`}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="sm:col-span-1 lg:col-span-2">
+              <Field label={words.field} htmlFor={`sched-what-${channel}`} error={templateError}>
+                <select
+                  id={`sched-what-${channel}`}
+                  className="input"
+                  required
+                  aria-invalid={!!templateError}
+                  value={selectValue}
+                  onChange={(e) => set({ templateId: e.target.value === "__default" ? null : e.target.value })}
+                >
+                  <option value="">Select…</option>
+                  {options.map((o) => (
+                    <option key={o.id ?? "__default"} value={o.id ?? "__default"}>
+                      {o.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            </div>
+
+            {wa && (
+              <div className="sm:col-span-1 lg:col-span-2">
+                <Field label="Contacts per run" htmlFor={`sched-limit-${channel}`} error={limitError}>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      id={`sched-limit-${channel}`}
+                      className="input w-24"
+                      type="number"
+                      inputMode="numeric"
+                      min={SEND_SCHEDULE_LIMIT_MIN}
+                      max={SEND_SCHEDULE_LIMIT_MAX}
+                      value={Number.isNaN(limit) ? "" : limit}
+                      onChange={(e) => set({ contactsPerRun: e.target.value === "" ? Number.NaN : Number(e.target.value) })}
+                    />
+                    {SEND_SCHEDULE_LIMIT_CHIPS.map((n) => (
+                      <Chip key={n} on={limit === n} onClick={() => set({ contactsPerRun: n })}>
+                        {n}
+                      </Chip>
+                    ))}
+                  </div>
+                </Field>
+              </div>
+            )}
+
+            {channel === "email" && (
+              <Field label="List" htmlFor={`sched-list-${channel}`} error={listError}>
+                <select id={`sched-list-${channel}`} className="input" required value={form.listId ?? ""} onChange={(e) => set({ listId: e.target.value || null })}>
+                  <option value="">Select…</option>
+                  {lists.map((l) => (
+                    <option key={l.id} value={l.id}>
+                      {l.name} ({l._count.members})
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            )}
+
+            {isCalls && (
+              <Field label="Seconds between calls" htmlFor={`sched-gap-${channel}`}>
+                <input
+                  id={`sched-gap-${channel}`}
+                  className="input"
+                  type="number"
+                  min={5}
+                  max={3600}
+                  required
+                  value={form.gapSeconds ?? 30}
+                  onChange={(e) => set({ gapSeconds: Number(e.target.value) })}
+                />
+              </Field>
+            )}
+          </div>
+
+          {wa && (
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="sm:col-span-2">
+                <Field label="Random gap between messages (seconds)" error={gapError}>
+                  <div className="flex items-center gap-2">
+                    <input
+                      aria-label="Minimum gap in seconds"
+                      className="input w-24"
+                      type="number"
+                      inputMode="numeric"
+                      min={SEND_SCHEDULE_GAP_FLOOR}
+                      max={SEND_SCHEDULE_GAP_CEILING}
+                      value={Number.isNaN(gMin) ? "" : gMin}
+                      onChange={(e) => set({ gapMinSeconds: e.target.value === "" ? Number.NaN : Number(e.target.value) })}
+                    />
+                    <span className="text-sm text-slate-550">to</span>
+                    <input
+                      aria-label="Maximum gap in seconds"
+                      className="input w-24"
+                      type="number"
+                      inputMode="numeric"
+                      min={SEND_SCHEDULE_GAP_FLOOR}
+                      max={SEND_SCHEDULE_GAP_CEILING}
+                      value={Number.isNaN(gMax) ? "" : gMax}
+                      onChange={(e) => set({ gapMaxSeconds: e.target.value === "" ? Number.NaN : Number(e.target.value) })}
+                    />
+                    <span className="text-sm text-slate-550">s</span>
+                  </div>
+                </Field>
               </div>
             </div>
           )}
 
-          {form.frequency === "monthly" && (
-            <div>
-              <label className="label" htmlFor={`sched-dom-${channel}`}>Day of the month</label>
-              <select id={`sched-dom-${channel}`} className="input" value={form.dayOfMonth ?? 1} onChange={(e) => set({ dayOfMonth: Number(e.target.value) })}>
-                {Array.from({ length: 31 }, (_, i) => i + 1).map((d) => (
-                  <option key={d} value={d}>
-                    {d}
-                  </option>
-                ))}
-              </select>
-              {(form.dayOfMonth ?? 1) > 28 && <p className="mt-1 text-xs text-warn">Months without that day are skipped.</p>}
-            </div>
-          )}
-
-          <div>
-            <label className="label" htmlFor={`sched-start-${channel}`}>Start time</label>
-            <input id={`sched-start-${channel}`} className="input" type="time" required value={form.windowStart} onChange={(e) => set({ windowStart: e.target.value })} />
-          </div>
-          <div>
-            <label className="label" htmlFor={`sched-end-${channel}`}>End time (hard stop)</label>
-            <input id={`sched-end-${channel}`} className="input" type="time" required value={form.windowEnd} onChange={(e) => set({ windowEnd: e.target.value })} />
-          </div>
-          <div>
-            <label className="label" htmlFor={`sched-tz-${channel}`}>Time zone</label>
-            <select id={`sched-tz-${channel}`} className="input" value={form.timezone} onChange={(e) => set({ timezone: e.target.value })}>
-              {tzOptions.map((tz) => (
-                <option key={tz} value={tz}>
-                  {tz}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="label" htmlFor={`sched-what-${channel}`}>{isCalls ? "Call flow (AI agent)" : channel === "whatsapp" ? "WhatsApp template" : "Email template"}</label>
-            <select
-              id={`sched-what-${channel}`}
-              className="input"
-              required
-              value={selectValue}
-              onChange={(e) => set({ templateId: e.target.value === "__default" ? null : e.target.value })}
-            >
-              <option value="">Select…</option>
-              {options.map((o) => (
-                <option key={o.id ?? "__default"} value={o.id ?? "__default"}>
-                  {o.name}
-                </option>
-              ))}
-            </select>
-          </div>
-          {channel === "email" && (
-            <div>
-              <label className="label" htmlFor={`sched-list-${channel}`}>List</label>
-              <select id={`sched-list-${channel}`} className="input" required value={form.listId ?? ""} onChange={(e) => set({ listId: e.target.value || null })}>
-                <option value="">Select…</option>
-                {lists.map((l) => (
-                  <option key={l.id} value={l.id}>
-                    {l.name} ({l._count.members})
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-          {isCalls && (
-            <div>
-              <label className="label" htmlFor={`sched-gap-${channel}`}>Seconds between calls</label>
-              <input
-                id={`sched-gap-${channel}`}
-                className="input"
-                type="number"
-                min={5}
-                max={3600}
-                required
-                value={form.gapSeconds ?? 30}
-                onChange={(e) => set({ gapSeconds: Number(e.target.value) })}
-              />
-            </div>
-          )}
-
-          <div className="space-y-2 sm:col-span-2 lg:col-span-3">
+          {/* Live summary: what will happen with the settings as they are now. */}
+          <div className="space-y-2 rounded-lg border border-accent/25 bg-accent-soft/40 p-3 text-sm" aria-live="polite">
+            <p className="text-ink">{summarySentence(channel, form, now, { runs: v.runs })}</p>
+            {fit && (
+              <p className={fit.fits ? "text-ok" : "text-warn"}>
+                {limit} contacts at ~{fit.avgSeconds} s each needs ~{fit.needMinutes} min,{" "}
+                {fit.fits
+                  ? `fits in your ${fit.windowMinutes} min window.`
+                  : `more than your ${fit.windowMinutes} min window: about ${fit.fitCount} will be sent, the rest wait for the next run.`}
+              </p>
+            )}
             <p className="text-xs text-slate-550">
-              {describeSendSchedule(form)} · cron <code>{buildSendScheduleCron(form)}</code>. At the start time {words.to} that have not had
-              this {words.what} yet get one {words.unit} each, one at a time{isCalls ? " with the gap above" : " with the usual random gap"}. Before
-              each {words.unit} the clock is checked: at the end time it stops{isCalls ? " (a call already connected finishes)" : ""}, and the rest wait
-              for the next run. Nobody gets the same {words.what} twice from this schedule.
+              Before each {words.unit} the clock is checked: at the end time it stops{isCalls ? " (a call already connected finishes)" : ""}
+              {wa ? ", and it also stops once the contacts-per-run limit is reached, whichever comes first" : ""}. The rest wait for the next run.
             </p>
-            {save.error && <ErrorNote error={save.error} />}
-            <div className="flex gap-2">
-              <button type="submit" className="btn-primary" disabled={save.isPending}>
-                {save.isPending ? "Saving…" : "Save & Start"}
+          </div>
+
+          {save.error && <ErrorNote error={save.error} />}
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="submit" className="btn-primary" disabled={save.isPending || blocked} title={blocked ? "Fill in the fields marked in red first" : undefined}>
+              {save.isPending ? "Saving…" : "Save & Start"}
+            </button>
+            {saved && <PauseResume saved={saved} pending={toggle.isPending} onToggle={(on) => toggle.mutate(on)} />}
+            {saved && (
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => {
+                  setEditing(false);
+                  setForm(formFromSaved(channel, saved));
+                }}
+              >
+                Cancel
               </button>
-              {saved && (
-                <button type="button" className="btn-ghost" onClick={() => setEditing(false)}>
-                  Cancel
-                </button>
-              )}
-            </div>
+            )}
           </div>
         </form>
       )}
 
       {v.runs.length > 0 && (
-        <div>
-          <h3 className="mb-2 text-sm font-semibold text-ink">Recent runs</h3>
-          <Table head={["Started", "Ended", "Status", "Processed", isCalls ? "Answered" : "Sent", isCalls ? "Not reached" : "Failed", "Skipped", "Pending left", "Stopped by end time"]}>
-            {v.runs.map((r) => {
-              const s = RUN_STATUS[r.status] ?? { label: r.status, tone: "neutral" as BadgeTone };
-              return (
-                <tr key={r.id} title={r.note ?? undefined}>
-                  <td className="px-4 py-3">{when(r.startedAt)}</td>
-                  <td className="px-4 py-3">{when(r.endedAt)}</td>
-                  <td className="px-4 py-3">
-                    <Badge tone={s.tone}>{s.label}</Badge>
-                    {r.note && r.status !== "done" && <div className="mt-1 max-w-[18rem] text-xs text-slate-550">{r.note}</div>}
-                  </td>
-                  <td className="px-4 py-3">{r.processed}</td>
-                  <td className="px-4 py-3">{r.sent}</td>
-                  <td className="px-4 py-3">{r.failed}</td>
-                  <td className="px-4 py-3">{r.skipped}</td>
-                  <td className="px-4 py-3">{r.status === "running" ? "—" : r.pendingLeft}</td>
-                  <td className="px-4 py-3">{r.stoppedByDeadline ? "Yes" : "No"}</td>
-                </tr>
-              );
-            })}
-          </Table>
-        </div>
+        <details className="group">
+          <summary className="cursor-pointer select-none text-sm font-semibold text-ink">Run history ({v.runs.length})</summary>
+          <div className="mt-2">
+            <Table head={["Started", "Ended", "Status", isCalls ? "Answered" : "Sent", isCalls ? "Not reached" : "Failed", "Skipped", "Pending left", "Stopped by"]}>
+              {v.runs.map((r) => {
+                const s = RUN_STATUS[r.status] ?? { label: r.status, tone: "neutral" as BadgeTone };
+                return (
+                  <tr key={r.id} title={r.note ?? undefined}>
+                    <td className="px-4 py-3">{when(r.startedAt)}</td>
+                    <td className="px-4 py-3">{when(r.endedAt)}</td>
+                    <td className="px-4 py-3">
+                      <Badge tone={s.tone}>{s.label}</Badge>
+                      {r.note && r.status !== "done" && <div className="mt-1 max-w-[18rem] text-xs text-slate-550">{r.note}</div>}
+                    </td>
+                    <td className="px-4 py-3">{r.status === "running" && r.progress ? r.progress.sent : r.sent}</td>
+                    <td className="px-4 py-3">{r.status === "running" && r.progress ? r.progress.failed : r.failed}</td>
+                    <td className="px-4 py-3">{r.skipped}</td>
+                    <td className="px-4 py-3">{r.status === "running" ? "—" : r.pendingLeft}</td>
+                    <td className="px-4 py-3">{r.stopReason ? (STOP_REASON[r.stopReason] ?? r.stopReason) : r.status === "running" ? "—" : r.stoppedByDeadline ? "end time" : "—"}</td>
+                  </tr>
+                );
+              })}
+            </Table>
+          </div>
+        </details>
       )}
     </section>
+  );
+}
+
+function PauseResume({ saved, pending, onToggle }: { saved: SendScheduleConfig; pending: boolean; onToggle: (on: boolean) => void }) {
+  return saved.enabled ? (
+    <button
+      type="button"
+      className="btn-ghost inline-flex items-center gap-1.5"
+      disabled={pending}
+      title="No new run starts, and a run in progress stops before its next message"
+      onClick={() => onToggle(false)}
+    >
+      <Pause size={16} aria-hidden /> Pause
+    </button>
+  ) : (
+    <button type="button" className="btn-ghost inline-flex items-center gap-1.5" disabled={pending} title="Start running on schedule again" onClick={() => onToggle(true)}>
+      <Play size={16} aria-hidden /> Resume
+    </button>
+  );
+}
+
+/* ------------------------------------------------------------------ the stats row (above a page's contact table) */
+
+function StatCard({ label, value, sub }: { label: string; value: ReactNode; sub?: ReactNode }) {
+  return (
+    <div className="rounded-xl border border-line/70 bg-surface p-4 shadow-card">
+      <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-slate-550">{label}</div>
+      <div className="mt-1 text-2xl font-semibold tabular-nums text-ink">{value}</div>
+      {sub ? <div className="mt-0.5 text-xs text-slate-550">{sub}</div> : null}
+    </div>
+  );
+}
+
+/**
+ * Four small cards: total contacts, pending for the schedule's template, sent today, next run (with a countdown).
+ * Renders nothing unless that channel's scheduling is on. Shares the card's query, so it costs no extra request.
+ */
+export function SendScheduleStatsRow({ channel }: { channel: SendScheduleChannel }) {
+  const on = useScheduleOn(channel);
+  const view = useScheduleView(channel, on);
+  const now = useNow(1000);
+  if (!on) return null;
+  if (view.isLoading) {
+    return (
+      <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4" role="status" aria-label="Loading">
+        {Array.from({ length: 4 }).map((_, i) => (
+          <div key={i} className="rounded-xl border border-line/70 bg-surface p-4 shadow-card">
+            <Skeleton className="h-3 w-24" />
+            <Skeleton className="mt-3 h-7 w-16" />
+          </div>
+        ))}
+      </div>
+    );
+  }
+  const v = view.data;
+  if (!v) return null;
+  const s = v.schedule;
+  const running = v.runs.find((r) => r.status === "running");
+  const next = s ? upcomingWindow(s, v.runs, now) : null;
+  const fmt = (n: number | null | undefined) => (n == null ? "—" : n.toLocaleString());
+
+  let nextValue: ReactNode = "—";
+  let nextSub: ReactNode = s ? undefined : "Save a schedule first";
+  if (s && running) {
+    nextValue = <span className="text-accent-ink">Running now</span>;
+    nextSub = `ends in ${countdown(new Date(running.windowEndAt).getTime() - now.getTime())} at the latest`;
+  } else if (s && !s.enabled) {
+    nextValue = <span className="text-slate-550">Paused</span>;
+    nextSub = "Resume to run on schedule";
+  } else if (s && next) {
+    const start = next.openNow ? now : next.start;
+    nextValue = next.openNow ? "Starting…" : countdown(start.getTime() - now.getTime());
+    nextSub = next.openNow ? "the window is open now" : formatNextRun(next.start, s.timezone, now);
+  }
+
+  return (
+    <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <StatCard label="Total contacts" value={fmt(v.stats?.totalContacts)} />
+      <StatCard label="Pending for this template" value={fmt(v.pendingNow)} sub={s ? "not sent this template yet" : "Save a schedule first"} />
+      <StatCard
+        label="Sent today"
+        value={fmt(v.stats?.sentToday)}
+        sub={v.stats ? `${v.stats.scheduledSentToday.toLocaleString()} by the schedule · ${timezoneLabel(s?.timezone ?? SEND_SCHEDULE_DEFAULT_TIMEZONE)} day` : undefined}
+      />
+      <StatCard label="Next run" value={nextValue} sub={nextSub} />
+    </div>
   );
 }

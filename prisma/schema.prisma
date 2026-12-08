@@ -345,6 +345,7 @@ enum WhatsAppContactStatus {
   ACTIVE
   UNSUBSCRIBED
   BLOCKED
+  PAUSED // "Pause contact" (migration 0047): no WhatsApp message, scheduled or manual, until resumed
 }
 
 model WhatsAppContact {
@@ -1469,6 +1470,8 @@ model ScheduledSendRun {
   pendingLeft       Int       @default(0) // contacts still waiting for this channel's next run
   stoppedByDeadline Boolean   @default(false)
   note              String?   @db.VarChar(500)
+  stopReason        String?   @db.VarChar(16) // limit | deadline | completed | paused | cancelled | daily_cap | failed | nothing_to_do | not_started (migration 0047)
+  runLimit          Int? // "Contacts per run" this run started with; null = no limit (migration 0047)
 
   @@unique([channel, occurrenceKey])
   @@index([channel, status])

@@ -227,14 +227,32 @@ export function Tabs<T extends string>({
   );
 }
 
-export function Table({ head, children }: { head: ReactNode[]; children: ReactNode }) {
+export function Table({
+  head,
+  children,
+  stickyHeader = false,
+}: {
+  head: ReactNode[];
+  children: ReactNode;
+  /** The header stays on top while the rows scroll inside the card (max 70% of the screen tall). Off = as before. */
+  stickyHeader?: boolean;
+}) {
   return (
-    <div className="-mx-4 overflow-x-auto rounded-xl border-y border-line/70 bg-surface shadow-card sm:mx-0 sm:rounded-xl sm:border-x">
+    <div
+      className={`-mx-4 overflow-x-auto rounded-xl border-y border-line/70 bg-surface shadow-card sm:mx-0 sm:rounded-xl sm:border-x${
+        stickyHeader ? " scroll-thin max-h-[70vh] overflow-y-auto overscroll-contain" : ""
+      }`}
+    >
       <table className="table-soft w-full min-w-[44rem] text-sm">
         <thead>
           <tr className="border-b border-line text-left">
             {head.map((h, i) => (
-              <th key={i} className="px-4 py-3 text-xs font-semibold uppercase tracking-[0.06em] text-slate-550">
+              <th
+                key={i}
+                className={`px-4 py-3 text-xs font-semibold uppercase tracking-[0.06em] text-slate-550${
+                  stickyHeader ? " sticky top-0 z-10 shadow-[inset_0_-1px_0_rgb(var(--c-line))]" : ""
+                }`}
+              >
                 {h}
               </th>
             ))}

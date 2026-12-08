@@ -380,7 +380,7 @@ export const createApiKeyInput = z.object({
 
 /* ------------------------------------------------------------------ whatsapp (isolated from email) */
 
-export const whatsAppContactStatus = z.enum(["ACTIVE", "UNSUBSCRIBED", "BLOCKED"]);
+export const whatsAppContactStatus = z.enum(["ACTIVE", "UNSUBSCRIBED", "BLOCKED", "PAUSED"]); // PAUSED: migration 0047
 
 /**
  * WhatsApp "to" (recipient) phone: any formatting accepted on input, stored as

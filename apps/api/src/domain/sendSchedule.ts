@@ -28,12 +28,16 @@ import { Prisma, type ScheduledSendRun } from "@prisma/client";
 import {
   buildSendScheduleCron,
   callLanguageOfChannel,
+  SEND_SCHEDULE_DEFAULT_LIMIT,
+  SEND_SCHEDULE_DEFAULT_TIMEZONE,
   sendScheduleInputSchema,
+  stopReasonForStatus,
   windowLengthMinutes,
   type SendScheduleChannel,
   type SendScheduleConfig,
   type SendScheduleInput,
   type SendScheduleRunView,
+  type SendScheduleStats,
 } from "@dispatch/shared";
 import { env } from "../env.js";
 import { logger } from "../logger.js";
@@ -70,6 +74,10 @@ export interface ScheduleChannelAdapter {
   closeBatch(run: ScheduledSendRun, status: string, note: string | null): Promise<{ sent: number; failed: number; skipped: number }>;
   /** Contacts still waiting for this schedule. */
   pendingLeft(run: Pick<ScheduledSendRun, "channel" | "templateId" | "listId">): Promise<number>;
+  /** Optional: a running run's live counts for the card's progress bar. */
+  progress?(run: ScheduledSendRun): Promise<{ sent: number; failed: number; toSend: number } | null>;
+  /** Optional: the page's stats row (WhatsApp). */
+  stats?(cfg: SendScheduleConfig | null, timezone: string): Promise<SendScheduleStats>;
 }
 
 function adapterFor(channel: string): ScheduleChannelAdapter {
@@ -201,6 +209,7 @@ export async function saveSendSchedule(
   now = new Date(),
 ): Promise<SendScheduleConfig> {
   const input: SendScheduleInput = sendScheduleInputSchema.parse(raw);
+  const isWhatsApp = channel === "whatsapp";
   if (!isValidTimezone(input.timezone)) throw new SendScheduleError(`Unknown time zone "${input.timezone}"`);
   const cron = buildSendScheduleCron(input);
   cronParser.parseExpression(cron, { tz: input.timezone }); // throws on a bad expression
@@ -211,6 +220,10 @@ export async function saveSendSchedule(
     dayOfMonth: input.frequency === "monthly" ? input.dayOfMonth : null,
     listId: channel === "email" ? input.listId : null,
     gapSeconds: callLanguageOfChannel(channel) ? input.gapSeconds ?? 30 : null,
+    // WhatsApp only (migration 0047). Email and calls keep their own pacing, exactly as before.
+    contactsPerRun: isWhatsApp ? input.contactsPerRun ?? SEND_SCHEDULE_DEFAULT_LIMIT : null,
+    gapMinSeconds: isWhatsApp ? input.gapMinSeconds : null,
+    gapMaxSeconds: isWhatsApp ? input.gapMaxSeconds : null,
     cron,
     enabled: true,
     savedAt: now.toISOString(),
@@ -219,7 +232,20 @@ export async function saveSendSchedule(
   await adapterFor(channel).validate(channel, cfg);
   await setSetting(scheduleKey(channel), cfg);
   await resetCursor(channel, cfg, now);
-  logger.info({ channel, cron, timezone: cfg.timezone, windowStart: cfg.windowStart, windowEnd: cfg.windowEnd, savedBy }, "send schedule saved and started");
+  logger.info(
+    {
+      channel,
+      cron,
+      timezone: cfg.timezone,
+      windowStart: cfg.windowStart,
+      windowEnd: cfg.windowEnd,
+      contactsPerRun: cfg.contactsPerRun,
+      gapMinSeconds: cfg.gapMinSeconds,
+      gapMaxSeconds: cfg.gapMaxSeconds,
+      savedBy,
+    },
+    "send schedule saved and started",
+  );
   return cfg;
 }
 
@@ -341,6 +367,8 @@ export async function startScheduledRun(
         windowEndAt,
         endedAt: overlapping ? new Date() : null,
         note: overlapping ? "Not started: the previous run is still going" : null,
+        stopReason: overlapping ? "overlap" : null,
+        runLimit: channel === "whatsapp" ? (cfg.contactsPerRun ?? null) : null,
       },
     });
   } catch (err) {
@@ -362,7 +390,10 @@ export async function startScheduledRun(
 
 /** Close a run that never got a batch (nothing to do, not started, failed). */
 export async function endRunNow(runId: string, status: string, note: string): Promise<ScheduledSendRun> {
-  const run = await prisma.scheduledSendRun.update({ where: { id: runId }, data: { status, note: note.slice(0, 500), endedAt: new Date() } });
+  const run = await prisma.scheduledSendRun.update({
+    where: { id: runId },
+    data: { status, note: note.slice(0, 500), endedAt: new Date(), stopReason: stopReasonForStatus(status) },
+  });
   const pendingLeft = await adapterFor(run.channel).pendingLeft(run).catch(() => 0);
   const done = await prisma.scheduledSendRun.update({ where: { id: runId }, data: { pendingLeft } });
   logRunSummary(done);
@@ -382,6 +413,8 @@ function logRunSummary(run: ScheduledSendRun): void {
       skipped: run.skipped,
       pending_left: run.pendingLeft,
       stopped_by_deadline: run.stoppedByDeadline,
+      stop_reason: run.stopReason,
+      run_limit: run.runLimit,
       status: run.status,
       note: run.note,
     },
@@ -394,9 +427,18 @@ function logRunSummary(run: ScheduledSendRun): void {
  * written and the summary logged.
  */
 export async function finishScheduledRun(runId: string, status: string, note: string | null): Promise<ScheduledSendRun | null> {
+  // A run whose start was cut by "Contacts per run" (stopReason "limit" set at start) and that then sent everything
+  // it held ends as "Stopped: limit reached"; the end time or a pause reaching it first wins.
+  if (status === "done") {
+    const before = await prisma.scheduledSendRun.findUnique({ where: { id: runId }, select: { stopReason: true } });
+    if (before?.stopReason === "limit") {
+      status = "stopped_limit";
+      note = note ?? "Stopped: contacts-per-run limit reached — the rest wait for the next run";
+    }
+  }
   const { count } = await prisma.scheduledSendRun.updateMany({
     where: { id: runId, status: "running" },
-    data: { status, note, endedAt: new Date(), stoppedByDeadline: status === "stopped_window" },
+    data: { status, note, endedAt: new Date(), stoppedByDeadline: status === "stopped_window", stopReason: stopReasonForStatus(status) },
   });
   if (count === 0) return null; // already closed by another path
   const run = await prisma.scheduledSendRun.findUniqueOrThrow({ where: { id: runId } });
@@ -488,7 +530,7 @@ export async function sendScheduleTick(now = new Date()): Promise<void> {
 
 /* ------------------------------------------------------------------ what each page's card shows */
 
-function runView(r: ScheduledSendRun): SendScheduleRunView {
+function runView(r: ScheduledSendRun, progress: SendScheduleRunView["progress"] = null): SendScheduleRunView {
   return {
     id: r.id,
     status: r.status,
@@ -503,6 +545,9 @@ function runView(r: ScheduledSendRun): SendScheduleRunView {
     stoppedByDeadline: r.stoppedByDeadline,
     note: r.note,
     batchId: r.batchId,
+    stopReason: r.stopReason,
+    runLimit: r.runLimit,
+    progress,
   };
 }
 
@@ -523,5 +568,10 @@ export async function getSendScheduleView(channel: SendScheduleChannel, now = ne
       .pendingLeft({ channel, templateId: ledgerTemplateId(schedule), listId: schedule.listId })
       .catch(() => null);
   }
-  return { channel, schedule, nextRunAt, pendingNow, runs: runs.map(runView), defaultTimezone: defaultTimezone() };
+  const adapter = adapterFor(channel);
+  const views = await Promise.all(
+    runs.map(async (r) => runView(r, r.status === "running" && adapter.progress ? await adapter.progress(r).catch(() => null) : null)),
+  );
+  const stats = adapter.stats ? await adapter.stats(schedule, schedule?.timezone ?? SEND_SCHEDULE_DEFAULT_TIMEZONE).catch(() => null) : null;
+  return { channel, schedule, nextRunAt, pendingNow, runs: views, stats, defaultTimezone: defaultTimezone() };
 }
