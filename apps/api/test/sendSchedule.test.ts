@@ -130,7 +130,7 @@ describe("no duplicates", () => {
   });
 
   it("the skip message", () => {
-    expect(alreadyRunMessage(new Date("2026-12-07T02:30:00Z"), "Asia/Kolkata")).toMatch(/^This data was already run on 7 Dec 2026, 08:00\. Skipped\.$/);
+    expect(alreadyRunMessage(new Date("2026-12-07T02:30:00Z"), "Asia/Kolkata")).toBe("This data was already run on 7 Dec 2026, 8:00 AM. Skipped.");
   });
 });
 
@@ -220,5 +220,40 @@ describe("WhatsApp card upgrade (migration 0047)", () => {
     const n = nextScheduleWindow(v, afterMidnight)!;
     expect(n.openNow).toBe(true);
     expect(n.start.toISOString()).toBe("2026-12-08T17:30:00.000Z");
+  });
+});
+
+describe("calls per run + 12-hour times", () => {
+  it("calls per run: empty (null) = no limit; 1–500 only", async () => {
+    const { sendScheduleInputSchema: schema } = await import("@dispatch/shared");
+    const ok = (n: number | null) => schema.safeParse({ ...base, frequency: "daily", contactsPerRun: n }).success;
+    expect(ok(null)).toBe(true);
+    expect(ok(1)).toBe(true);
+    expect(ok(500)).toBe(true);
+    expect(ok(0)).toBe(false);
+    expect(ok(501)).toBe(false);
+    expect(ok(2.5)).toBe(false);
+  });
+
+  it("call fit hint: calls × (average call + gap)", async () => {
+    const { callWindowFit, formatDurationShort } = await import("@dispatch/shared");
+    expect(callWindowFit(20, 120, 30, 60)).toMatchObject({ perCallSeconds: 150, needMinutes: 50, fits: true });
+    expect(callWindowFit(30, 120, 30, 60)).toMatchObject({ needMinutes: 75, fits: false, fitCount: 24 });
+    expect(formatDurationShort(130)).toBe("2 min 10 s");
+    expect(formatDurationShort(120)).toBe("2 min");
+    expect(formatDurationShort(45)).toBe("45 s");
+  });
+
+  it("times are shown 12-hour; an end before the start is the next day", async () => {
+    const { windowPhrase, alreadyRunMessage } = await import("@dispatch/shared");
+    expect(windowPhrase({ windowStart: "08:00", windowEnd: "09:00", timezone: "Asia/Kolkata" })).toBe("8:00 AM–9:00 AM IST");
+    expect(windowPhrase({ windowStart: "22:00", windowEnd: "02:00", timezone: "Asia/Kolkata" })).toBe("10:00 PM–2:00 AM (next day) IST");
+    expect(describeSendSchedule({ ...base, frequency: "daily", windowStart: "13:30", windowEnd: "14:00" })).toContain("1:30 PM–2:00 PM");
+    expect(alreadyRunMessage("2026-12-08T09:15:00Z", "Asia/Kolkata")).toBe("This data was already run on 8 Dec 2026, 2:45 PM. Skipped.");
+  });
+
+  it("start = end is refused; an overnight window is allowed", () => {
+    expect(sendScheduleInputSchema.safeParse({ ...base, frequency: "daily", windowStart: "09:00", windowEnd: "09:00" }).success).toBe(false);
+    expect(sendScheduleInputSchema.safeParse({ ...base, frequency: "daily", windowStart: "22:00", windowEnd: "02:00" }).success).toBe(true);
   });
 });

@@ -90,6 +90,25 @@ async function syncCallLedger(sched: ScheduledSendRun, callRunId: string): Promi
   }
 }
 
+/**
+ * The average length (s) of this language's last 50 finished calls with a duration, for the card's fit hint.
+ * Null when there are none yet (the card then assumes 2 min).
+ */
+export async function averageCallSeconds(language: string): Promise<number | null> {
+  const rows = await prisma.$queryRaw<Array<{ avg: number | string | null }>>`
+    SELECT AVG(t.durationSec) AS avg FROM (
+      SELECT l.durationSec
+      FROM ai_call_customer_calls cc
+      JOIN ai_call_customers c ON c.id = cc.customerId
+      JOIN ai_call_logs l ON l.id = cc.logId
+      WHERE c.language = ${language} AND l.status = 'COMPLETED' AND l.durationSec > 0
+      ORDER BY l.startedAt DESC
+      LIMIT 50
+    ) t`;
+  const avg = rows[0]?.avg;
+  return avg == null ? null : Math.round(Number(avg));
+}
+
 export const callScheduleAdapter: ScheduleChannelAdapter = {
   async validate(channel, cfg) {
     const lang = languageOf(channel);
@@ -113,7 +132,12 @@ export const callScheduleAdapter: ScheduleChannelAdapter = {
       500,
       capLeft,
     );
-    const picked = pending.slice(0, room);
+    // "Calls per run": null = no limit (a schedule saved before the field, or the box left empty).
+    const limit = cfg.contactsPerRun ?? null;
+    const picked = pending.slice(0, limit == null ? room : Math.min(room, limit));
+    // The limit (not the window, the daily cap or the run maximum) left customers waiting: once these calls are
+    // done the run ends as "Stopped: limit reached". The end time still stops it first when it comes first.
+    const cutByLimit = limit != null && limit <= room && pending.length > limit;
     if (picked.length === 0) return endRunNow(run.id, "nothing_to_do", "No customers waiting to be called");
 
     const rows = picked.map((c) => ({ customerName: c.customerName, gender: c.gender, followUpDetail: c.followUpDetail, phone: c.phone }));
@@ -144,9 +168,12 @@ export const callScheduleAdapter: ScheduleChannelAdapter = {
       return endRunNow(run.id, "not_started", `Not started: ${err instanceof Error ? err.message : String(err)}`);
     }
     const callRunId = String(out.json.runId);
-    const linked = await prisma.scheduledSendRun.update({ where: { id: run.id }, data: { batchId: callRunId } });
+    const linked = await prisma.scheduledSendRun.update({
+      where: { id: run.id },
+      data: { batchId: callRunId, ...(cutByLimit ? { stopReason: "limit" } : {}) },
+    });
     logger.info(
-      { channel: run.channel, runId: run.id, callRunId, windowEndAt: run.windowEndAt.toISOString(), toCall: picked.length, waitingForLaterRuns: pending.length - picked.length },
+      { channel: run.channel, runId: run.id, callRunId, windowEndAt: run.windowEndAt.toISOString(), toCall: picked.length, callsPerRun: limit, waitingForLaterRuns: pending.length - picked.length },
       "scheduled run started",
     );
     return linked;
@@ -184,6 +211,10 @@ export const callScheduleAdapter: ScheduleChannelAdapter = {
 
   async pendingLeft(run) {
     return (await candidates(run.channel, run.templateId)).length;
+  },
+
+  async avgItemSeconds(channel) {
+    return averageCallSeconds(languageOf(channel));
   },
 };
 

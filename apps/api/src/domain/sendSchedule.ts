@@ -78,6 +78,8 @@ export interface ScheduleChannelAdapter {
   progress?(run: ScheduledSendRun): Promise<{ sent: number; failed: number; toSend: number } | null>;
   /** Optional: the page's stats row (WhatsApp). */
   stats?(cfg: SendScheduleConfig | null, timezone: string): Promise<SendScheduleStats>;
+  /** Optional: the average length of one item (calls: this language's recent finished calls), null = no data. */
+  avgItemSeconds?(channel: string): Promise<number | null>;
 }
 
 function adapterFor(channel: string): ScheduleChannelAdapter {
@@ -220,8 +222,13 @@ export async function saveSendSchedule(
     dayOfMonth: input.frequency === "monthly" ? input.dayOfMonth : null,
     listId: channel === "email" ? input.listId : null,
     gapSeconds: callLanguageOfChannel(channel) ? input.gapSeconds ?? 30 : null,
-    // WhatsApp only (migration 0047). Email and calls keep their own pacing, exactly as before.
-    contactsPerRun: isWhatsApp ? input.contactsPerRun ?? SEND_SCHEDULE_DEFAULT_LIMIT : null,
+    // WhatsApp: "Contacts per run" (migration 0047, default 50). Calls: "Calls per run", null = no limit (the card
+    // fills in 20 for a fresh schedule; a schedule saved before had none and keeps none). Email: none, as before.
+    contactsPerRun: isWhatsApp
+      ? input.contactsPerRun ?? SEND_SCHEDULE_DEFAULT_LIMIT
+      : callLanguageOfChannel(channel)
+        ? input.contactsPerRun ?? null
+        : null,
     gapMinSeconds: isWhatsApp ? input.gapMinSeconds : null,
     gapMaxSeconds: isWhatsApp ? input.gapMaxSeconds : null,
     cron,
@@ -368,7 +375,7 @@ export async function startScheduledRun(
         endedAt: overlapping ? new Date() : null,
         note: overlapping ? "Not started: the previous run is still going" : null,
         stopReason: overlapping ? "overlap" : null,
-        runLimit: channel === "whatsapp" ? (cfg.contactsPerRun ?? null) : null,
+        runLimit: channel === "email" ? null : (cfg.contactsPerRun ?? null), // WhatsApp contacts / calls per run
       },
     });
   } catch (err) {
@@ -430,10 +437,11 @@ export async function finishScheduledRun(runId: string, status: string, note: st
   // A run whose start was cut by "Contacts per run" (stopReason "limit" set at start) and that then sent everything
   // it held ends as "Stopped: limit reached"; the end time or a pause reaching it first wins.
   if (status === "done") {
-    const before = await prisma.scheduledSendRun.findUnique({ where: { id: runId }, select: { stopReason: true } });
+    const before = await prisma.scheduledSendRun.findUnique({ where: { id: runId }, select: { stopReason: true, channel: true } });
     if (before?.stopReason === "limit") {
       status = "stopped_limit";
-      note = note ?? "Stopped: contacts-per-run limit reached — the rest wait for the next run";
+      const what = before.channel.startsWith("calls-") ? "calls-per-run" : "contacts-per-run";
+      note = note ?? `Stopped: ${what} limit reached — the rest wait for the next run`;
     }
   }
   const { count } = await prisma.scheduledSendRun.updateMany({
@@ -578,5 +586,7 @@ export async function getSendScheduleView(channel: SendScheduleChannel, now = ne
     runs.map(async (r) => runView(r, r.status === "running" && adapter.progress ? await adapter.progress(r).catch(() => null) : null)),
   );
   const stats = adapter.stats ? await adapter.stats(schedule, schedule?.timezone ?? SEND_SCHEDULE_DEFAULT_TIMEZONE).catch(() => null) : null;
-  return { channel, schedule, nextRunAt, pendingNow, runs: views, stats, defaultTimezone: defaultTimezone() };
+  // Calls: the average length of this language's recent calls, for the card's fit hint (null = no calls yet).
+  const avgCallSeconds = adapter.avgItemSeconds ? await adapter.avgItemSeconds(channel).catch(() => null) : null;
+  return { channel, schedule, nextRunAt, pendingNow, runs: views, stats, avgCallSeconds, defaultTimezone: defaultTimezone() };
 }

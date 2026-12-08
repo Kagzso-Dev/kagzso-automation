@@ -46,6 +46,13 @@ export const SEND_SCHEDULE_DEFAULT_GAP_MIN = 20;
 export const SEND_SCHEDULE_DEFAULT_GAP_MAX = 60;
 export const SEND_SCHEDULE_GAP_FLOOR = 5;
 export const SEND_SCHEDULE_GAP_CEILING = 3600;
+/**
+ * AI calls "Calls per run" (stored in the same contactsPerRun field): the card's default for a fresh schedule. A saved
+ * call schedule without a value (null, e.g. saved before this field) has NO limit, exactly as before. Bounds as above.
+ */
+export const SEND_SCHEDULE_DEFAULT_CALLS_PER_RUN = 20;
+/** The call length the fit hint assumes when this language has no finished calls yet. */
+export const SEND_SCHEDULE_FALLBACK_CALL_SECONDS = 120;
 
 const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
@@ -121,9 +128,9 @@ export function buildSendScheduleCron(v: Pick<SendScheduleInput, "frequency" | "
   return `${time} * * *`;
 }
 
-/** "Every Mon, Wed at 08:00–09:00" — for the card's summary line. */
+/** "Every Mon, Wed, 8:00 AM–9:00 AM" (12-hour). */
 export function describeSendSchedule(v: Pick<SendScheduleInput, "frequency" | "daysOfWeek" | "dayOfMonth" | "windowStart" | "windowEnd">): string {
-  const window = `${v.windowStart}–${v.windowEnd}${hhmmToMinutes(v.windowEnd) <= hhmmToMinutes(v.windowStart) ? " (next day)" : ""}`;
+  const window = `${formatHHMM12(v.windowStart)}–${formatHHMM12(v.windowEnd)}${hhmmToMinutes(v.windowEnd) <= hhmmToMinutes(v.windowStart) ? " (next day)" : ""}`;
   if (v.frequency === "weekly") {
     const names = WEEKDAYS.filter((d) => v.daysOfWeek.includes(d.value)).map((d) => d.short);
     return `Every ${names.join(", ")}, ${window}`;
@@ -199,7 +206,10 @@ export function alreadyRunMessage(sentAt: Date | string, timezone: string): stri
   const d = typeof sentAt === "string" ? new Date(sentAt) : sentAt;
   let when: string;
   try {
-    when = d.toLocaleString("en-GB", { timeZone: timezone, dateStyle: "medium", timeStyle: "short" });
+    // "7 Dec 2026, 8:00 AM": 12-hour like every schedule time (ICU's narrow space before AM/PM made plain).
+    const date = d.toLocaleDateString("en-GB", { timeZone: timezone, dateStyle: "medium" });
+    const time = d.toLocaleTimeString("en-US", { timeZone: timezone, hour: "numeric", minute: "2-digit" }).replace(/\s/g, " ");
+    when = `${date}, ${time}`;
   } catch {
     when = d.toISOString().slice(0, 16).replace("T", " ") + " UTC";
   }
@@ -336,10 +346,29 @@ export function frequencyPhrase(v: Pick<SendScheduleInput, "frequency" | "daysOf
   return "Every day";
 }
 
-/** "8:00 AM–9:00 AM IST" (+ " next day" when the end is past midnight). */
+/** "8:00 AM–9:00 AM IST" (+ " (next day)" when the end is past midnight). */
 export function windowPhrase(v: Pick<SendScheduleInput, "windowStart" | "windowEnd" | "timezone">): string {
-  const nextDay = hhmmToMinutes(v.windowEnd) <= hhmmToMinutes(v.windowStart) ? " next day" : "";
+  const nextDay = hhmmToMinutes(v.windowEnd) <= hhmmToMinutes(v.windowStart) ? " (next day)" : "";
   return `${formatHHMM12(v.windowStart)}–${formatHHMM12(v.windowEnd)}${nextDay} ${timezoneLabel(v.timezone)}`;
+}
+
+/**
+ * Calls: does "calls × (average call length + gap)" fit inside the window? Same shape as windowFit.
+ */
+export function callWindowFit(calls: number, avgCallSeconds: number, gapSeconds: number, windowMinutes: number) {
+  const perCall = Math.max(1, avgCallSeconds + gapSeconds);
+  const needMinutes = Math.max(1, Math.round((calls * perCall) / 60));
+  const fitCount = Math.max(1, Math.floor((windowMinutes * 60) / perCall));
+  return { perCallSeconds: perCall, needMinutes, windowMinutes, fits: calls * perCall <= windowMinutes * 60, fitCount };
+}
+
+/** 130 → "2 min 10 s", 120 → "2 min", 45 → "45 s". */
+export function formatDurationShort(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  if (m === 0) return `${r} s`;
+  return r ? `${m} min ${r} s` : `${m} min`;
 }
 
 /**

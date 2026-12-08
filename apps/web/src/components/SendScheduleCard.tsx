@@ -5,15 +5,20 @@ import { CalendarClock, Pause, Play } from "lucide-react";
 import {
   AI_CALL_LANGUAGE_NAMES,
   callLanguageOfChannel,
+  callWindowFit,
+  formatDurationShort,
   formatNextRun,
+  hhmmToMinutes,
   frequencyPhrase,
   upcomingScheduleWindow,
+  SEND_SCHEDULE_DEFAULT_CALLS_PER_RUN,
   SEND_SCHEDULE_DEFAULT_END,
   SEND_SCHEDULE_DEFAULT_GAP_MAX,
   SEND_SCHEDULE_DEFAULT_GAP_MIN,
   SEND_SCHEDULE_DEFAULT_LIMIT,
   SEND_SCHEDULE_DEFAULT_START,
   SEND_SCHEDULE_DEFAULT_TIMEZONE,
+  SEND_SCHEDULE_FALLBACK_CALL_SECONDS,
   SEND_SCHEDULE_GAP_CEILING,
   SEND_SCHEDULE_GAP_FLOOR,
   SEND_SCHEDULE_LIMIT_CHIPS,
@@ -37,6 +42,7 @@ import { refreshContactStats } from "../lib/contactStats";
 import { callFlowsHidden, useAiCallsConfig } from "../lib/aiCalls";
 import { useCallFlows } from "../lib/callFlows";
 import { Badge, ErrorNote, Skeleton, Table, type BadgeTone } from "./ui";
+import { TimePicker12 } from "./TimePicker12";
 
 const CONFIG_QUERY = ["send-schedule", "config"];
 const viewQuery = (channel: SendScheduleChannel) => ["send-schedule", channel];
@@ -47,6 +53,8 @@ export interface ScheduleView {
   pendingNow: number | null;
   runs: SendScheduleRunView[];
   stats: SendScheduleStats | null;
+  /** Calls: average length of this language's recent calls (s); null = no calls yet. */
+  avgCallSeconds?: number | null;
   defaultTimezone: string;
 }
 
@@ -133,12 +141,12 @@ function clock(iso: string, tz: string): string {
   try {
     return new Date(iso).toLocaleTimeString("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" });
   } catch {
-    return new Date(iso).toLocaleTimeString();
+    return new Date(iso).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
   }
 }
 
 function when(iso: string | null): string {
-  return iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "—";
+  return iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short", hour12: true }) : "—";
 }
 
 function isWhatsApp(channel: SendScheduleChannel) {
@@ -147,6 +155,7 @@ function isWhatsApp(channel: SendScheduleChannel) {
 
 function emptyForm(channel: SendScheduleChannel): SendScheduleInput {
   const wa = isWhatsApp(channel);
+  const calls = channel.startsWith("calls-");
   return {
     frequency: "daily",
     daysOfWeek: [1, 2, 3, 4, 5],
@@ -157,13 +166,17 @@ function emptyForm(channel: SendScheduleChannel): SendScheduleInput {
     templateId: "",
     listId: null,
     gapSeconds: channel.startsWith("calls-") ? 30 : null,
-    contactsPerRun: wa ? SEND_SCHEDULE_DEFAULT_LIMIT : null,
+    // WhatsApp "Contacts per run" 50; calls "Calls per run" 20 for a fresh schedule (empty = no limit); email: none.
+    contactsPerRun: wa ? SEND_SCHEDULE_DEFAULT_LIMIT : calls ? SEND_SCHEDULE_DEFAULT_CALLS_PER_RUN : null,
     gapMinSeconds: wa ? SEND_SCHEDULE_DEFAULT_GAP_MIN : null,
     gapMaxSeconds: wa ? SEND_SCHEDULE_DEFAULT_GAP_MAX : null,
   };
 }
 
-/** The form for a saved schedule (a WhatsApp one saved before the limit existed gets the defaults). */
+/**
+ * The form for a saved schedule. A WhatsApp one saved before the limit existed gets the defaults; a call schedule
+ * without "Calls per run" keeps NO limit (empty box), so its behaviour doesn't change.
+ */
 function formFromSaved(channel: SendScheduleChannel, saved: SendScheduleConfig): SendScheduleInput {
   const base = emptyForm(channel);
   return {
@@ -177,7 +190,7 @@ function formFromSaved(channel: SendScheduleChannel, saved: SendScheduleConfig):
     templateId: saved.templateId,
     listId: saved.listId,
     gapSeconds: saved.gapSeconds ?? base.gapSeconds,
-    contactsPerRun: saved.contactsPerRun ?? base.contactsPerRun,
+    contactsPerRun: channel.startsWith("calls-") ? (saved.contactsPerRun ?? null) : (saved.contactsPerRun ?? base.contactsPerRun),
     gapMinSeconds: saved.gapMinSeconds ?? base.gapMinSeconds,
     gapMaxSeconds: saved.gapMaxSeconds ?? base.gapMaxSeconds,
   };
@@ -226,7 +239,11 @@ function summarySentence(
     parts.push("One email at a time to the list's contacts, with the usual random gap.");
     parts.push("Contacts that already got this template are skipped.");
   } else {
-    parts.push(`One call at a time to ${words.to}, ${v.gapSeconds ?? 30} s between calls.`);
+    parts.push(
+      v.contactsPerRun != null
+        ? `Up to ${v.contactsPerRun} ${v.contactsPerRun === 1 ? "call" : "calls"}, one at a time to ${words.to}, ${v.gapSeconds ?? 30} s between calls.`
+        : `One call at a time to ${words.to}, ${v.gapSeconds ?? 30} s between calls (no calls-per-run limit).`,
+    );
     parts.push("Customers already called with this flow are skipped.");
   }
   const next = opts.paused ? null : upcomingWindow(v, opts.runs ?? [], now);
@@ -465,10 +482,13 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
   const daysError = form.frequency === "weekly" && form.daysOfWeek.length === 0 ? "Pick at least one day." : null;
   const timeError = form.windowStart === form.windowEnd ? "The end time must differ from the start time." : null;
   const limit = form.contactsPerRun ?? 0;
+  const outOfRange = (n: number) => !Number.isInteger(n) || n < SEND_SCHEDULE_LIMIT_MIN || n > SEND_SCHEDULE_LIMIT_MAX;
+  // WhatsApp: required. Calls: empty = no limit, otherwise the same 1–500.
   const limitError =
-    wa && (!Number.isInteger(limit) || limit < SEND_SCHEDULE_LIMIT_MIN || limit > SEND_SCHEDULE_LIMIT_MAX)
-      ? `Between ${SEND_SCHEDULE_LIMIT_MIN} and ${SEND_SCHEDULE_LIMIT_MAX}.`
+    (wa && outOfRange(limit)) || (isCalls && form.contactsPerRun != null && outOfRange(form.contactsPerRun))
+      ? `Between ${SEND_SCHEDULE_LIMIT_MIN} and ${SEND_SCHEDULE_LIMIT_MAX}${isCalls ? ", or empty for no limit" : ""}.`
       : null;
+  const overnight = hhmmToMinutes(form.windowEnd) < hhmmToMinutes(form.windowStart);
   const gMin = form.gapMinSeconds ?? 0;
   const gMax = form.gapMaxSeconds ?? 0;
   const gapError = !wa
@@ -480,6 +500,12 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
         : null;
   const blocked = !!(templateError || listError || daysError || timeError || limitError || gapError);
   const fit = wa && !limitError && !gapError ? windowFit(limit, gMin, gMax, windowLengthMinutes(form.windowStart, form.windowEnd)) : null;
+  const callGap = form.gapSeconds ?? 30;
+  const avgCall = v.avgCallSeconds ?? SEND_SCHEDULE_FALLBACK_CALL_SECONDS;
+  const callFit =
+    isCalls && form.contactsPerRun != null && !limitError && !timeError && Number.isFinite(callGap)
+      ? callWindowFit(form.contactsPerRun, avgCall, callGap, windowLengthMinutes(form.windowStart, form.windowEnd))
+      : null;
   const domOptions = [...new Set([...Array.from({ length: 28 }, (_, i) => i + 1), form.dayOfMonth ?? 1])].sort((a, b) => a - b);
 
   return (
@@ -603,10 +629,17 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
 
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <Field label="Start time" htmlFor={`sched-start-${channel}`}>
-              <input id={`sched-start-${channel}`} className="input" type="time" required value={form.windowStart} onChange={(e) => set({ windowStart: e.target.value })} />
+              <TimePicker12 id={`sched-start-${channel}`} label="Start time" value={form.windowStart} onChange={(t) => set({ windowStart: t })} />
             </Field>
             <Field label="End time (hard stop)" htmlFor={`sched-end-${channel}`} error={timeError}>
-              <input id={`sched-end-${channel}`} className="input" type="time" required value={form.windowEnd} onChange={(e) => set({ windowEnd: e.target.value })} />
+              <TimePicker12
+                id={`sched-end-${channel}`}
+                label="End time"
+                value={form.windowEnd}
+                onChange={(t) => set({ windowEnd: t })}
+                suffix={overnight ? "(next day)" : null}
+                invalid={!!timeError}
+              />
             </Field>
             <Field label="Time zone" htmlFor={`sched-tz-${channel}`}>
               <select id={`sched-tz-${channel}`} className="input" value={form.timezone} onChange={(e) => set({ timezone: e.target.value })}>
@@ -691,6 +724,27 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
                 />
               </Field>
             )}
+
+            {isCalls && (
+              <Field
+                label="Calls per run"
+                htmlFor={`sched-calls-${channel}`}
+                error={limitError}
+                hint={form.contactsPerRun == null ? "No limit: calls until the end time" : "Clear the box for no limit"}
+              >
+                <input
+                  id={`sched-calls-${channel}`}
+                  className="input"
+                  type="number"
+                  inputMode="numeric"
+                  min={SEND_SCHEDULE_LIMIT_MIN}
+                  max={SEND_SCHEDULE_LIMIT_MAX}
+                  placeholder="No limit"
+                  value={form.contactsPerRun ?? ""}
+                  onChange={(e) => set({ contactsPerRun: e.target.value.trim() === "" ? null : Number(e.target.value) })}
+                />
+              </Field>
+            )}
           </div>
 
           {wa && (
@@ -737,9 +791,21 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
                   : `more than your ${fit.windowMinutes} min window: about ${fit.fitCount} will be sent, the rest wait for the next run.`}
               </p>
             )}
+            {callFit && form.contactsPerRun != null && (
+              <p className={callFit.fits ? "text-ok" : "text-warn"}>
+                {form.contactsPerRun} {form.contactsPerRun === 1 ? "call" : "calls"} at about {formatDurationShort(avgCall)} + {callGap} s each needs about{" "}
+                {callFit.needMinutes} min,{" "}
+                {callFit.fits
+                  ? `fits in your ${callFit.windowMinutes} min window.`
+                  : `does not fit in your ${callFit.windowMinutes} min window: about ${callFit.fitCount} will be called, the rest wait for the next run.`}
+                {v.avgCallSeconds == null ? " (No calls in this language yet, so 2 min per call is assumed.)" : " (Average of this language's recent calls.)"}
+              </p>
+            )}
             <p className="text-xs text-slate-550">
               Before each {words.unit} the clock is checked: at the end time it stops{isCalls ? " (a call already connected finishes)" : ""}
-              {wa ? ", and it also stops once the contacts-per-run limit is reached, whichever comes first" : ""}. The rest wait for the next run.
+              {wa ? ", and it also stops once the contacts-per-run limit is reached, whichever comes first" : ""}
+              {isCalls && form.contactsPerRun != null ? ", and it also stops once the calls-per-run limit is reached, whichever comes first" : ""}. The rest
+              wait for the next run.
             </p>
           </div>
 
