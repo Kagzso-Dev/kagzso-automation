@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   alreadyRunMessage,
+  nextRunPhrase,
+  scheduleNextRun,
   buildSendScheduleCron,
   describeSendSchedule,
   sendScheduleInputSchema,
@@ -255,5 +257,107 @@ describe("calls per run + 12-hour times", () => {
   it("start = end is refused; an overnight window is allowed", () => {
     expect(sendScheduleInputSchema.safeParse({ ...base, frequency: "daily", windowStart: "09:00", windowEnd: "09:00" }).success).toBe(false);
     expect(sendScheduleInputSchema.safeParse({ ...base, frequency: "daily", windowStart: "22:00", windowEnd: "02:00" }).success).toBe(true);
+  });
+});
+
+describe("calls: gap between calls, plain-language run history, estimate", () => {
+  it("gap: 10–600 s only (a lower gap used to save, then every run failed to start)", () => {
+    const gap = (g: number) => sendScheduleInputSchema.safeParse({ ...base, frequency: "daily", templateId: null, gapSeconds: g });
+    expect(gap(5).success).toBe(false);
+    expect(gap(9).success).toBe(false);
+    expect(gap(10).success).toBe(true);
+    expect(gap(600).success).toBe(true);
+    expect(gap(601).success).toBe(false);
+    const msg = gap(5);
+    expect(!msg.success && msg.error.issues[0]?.message).toBe("Gap between calls must be at least 10 seconds");
+  });
+
+  it("run notes in plain language, with how to fix", async () => {
+    const { explainRunNote } = await import("@dispatch/shared");
+    // What the call service writes, and what the runner writes for a saved schedule below the floor.
+    for (const note of [
+      "Not started: Gap between calls must be at least 10 seconds",
+      "Not started: Gap between calls must be at least 10 seconds (this schedule has 5 s)",
+    ]) {
+      expect(explainRunNote("not_started", note)).toEqual({
+        reason: "Not started: gap between calls is too low.",
+        fix: "Set “Gap between calls” to 10 seconds or more, then Save & Start.",
+      });
+    }
+    expect(explainRunNote("not_started", "Not started: daily AI call limit reached")?.reason).toMatch(/today's AI call limit/);
+    expect(explainRunNote("not_started", "Not started: Another Tamil AI call run is still in progress — wait for it to finish or cancel it first")?.fix).toMatch(/overlap/);
+    expect(explainRunNote("not_started", "Not started: Tamil AI calls are switched off (Settings → AI call languages)")?.fix).toMatch(/Settings → AI call languages/);
+    expect(explainRunNote("nothing_to_do", "No customers waiting to be called")?.fix).toMatch(/next run picks them up/);
+    expect(explainRunNote("done", null)).toBeNull();
+    expect(explainRunNote("stopped_limit", "Stopped: calls-per-run limit reached — the rest wait for the next run")).toBeNull();
+  });
+
+  it("a run that never started: 0 attempted", async () => {
+    const { runNeverStarted } = await import("@dispatch/shared");
+    expect(runNeverStarted("not_started")).toBe(true);
+    expect(runNeverStarted("nothing_to_do")).toBe(true);
+    expect(runNeverStarted("failed", "Could not start: boom")).toBe(true);
+    expect(runNeverStarted("failed", "The email template was deleted")).toBe(false);
+    expect(runNeverStarted("stopped_window")).toBe(false);
+  });
+
+  it("estimate: waiting (capped by calls per run) × (average call + gap)", async () => {
+    const { callRunEstimate, formatMinutesRange } = await import("@dispatch/shared");
+    const e = callRunEstimate(9, null, 0, 30, 60); // the spec's example: 9 × 30 s = 4.5 min
+    expect(formatMinutesRange(e.minMinutes, e.maxMinutes)).toBe("4–5 min");
+    const real = callRunEstimate(9, null, 120, 30, 60); // with a 2 min call each
+    expect(real).toMatchObject({ calls: 9, minMinutes: 22, maxMinutes: 23, fits: true });
+    expect(callRunEstimate(100, 20, 120, 30, 30)).toMatchObject({ calls: 20, fits: false, fitCount: 12 });
+    expect(formatMinutesRange(0, 1)).toBe("about 1 min");
+  });
+});
+
+describe("next run: one rule for the summary and the NEXT RUN card", () => {
+  // 8:00–9:00 AM IST daily; "now" = 8:20 AM IST on 8 Dec 2026 (02:50 UTC).
+  const sched = { ...base, frequency: "daily" as const, enabled: true, savedAt: "2026-12-07T10:00:00.000Z" };
+  const now = new Date("2026-12-08T02:50:00.000Z");
+  const winEnd = "2026-12-08T03:30:00.000Z";
+
+  it("window open, schedule active, nothing ran yet → Running now (window open until 9:00 AM)", () => {
+    const n = scheduleNextRun(sched, [], now);
+    expect(n.state).toBe("open_now");
+    expect(nextRunPhrase(n, "Asia/Kolkata", now)).toBe("Running now (window open until 9:00 AM)");
+  });
+
+  it("a run going now → the same words", () => {
+    const n = scheduleNextRun(sched, [{ status: "running", startedAt: "2026-12-08T02:30:00.000Z", windowEndAt: winEnd }], now);
+    expect(nextRunPhrase(n, "Asia/Kolkata", now)).toBe("Running now (window open until 9:00 AM)");
+  });
+
+  it("today's run already finished → tomorrow 8:00 AM", () => {
+    const runs = [{ status: "stopped_window", startedAt: "2026-12-08T02:30:00.000Z", endedAt: "2026-12-08T02:45:00.000Z", note: null, windowEndAt: winEnd }];
+    expect(nextRunPhrase(scheduleNextRun(sched, runs, now), "Asia/Kolkata", now)).toBe("Tomorrow 8:00 AM");
+  });
+
+  it("today's run could not start (gap too low), then the schedule was fixed and saved → runs again now", () => {
+    const runs = [
+      {
+        status: "not_started",
+        startedAt: "2026-12-08T02:30:00.000Z",
+        endedAt: "2026-12-08T02:30:01.000Z",
+        note: "Not started: Gap between calls must be at least 10 seconds (this schedule has 5 s)",
+        windowEndAt: winEnd,
+      },
+    ];
+    // Before the fix (saved yesterday): the window is used up, both places say Tomorrow.
+    expect(nextRunPhrase(scheduleNextRun(sched, runs, now), "Asia/Kolkata", now)).toBe("Tomorrow 8:00 AM");
+    // Saved again at 8:40 AM IST: both places say Running now.
+    const fixed = { ...sched, savedAt: "2026-12-08T02:40:00.000Z" };
+    expect(nextRunPhrase(scheduleNextRun(fixed, runs, now), "Asia/Kolkata", now)).toBe("Running now (window open until 9:00 AM)");
+  });
+
+  it("paused / no schedule", () => {
+    expect(scheduleNextRun({ ...sched, enabled: false }, [], now).state).toBe("paused");
+    expect(scheduleNextRun(null, [], now).state).toBe("none");
+  });
+
+  it("before the window → Today 8:00 AM", () => {
+    const early = new Date("2026-12-08T01:00:00.000Z"); // 6:30 AM IST
+    expect(nextRunPhrase(scheduleNextRun(sched, [], early), "Asia/Kolkata", early)).toBe("Today 8:00 AM");
   });
 });

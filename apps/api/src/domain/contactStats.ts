@@ -14,7 +14,7 @@ import {
   callLanguageOfChannel,
   SEND_SCHEDULE_DEFAULT_TIMEZONE,
   startOfTodayIn,
-  upcomingScheduleWindow,
+  scheduleNextRun,
   type ContactStats,
   type ContactStatsChannel,
 } from "@dispatch/shared";
@@ -60,23 +60,13 @@ export async function getContactStats(channel: ContactStatsChannel, now = new Da
           where: { channel },
           orderBy: { startedAt: "desc" },
           take: 5,
-          select: { status: true, startedAt: true, windowEndAt: true },
+          select: { status: true, startedAt: true, endedAt: true, note: true, windowEndAt: true },
         })
       : Promise.resolve([]),
   ]);
 
-  let nextRun: ContactStats["nextRun"];
-  const running = runs.find((r) => r.status === "running");
-  if (!scheduleOn) nextRun = { state: "off", at: null, endsAt: null };
-  else if (!schedule) nextRun = { state: "none", at: null, endsAt: null };
-  else if (running) nextRun = { state: "running", at: null, endsAt: running.windowEndAt.toISOString() };
-  else if (!schedule.enabled) nextRun = { state: "paused", at: null, endsAt: null };
-  else {
-    const w = upcomingScheduleWindow(schedule, runs, now);
-    if (!w) nextRun = { state: "never", at: null, endsAt: null };
-    else if (w.openNow) nextRun = { state: "open_now", at: w.start.toISOString(), endsAt: w.end.toISOString() };
-    else nextRun = { state: "scheduled", at: w.start.toISOString(), endsAt: w.end.toISOString() };
-  }
+  // Shared with the schedule card's summary, so the two never disagree.
+  const nextRun: ContactStats["nextRun"] = scheduleOn ? scheduleNextRun(schedule, runs, now) : { state: "off", at: null, endsAt: null };
 
   return { channel, total, pending, sentToday, scheduledSentToday, timezone, nextRun };
 }

@@ -1,6 +1,6 @@
 import { useEffect, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { formatNextRun, timezoneLabel, type ContactStats, type ContactStatsChannel } from "@dispatch/shared";
+import { formatClockIn, formatNextRun, timezoneLabel, type ContactStats, type ContactStatsChannel } from "@dispatch/shared";
 import { api } from "../lib/api";
 import { contactStatsQuery, refreshContactStats } from "../lib/contactStats";
 import { countdown, useNow } from "./SendScheduleCard";
@@ -35,12 +35,12 @@ function nextRunText(s: ContactStats, now: Date): { value: ReactNode; sub: React
     case "paused":
       return { value: <span className="text-slate-550">Paused</span>, sub: "Resume to run on schedule" };
     case "running":
+    case "open_now":
+      // Same words as the schedule card's summary ("Running now (window open until 9:00 AM)").
       return {
         value: <span className="text-accent-ink">Running now</span>,
-        sub: n.endsAt ? `ends in ${countdown(new Date(n.endsAt).getTime() - now.getTime())} at the latest` : undefined,
+        sub: n.endsAt ? `window open until ${formatClockIn(new Date(n.endsAt), s.timezone)}` : undefined,
       };
-    case "open_now":
-      return { value: "Starting…", sub: "the window is open now" };
     case "scheduled": {
       const at = new Date(n.at ?? 0);
       return { value: countdown(at.getTime() - now.getTime()), sub: formatNextRun(at, s.timezone, now) };

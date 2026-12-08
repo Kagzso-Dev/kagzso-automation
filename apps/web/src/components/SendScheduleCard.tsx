@@ -5,13 +5,20 @@ import { CalendarClock, Pause, Play } from "lucide-react";
 import {
   AI_CALL_LANGUAGE_NAMES,
   callLanguageOfChannel,
-  callWindowFit,
+  callRunEstimate,
+  explainRunNote,
   formatDurationShort,
+  formatHHMM12,
+  formatMinutesRange,
   formatNextRun,
   hhmmToMinutes,
   frequencyPhrase,
-  upcomingScheduleWindow,
-  SEND_SCHEDULE_DEFAULT_CALLS_PER_RUN,
+  nextRunPhrase,
+  runNeverStarted,
+  scheduleNextRun,
+  SEND_SCHEDULE_CALL_GAP_DEFAULT,
+  SEND_SCHEDULE_CALL_GAP_MAX,
+  SEND_SCHEDULE_CALL_GAP_MIN,
   SEND_SCHEDULE_DEFAULT_END,
   SEND_SCHEDULE_DEFAULT_GAP_MAX,
   SEND_SCHEDULE_DEFAULT_GAP_MIN,
@@ -55,6 +62,10 @@ export interface ScheduleView {
   stats: SendScheduleStats | null;
   /** Calls: average length of this language's recent calls (s); null = no calls yet. */
   avgCallSeconds?: number | null;
+  /** Calls: the lowest gap the call service accepts (10 s, or AI_CALLS_MIN_GAP_SEC if higher). */
+  minGapSeconds?: number | null;
+  /** Calls: the server's own per-run cap (AI_CALLS_MAX_PER_RUN). */
+  maxItemsPerRun?: number | null;
   defaultTimezone: string;
 }
 
@@ -72,19 +83,37 @@ const RUN_STATUS: Record<string, { label: string; tone: BadgeTone }> = {
   failed: { label: "Failed", tone: "crit" },
 };
 
-/** stopReason → "stopped by: …" words. */
-const STOP_REASON: Record<string, string> = {
-  limit: "limit",
-  deadline: "end time",
-  completed: "all sent",
-  paused: "paused",
-  cancelled: "cancelled",
-  daily_cap: "daily cap",
-  failed: "error",
-  nothing_to_do: "nothing new",
-  not_started: "not started",
-  overlap: "previous run still going",
-};
+/** A run's stop reason in plain words ("Stopped: end time reached", "Completed: no pending contacts", …). */
+function stopReasonText(r: Pick<SendScheduleRunView, "stopReason" | "status" | "stoppedByDeadline">, isCalls: boolean): string | null {
+  switch (r.stopReason) {
+    case "deadline":
+      return "Stopped: end time reached";
+    case "limit":
+      return isCalls ? "Stopped: call limit reached" : "Stopped: contact limit reached";
+    case "completed":
+      return isCalls ? "Completed: no pending contacts" : "Completed: all sent";
+    case "paused":
+      return "Stopped: paused";
+    case "cancelled":
+      return "Stopped: cancelled";
+    case "daily_cap":
+      return "Stopped: daily limit reached";
+    case "failed":
+      return "Stopped: error";
+    case "nothing_to_do":
+      return isCalls ? "Nothing to do: no pending contacts" : "Nothing new to send";
+    case "not_started":
+      return "Not started";
+    case "overlap":
+      return "Not started: previous run still going";
+    case null:
+    case undefined:
+      if (r.status === "running") return null;
+      return r.stoppedByDeadline ? "Stopped: end time reached" : null;
+    default:
+      return r.stopReason;
+  }
+}
 
 /** The flags (which channels have scheduling on). Shared by the card, the stats row and the pages. */
 export function useSendScheduleFlags() {
@@ -155,7 +184,6 @@ function isWhatsApp(channel: SendScheduleChannel) {
 
 function emptyForm(channel: SendScheduleChannel): SendScheduleInput {
   const wa = isWhatsApp(channel);
-  const calls = channel.startsWith("calls-");
   return {
     frequency: "daily",
     daysOfWeek: [1, 2, 3, 4, 5],
@@ -165,9 +193,10 @@ function emptyForm(channel: SendScheduleChannel): SendScheduleInput {
     timezone: SEND_SCHEDULE_DEFAULT_TIMEZONE,
     templateId: "",
     listId: null,
-    gapSeconds: channel.startsWith("calls-") ? 30 : null,
-    // WhatsApp "Contacts per run" 50; calls "Calls per run" 20 for a fresh schedule (empty = no limit); email: none.
-    contactsPerRun: wa ? SEND_SCHEDULE_DEFAULT_LIMIT : calls ? SEND_SCHEDULE_DEFAULT_CALLS_PER_RUN : null,
+    gapSeconds: channel.startsWith("calls-") ? SEND_SCHEDULE_CALL_GAP_DEFAULT : null,
+    // WhatsApp "Contacts per run" 50. Calls: "Calls per run (optional)" starts EMPTY = no limit, call until the end
+    // time (never saved as 0). Email: none.
+    contactsPerRun: wa ? SEND_SCHEDULE_DEFAULT_LIMIT : null,
     gapMinSeconds: wa ? SEND_SCHEDULE_DEFAULT_GAP_MIN : null,
     gapMaxSeconds: wa ? SEND_SCHEDULE_DEFAULT_GAP_MAX : null,
   };
@@ -200,35 +229,62 @@ function formFromSaved(channel: SendScheduleChannel, saved: SendScheduleConfig):
 function wording(channel: SendScheduleChannel) {
   const lang = callLanguageOfChannel(channel);
   if (channel === "email") {
-    return { what: "template", field: "Email template", pick: "Pick an email template to start.", to: "the list's contacts", unit: "email", page: "/send-queue" };
+    return { what: "template", field: "Email template", pick: "Pick an email template to start.", to: "the list's contacts", who: "contacts", unit: "email", page: "/send-queue" };
   }
   if (channel === "whatsapp") {
-    return { what: "template", field: "WhatsApp template", pick: "Pick a WhatsApp template to start.", to: "active WhatsApp contacts", unit: "message", page: "/send-queue" };
+    return { what: "template", field: "WhatsApp template", pick: "Pick a WhatsApp template to start.", to: "active WhatsApp contacts", who: "contacts", unit: "message", page: "/send-queue" };
   }
   return {
     what: "call flow",
     field: "Call flow (AI agent)",
     pick: "Pick a call flow to start.",
     to: `the ${AI_CALL_LANGUAGE_NAMES[lang!]} customers still “Not called”`,
+    who: `${AI_CALL_LANGUAGE_NAMES[lang!]} customers`,
     unit: "call",
     page: lang === "en" ? "/ai-call-customers" : `/${lang}/ai-call-customers`,
   };
 }
 
-/**
- * The window the next run happens in. An open window whose run has already happened (it finished, hit its limit, …)
- * doesn't run again, so the next one is the following window.
- */
-function upcomingWindow(v: SendScheduleInput, runs: SendScheduleRunView[], now: Date) {
-  return upcomingScheduleWindow(v, runs, now); // shared: the stats bar's API uses the same rule
+
+/** "about 4–5 min" / "about 5 min" / "under 1 min". */
+function aboutMinutes(min: number, max: number): string {
+  const r = formatMinutesRange(min, max);
+  return r.startsWith("about ") || r.startsWith("under ") ? r : `about ${r}`;
 }
 
-/** "Every day, 8:00 AM–9:00 AM IST. Up to 50 contacts, one every 20–60 s. … Next run: Tomorrow 8:00 AM." */
+/** The calls a run will make with these settings: waiting customers, capped by the calls-per-run box and the server's cap. */
+function callPlan(
+  v: SendScheduleInput,
+  waiting: number,
+  avgCallSeconds: number | null | undefined,
+  maxItemsPerRun: number | null | undefined,
+) {
+  const caps = [v.contactsPerRun, maxItemsPerRun, SEND_SCHEDULE_LIMIT_MAX].filter((n): n is number => typeof n === "number" && n > 0);
+  const cap = Math.min(...caps);
+  const gap = v.gapSeconds ?? SEND_SCHEDULE_CALL_GAP_DEFAULT;
+  const est = callRunEstimate(waiting, cap, avgCallSeconds ?? SEND_SCHEDULE_FALLBACK_CALL_SECONDS, gap, windowLengthMinutes(v.windowStart, v.windowEnd));
+  // Only the server's cap (not the user's own box) is worth a separate mention.
+  const serverCapped = maxItemsPerRun != null && waiting > maxItemsPerRun && (v.contactsPerRun == null || v.contactsPerRun > maxItemsPerRun);
+  return { ...est, gap, serverCapped };
+}
+
+/**
+ * "Every day, 8:00 AM–9:00 AM IST. One call at a time, 30 s gap after each call, to pending Tamil customers until
+ * 9:00 AM. 9 waiting (about 5 min). … Next run: Tomorrow 8:00 AM."
+ */
 function summarySentence(
   channel: SendScheduleChannel,
   v: SendScheduleInput,
-  now: Date,
-  opts: { runs?: SendScheduleRunView[]; paused?: boolean } = {},
+  opts: {
+    /** Calls: how many the schedule would pick now (null = not known yet). */
+    waiting?: number | null;
+    avgCallSeconds?: number | null;
+    maxItemsPerRun?: number | null;
+    /** The next-run words (from scheduleNextRun, the same rule as the NEXT RUN stats card); null = leave out. */
+    next?: string | null;
+    /** Prefix for `next` ("Next run" / "After Save & Start"). */
+    nextLabel?: string;
+  } = {},
 ): string {
   const words = wording(channel);
   const parts = [`${frequencyPhrase(v)}, ${windowPhrase(v)}.`];
@@ -239,20 +295,25 @@ function summarySentence(
     parts.push("One email at a time to the list's contacts, with the usual random gap.");
     parts.push("Contacts that already got this template are skipped.");
   } else {
-    parts.push(
-      v.contactsPerRun != null
-        ? `Up to ${v.contactsPerRun} ${v.contactsPerRun === 1 ? "call" : "calls"}, one at a time to ${words.to}, ${v.gapSeconds ?? 30} s between calls.`
-        : `One call at a time to ${words.to}, ${v.gapSeconds ?? 30} s between calls (no calls-per-run limit).`,
-    );
+    const gap = v.gapSeconds ?? SEND_SCHEDULE_CALL_GAP_DEFAULT;
+    const until = `${formatHHMM12(v.windowEnd)}${hhmmToMinutes(v.windowEnd) <= hhmmToMinutes(v.windowStart) ? " (next day)" : ""}`;
+    const perRun = v.contactsPerRun != null ? `, up to ${v.contactsPerRun} ${v.contactsPerRun === 1 ? "call" : "calls"} per run` : "";
+    parts.push(`One call at a time, ${gap} s gap after each call${perRun}, to pending ${words.who} until ${until}.`);
+    if (opts.waiting === 0) parts.push("None waiting right now.");
+    else if (opts.waiting != null && Number.isFinite(gap)) {
+      const plan = callPlan(v, opts.waiting, opts.avgCallSeconds, opts.maxItemsPerRun);
+      parts.push(
+        plan.fits
+          ? `${opts.waiting.toLocaleString()} waiting (${aboutMinutes(plan.minMinutes, plan.maxMinutes)}).`
+          : `${opts.waiting.toLocaleString()} waiting.`,
+      );
+      if (!plan.fits) parts.push(`Window fits about ${plan.fitCount} ${plan.fitCount === 1 ? "call" : "calls"}. The rest continue in the next run.`);
+      else if (plan.calls < opts.waiting) parts.push(`This run calls ${plan.calls}; the rest continue in the next run.`);
+    }
     parts.push("Customers already called with this flow are skipped.");
   }
-  const next = opts.paused ? null : upcomingWindow(v, opts.runs ?? [], now);
-  if (next) {
-    parts.push(
-      next.openNow
-        ? `Next run: now (the window is open until ${clock(next.end.toISOString(), v.timezone)}).`
-        : `Next run: ${formatNextRun(next.start, v.timezone, now)}.`,
-    );
+  if (opts.next) {
+    parts.push(opts.next.startsWith("Running now") && !opts.nextLabel ? `${opts.next}.` : `${opts.nextLabel ?? "Next run"}: ${opts.next}.`);
   }
   return parts.join(" ");
 }
@@ -380,16 +441,37 @@ function Chip({ on, onClick, children, title }: { on: boolean; onClick: () => vo
   );
 }
 
-/** "Last run: 8:00–8:41 AM · 50 sent, 0 failed · stopped by: limit". */
+/** "Last run (8 Dec): 8:00–8:41 AM · 12 answered, 3 not reached · Stopped: end time reached". */
 function lastRunLine(r: SendScheduleRunView, tz: string, isCalls: boolean): string {
   const from = clock(r.startedAt, tz);
   const to = r.endedAt ? clock(r.endedAt, tz) : from;
   const span = to === from ? from : `${from}–${to}`;
   const day = new Date(r.startedAt).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  if (runNeverStarted(r.status, r.note)) return `Last run (${day}): ${from} · 0 attempted, contacts stay pending`;
   const counts = isCalls ? `${r.sent} answered, ${r.failed} not reached` : `${r.sent} sent, ${r.failed} failed`;
   const skipped = r.skipped ? `, ${r.skipped} skipped` : "";
-  const by = r.stopReason ? ` · stopped by: ${STOP_REASON[r.stopReason] ?? r.stopReason}` : "";
+  const reason = stopReasonText(r, isCalls);
+  const by = reason ? ` · ${reason}` : "";
   return `Last run (${day}): ${span} · ${counts}${skipped}${by}`;
+}
+
+/** The last run's one line, plus the plain-language reason and how to fix it when it didn't go normally. */
+function RunLine({ run, text }: { run: SendScheduleRunView; text: string }) {
+  const why = explainRunNote(run.status, run.note);
+  const problem = why && (run.status === "not_started" || run.status === "failed" || run.status === "skipped_overlap");
+  return (
+    <div className={problem ? "rounded-lg border border-warn/40 bg-warn/5 px-3 py-2 text-sm" : "text-sm"} title={run.note ?? undefined}>
+      <p className="text-ink">{text}</p>
+      {problem && why ? (
+        <>
+          <p className="mt-0.5 text-ink">{why.reason}</p>
+          <p className="text-slate-550">
+            <span className="font-semibold">How to fix:</span> {why.fix}
+          </p>
+        </>
+      ) : null}
+    </div>
+  );
 }
 
 /* ------------------------------------------------------------------ the card */
@@ -417,6 +499,16 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
   const saved = view.data?.schedule ?? null;
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState<SendScheduleInput | null>(null);
+
+  // Calls: how many the chosen call flow would pick right now, for the live summary ("9 waiting"). The saved
+  // schedule's own count comes with the view (pendingNow).
+  const choice = form && isCalls ? (form.templateId === null ? "__default" : form.templateId) : "";
+  const pendingChoice = useQuery({
+    queryKey: ["send-schedule", channel, "pending", choice],
+    queryFn: () => api<{ pending: number | null }>(`/api/send-schedule/${channel}/pending?templateId=${encodeURIComponent(choice)}`),
+    enabled: isCalls && choice !== "",
+    staleTime: 30_000,
+  });
 
   // Fill the form once the saved schedule is known.
   useEffect(() => {
@@ -464,6 +556,14 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
   }
 
   const v = view.data;
+  // "Next run": THE same rule as the NEXT RUN stats card (scheduleNextRun), from the SAVED schedule.
+  const savedNext = saved ? nextRunPhrase(scheduleNextRun(saved, v.runs, now), saved.timezone, now) : null;
+  // While editing: what it will be right after Save & Start (saved now, switched on), so a fixed schedule whose run
+  // could not start earlier today shows that it runs again now.
+  const formNextState = scheduleNextRun({ ...form, enabled: true, savedAt: now.toISOString() }, v.runs, now);
+  const formNextRaw = nextRunPhrase(formNextState, form.timezone, now);
+  const formNext = formNextState.state === "never" ? null : formNextRaw;
+  const formNextLabel = !saved ? "Next run after you save" : formNextRaw !== savedNext || !saved.enabled ? "After Save & Start" : undefined;
   const set = (patch: Partial<SendScheduleInput>) => setForm({ ...form, ...patch });
   const showForm = editing || !saved;
   const tz = saved?.timezone ?? form.timezone;
@@ -486,9 +586,27 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
   // WhatsApp: required. Calls: empty = no limit, otherwise the same 1–500.
   const limitError =
     (wa && outOfRange(limit)) || (isCalls && form.contactsPerRun != null && outOfRange(form.contactsPerRun))
-      ? `Between ${SEND_SCHEDULE_LIMIT_MIN} and ${SEND_SCHEDULE_LIMIT_MAX}${isCalls ? ", or empty for no limit" : ""}.`
+      ? isCalls
+        ? `A whole number from ${SEND_SCHEDULE_LIMIT_MIN} to ${SEND_SCHEDULE_LIMIT_MAX}, or leave empty.`
+        : `Between ${SEND_SCHEDULE_LIMIT_MIN} and ${SEND_SCHEDULE_LIMIT_MAX}.`
       : null;
   const overnight = hhmmToMinutes(form.windowEnd) < hhmmToMinutes(form.windowStart);
+  // Calls: the gap is never empty and never below what the call service accepts (else every run "Not started").
+  const minGap = v.minGapSeconds ?? SEND_SCHEDULE_CALL_GAP_MIN;
+  const callGapValue = form.gapSeconds ?? Number.NaN;
+  const callGapError = !isCalls
+    ? null
+    : !Number.isFinite(callGapValue)
+      ? `Minimum ${minGap} seconds`
+      : !Number.isInteger(callGapValue)
+        ? "Whole seconds only."
+        : callGapValue < minGap
+          ? `Minimum ${minGap} seconds`
+          : callGapValue > SEND_SCHEDULE_CALL_GAP_MAX
+            ? `Maximum ${SEND_SCHEDULE_CALL_GAP_MAX} seconds`
+            : null;
+  // The saved schedule's gap (before the 10 s floor existed it could be lower: every run then fails to start).
+  const savedGapTooLow = isCalls && saved != null && (saved.gapSeconds ?? SEND_SCHEDULE_CALL_GAP_DEFAULT) < minGap;
   const gMin = form.gapMinSeconds ?? 0;
   const gMax = form.gapMaxSeconds ?? 0;
   const gapError = !wa
@@ -498,13 +616,14 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
       : gMin > gMax
         ? "The maximum must be at least the minimum."
         : null;
-  const blocked = !!(templateError || listError || daysError || timeError || limitError || gapError);
+  const blocked = !!(templateError || listError || daysError || timeError || limitError || gapError || callGapError);
   const fit = wa && !limitError && !gapError ? windowFit(limit, gMin, gMax, windowLengthMinutes(form.windowStart, form.windowEnd)) : null;
-  const callGap = form.gapSeconds ?? 30;
   const avgCall = v.avgCallSeconds ?? SEND_SCHEDULE_FALLBACK_CALL_SECONDS;
-  const callFit =
-    isCalls && form.contactsPerRun != null && !limitError && !timeError && Number.isFinite(callGap)
-      ? callWindowFit(form.contactsPerRun, avgCall, callGap, windowLengthMinutes(form.windowStart, form.windowEnd))
+  const formWaiting = isCalls && choice !== "" ? (pendingChoice.data?.pending ?? null) : null;
+  // How it's counted: the calls this run makes × (average call + gap), against the window.
+  const callEstimate =
+    isCalls && formWaiting != null && formWaiting > 0 && !limitError && !timeError && !callGapError
+      ? callPlan(form, formWaiting, v.avgCallSeconds, v.maxItemsPerRun)
       : null;
   const domOptions = [...new Set([...Array.from({ length: 28 }, (_, i) => i + 1), form.dayOfMonth ?? 1])].sort((a, b) => a - b);
 
@@ -520,7 +639,12 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
           {saved && !showForm ? (
             <p className="text-sm text-slate-550">
               “{optionName(saved.templateId) ?? words.what}”{channel === "email" ? ` to list “${listName ?? "list"}”` : ""} ·{" "}
-              {summarySentence(channel, formFromSaved(channel, saved), now, { runs: v.runs, paused: !saved.enabled })}
+              {summarySentence(channel, formFromSaved(channel, saved), {
+                waiting: isCalls ? v.pendingNow : null,
+                avgCallSeconds: v.avgCallSeconds,
+                maxItemsPerRun: v.maxItemsPerRun,
+                next: saved.enabled ? savedNext : null,
+              })}
               {!saved.enabled ? " Paused: no run starts until you resume." : ""}
             </p>
           ) : !saved ? (
@@ -540,6 +664,12 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
         )}
       </div>
       {toggle.error && <ErrorNote error={toggle.error} />}
+      {savedGapTooLow && !showForm && (
+        <p className="rounded-lg border border-crit/30 bg-crit/5 px-3 py-2 text-sm text-crit" role="alert">
+          Gap between calls is {saved?.gapSeconds} s, below the {minGap} s minimum, so runs can't start. How to fix: click Edit
+          schedule, set the gap to {minGap} seconds or more, then Save &amp; Start.
+        </p>
+      )}
 
       {/* Running now: progress, or the last run's one-line result. */}
       {running ? (
@@ -561,9 +691,7 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
           </p>
         </div>
       ) : lastRun ? (
-        <p className="text-sm text-ink" title={lastRun.note ?? undefined}>
-          {lastRunLine(lastRun, tz, isCalls)}
-        </p>
+        <RunLine run={lastRun} text={lastRunLine(lastRun, tz, isCalls)} />
       ) : null}
 
       {showForm && (
@@ -711,26 +839,28 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
             )}
 
             {isCalls && (
-              <Field label="Seconds between calls" htmlFor={`sched-gap-${channel}`}>
+              <Field label="Gap between calls (seconds)" htmlFor={`sched-gap-${channel}`} error={callGapError} hint={callGapError ? null : `${minGap}–${SEND_SCHEDULE_CALL_GAP_MAX} s, after each call ends`}>
                 <input
                   id={`sched-gap-${channel}`}
                   className="input"
                   type="number"
-                  min={5}
-                  max={3600}
+                  inputMode="numeric"
+                  min={minGap}
+                  max={SEND_SCHEDULE_CALL_GAP_MAX}
                   required
-                  value={form.gapSeconds ?? 30}
-                  onChange={(e) => set({ gapSeconds: Number(e.target.value) })}
+                  aria-invalid={callGapError ? true : undefined}
+                  value={Number.isFinite(callGapValue) ? callGapValue : ""}
+                  onChange={(e) => set({ gapSeconds: e.target.value.trim() === "" ? Number.NaN : Number(e.target.value) })}
                 />
               </Field>
             )}
 
             {isCalls && (
               <Field
-                label="Calls per run"
+                label="Calls per run (optional)"
                 htmlFor={`sched-calls-${channel}`}
                 error={limitError}
-                hint={form.contactsPerRun == null ? "No limit: calls until the end time" : "Clear the box for no limit"}
+                hint="Leave empty to call until the end time."
               >
                 <input
                   id={`sched-calls-${channel}`}
@@ -739,9 +869,13 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
                   inputMode="numeric"
                   min={SEND_SCHEDULE_LIMIT_MIN}
                   max={SEND_SCHEDULE_LIMIT_MAX}
-                  placeholder="No limit"
-                  value={form.contactsPerRun ?? ""}
-                  onChange={(e) => set({ contactsPerRun: e.target.value.trim() === "" ? null : Number(e.target.value) })}
+                  step={1}
+                  aria-invalid={limitError ? true : undefined}
+                  value={form.contactsPerRun == null || Number.isNaN(form.contactsPerRun) ? "" : form.contactsPerRun}
+                  // A cleared box is null (no limit), never 0. Something the browser can't read (e.g. "1e") is NaN → error.
+                  onChange={(e) =>
+                    set({ contactsPerRun: e.target.value.trim() === "" ? (e.target.validity.badInput ? Number.NaN : null) : Number(e.target.value) })
+                  }
                 />
               </Field>
             )}
@@ -782,7 +916,15 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
 
           {/* Live summary: what will happen with the settings as they are now. */}
           <div className="space-y-2 rounded-lg border border-accent/25 bg-accent-soft/40 p-3 text-sm" aria-live="polite">
-            <p className="text-ink">{summarySentence(channel, form, now, { runs: v.runs })}</p>
+            <p className="text-ink">
+              {summarySentence(channel, form, {
+                waiting: formWaiting,
+                avgCallSeconds: v.avgCallSeconds,
+                maxItemsPerRun: v.maxItemsPerRun,
+                next: formNext,
+                nextLabel: formNextLabel,
+              })}
+            </p>
             {fit && (
               <p className={fit.fits ? "text-ok" : "text-warn"}>
                 {limit} contacts at ~{fit.avgSeconds} s each needs ~{fit.needMinutes} min,{" "}
@@ -791,14 +933,20 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
                   : `more than your ${fit.windowMinutes} min window: about ${fit.fitCount} will be sent, the rest wait for the next run.`}
               </p>
             )}
-            {callFit && form.contactsPerRun != null && (
-              <p className={callFit.fits ? "text-ok" : "text-warn"}>
-                {form.contactsPerRun} {form.contactsPerRun === 1 ? "call" : "calls"} at about {formatDurationShort(avgCall)} + {callGap} s each needs about{" "}
-                {callFit.needMinutes} min,{" "}
-                {callFit.fits
-                  ? `fits in your ${callFit.windowMinutes} min window.`
-                  : `does not fit in your ${callFit.windowMinutes} min window: about ${callFit.fitCount} will be called, the rest wait for the next run.`}
-                {v.avgCallSeconds == null ? " (No calls in this language yet, so 2 min per call is assumed.)" : " (Average of this language's recent calls.)"}
+            {callEstimate && (
+              <p className={callEstimate.fits ? "text-xs text-slate-550" : "font-medium text-warn"} role={callEstimate.fits ? undefined : "alert"}>
+                How it's counted: {callEstimate.calls} {callEstimate.calls === 1 ? "call" : "calls"} × (about {formatDurationShort(avgCall)} per call +{" "}
+                {callGapValue} s gap) ≈ {formatMinutesRange(callEstimate.minMinutes, callEstimate.maxMinutes).replace(/^about /, "")}, against a{" "}
+                {callEstimate.windowMinutes} min window{callEstimate.fits ? "." : ", so it won't all fit: widen the window or lower the gap."}
+                {v.avgCallSeconds == null ? " No calls in this language yet, so 2 min per call is assumed." : " Call length = average of this language's recent calls."}
+                {callEstimate.serverCapped ? ` This server takes at most ${v.maxItemsPerRun} calls per run (AI_CALLS_MAX_PER_RUN).` : ""}
+              </p>
+            )}
+            {isCalls && (
+              <p className="text-xs text-slate-550">
+                Nobody is picked by hand: every run takes all {words.who} still “Not called” with this flow, oldest added first, and
+                contacts imported later are picked up by the next run. The row checkboxes below are only for Edit / Delete / Call
+                selected; they don't change the schedule.
               </p>
             )}
             <p className="text-xs text-slate-550">
@@ -835,22 +983,41 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
         <details className="group">
           <summary className="cursor-pointer select-none text-sm font-semibold text-ink">Run history ({v.runs.length})</summary>
           <div className="mt-2">
-            <Table head={["Started", "Ended", "Status", isCalls ? "Answered" : "Sent", isCalls ? "Not reached" : "Failed", "Skipped", "Pending left", "Stopped by"]}>
+            <Table head={["Started", "Ended", "Status", isCalls ? "Answered" : "Sent", isCalls ? "Not reached" : "Failed", "Skipped", "Pending left", "Stop reason"]}>
               {v.runs.map((r) => {
                 const s = RUN_STATUS[r.status] ?? { label: r.status, tone: "neutral" as BadgeTone };
+                const why = explainRunNote(r.status, r.note);
+                const never = runNeverStarted(r.status, r.note);
                 return (
                   <tr key={r.id} title={r.note ?? undefined}>
                     <td className="px-4 py-3">{when(r.startedAt)}</td>
                     <td className="px-4 py-3">{when(r.endedAt)}</td>
                     <td className="px-4 py-3">
                       <Badge tone={s.tone}>{s.label}</Badge>
-                      {r.note && r.status !== "done" && <div className="mt-1 max-w-[18rem] text-xs text-slate-550">{r.note}</div>}
+                      {r.status === "running" ? null : why ? (
+                        <div className="mt-1 max-w-[22rem] space-y-0.5 text-xs">
+                          <div className="text-ink">{why.reason}</div>
+                          <div className="text-slate-550">
+                            <span className="font-semibold">How to fix:</span> {why.fix}
+                          </div>
+                        </div>
+                      ) : (
+                        r.note && r.status !== "done" && r.status !== "stopped_limit" && <div className="mt-1 max-w-[18rem] text-xs text-slate-550">{r.note}</div>
+                      )}
                     </td>
-                    <td className="px-4 py-3">{r.status === "running" && r.progress ? r.progress.sent : r.sent}</td>
-                    <td className="px-4 py-3">{r.status === "running" && r.progress ? r.progress.failed : r.failed}</td>
-                    <td className="px-4 py-3">{r.skipped}</td>
-                    <td className="px-4 py-3">{r.status === "running" ? "—" : r.pendingLeft}</td>
-                    <td className="px-4 py-3">{r.stopReason ? (STOP_REASON[r.stopReason] ?? r.stopReason) : r.status === "running" ? "—" : r.stoppedByDeadline ? "end time" : "—"}</td>
+                    {never ? (
+                      <td className="px-4 py-3 text-slate-550" colSpan={4}>
+                        0 attempted · contacts stay pending
+                      </td>
+                    ) : (
+                      <>
+                        <td className="px-4 py-3">{r.status === "running" && r.progress ? r.progress.sent : r.sent}</td>
+                        <td className="px-4 py-3">{r.status === "running" && r.progress ? r.progress.failed : r.failed}</td>
+                        <td className="px-4 py-3">{r.skipped}</td>
+                        <td className="px-4 py-3">{r.status === "running" ? "—" : r.pendingLeft}</td>
+                      </>
+                    )}
+                    <td className="px-4 py-3">{stopReasonText(r, isCalls) ?? "—"}</td>
                   </tr>
                 );
               })}

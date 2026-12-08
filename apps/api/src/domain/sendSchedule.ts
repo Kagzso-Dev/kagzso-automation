@@ -28,6 +28,8 @@ import { Prisma, type ScheduledSendRun } from "@prisma/client";
 import {
   buildSendScheduleCron,
   callLanguageOfChannel,
+  runNeverStarted,
+  SEND_SCHEDULE_CALL_GAP_DEFAULT,
   SEND_SCHEDULE_DEFAULT_LIMIT,
   SEND_SCHEDULE_DEFAULT_TIMEZONE,
   sendScheduleInputSchema,
@@ -80,6 +82,10 @@ export interface ScheduleChannelAdapter {
   stats?(cfg: SendScheduleConfig | null, timezone: string): Promise<SendScheduleStats>;
   /** Optional: the average length of one item (calls: this language's recent finished calls), null = no data. */
   avgItemSeconds?(channel: string): Promise<number | null>;
+  /** Optional: the server's own cap on items per run (calls: AI_CALLS_MAX_PER_RUN). */
+  maxItemsPerRun?(): number;
+  /** Optional: the lowest gap between items the channel accepts (calls: 10 s or AI_CALLS_MIN_GAP_SEC). */
+  minGapSeconds?(): number;
 }
 
 function adapterFor(channel: string): ScheduleChannelAdapter {
@@ -221,7 +227,7 @@ export async function saveSendSchedule(
     daysOfWeek: input.frequency === "weekly" ? [...new Set(input.daysOfWeek)].sort((a, b) => a - b) : [],
     dayOfMonth: input.frequency === "monthly" ? input.dayOfMonth : null,
     listId: channel === "email" ? input.listId : null,
-    gapSeconds: callLanguageOfChannel(channel) ? input.gapSeconds ?? 30 : null,
+    gapSeconds: callLanguageOfChannel(channel) ? input.gapSeconds ?? SEND_SCHEDULE_CALL_GAP_DEFAULT : null,
     // WhatsApp: "Contacts per run" (migration 0047, default 50). Calls: "Calls per run", null = no limit (the card
     // fills in 20 for a fresh schedule; a schedule saved before had none and keeps none). Email: none, as before.
     contactsPerRun: isWhatsApp
@@ -346,11 +352,19 @@ function isUniqueViolation(err: unknown): boolean {
   return err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002";
 }
 
-/** Make the run for one occurrence of one channel. Null when another worker already made it. */
+/**
+ * Make the run for one occurrence of one channel. Null when another worker already made it.
+ *
+ * One occurrence = one run, so a window whose run never started (e.g. "Not started: gap too low") used to stay
+ * used up until the next day even after the schedule was fixed. Now, when the schedule was saved again AFTER that
+ * run ended, the old row is kept in the history under a renamed key and the window gets one fresh try. Without a
+ * re-save nothing is retried, so a lasting problem (voice service down) never retries every tick.
+ */
 export async function startScheduledRun(
   cfg: SendScheduleConfig,
   occurrence: Date,
   windowEndAt: Date,
+  retried = false,
 ): Promise<ScheduledSendRun | null> {
   const channel = cfg.channel;
   const occurrenceKey = occurrence.toISOString();
@@ -379,8 +393,18 @@ export async function startScheduledRun(
       },
     });
   } catch (err) {
-    if (isUniqueViolation(err)) return null;
-    throw err;
+    if (!isUniqueViolation(err)) throw err;
+    if (retried) return null;
+    const old = await prisma.scheduledSendRun.findFirst({ where: { channel, occurrenceKey } });
+    const savedAfter = old?.endedAt != null && new Date(cfg.savedAt).getTime() > old.endedAt.getTime();
+    if (!old || !savedAfter || !runNeverStarted(old.status, old.note)) return null;
+    const renamed = await prisma.scheduledSendRun.updateMany({
+      where: { id: old.id, occurrenceKey },
+      data: { occurrenceKey: `${occurrenceKey}~${old.id}`.slice(0, 64) },
+    });
+    if (renamed.count === 0) return null; // another worker got there first
+    logger.info({ channel, occurrence: occurrenceKey, previousRun: old.id }, "scheduled run: saved again after a run that never started — trying this window again");
+    return startScheduledRun(cfg, occurrence, windowEndAt, true);
   }
   if (overlapping) {
     logger.warn({ channel, runId: run.id, occurrence: occurrenceKey, running: overlapping.id }, "scheduled run not started: previous run still going");
@@ -437,11 +461,12 @@ export async function finishScheduledRun(runId: string, status: string, note: st
   // A run whose start was cut by "Contacts per run" (stopReason "limit" set at start) and that then sent everything
   // it held ends as "Stopped: limit reached"; the end time or a pause reaching it first wins.
   if (status === "done") {
-    const before = await prisma.scheduledSendRun.findUnique({ where: { id: runId }, select: { stopReason: true, channel: true } });
+    const before = await prisma.scheduledSendRun.findUnique({ where: { id: runId }, select: { stopReason: true, channel: true, note: true } });
     if (before?.stopReason === "limit") {
       status = "stopped_limit";
       const what = before.channel.startsWith("calls-") ? "calls-per-run" : "contacts-per-run";
-      note = note ?? `Stopped: ${what} limit reached — the rest wait for the next run`;
+      // A note set at the start says which limit (calls per run, the server's per-run cap, today's call limit).
+      note = note ?? before.note ?? `Stopped: ${what} limit reached — the rest wait for the next run`;
     }
   }
   const { count } = await prisma.scheduledSendRun.updateMany({
@@ -588,5 +613,18 @@ export async function getSendScheduleView(channel: SendScheduleChannel, now = ne
   const stats = adapter.stats ? await adapter.stats(schedule, schedule?.timezone ?? SEND_SCHEDULE_DEFAULT_TIMEZONE).catch(() => null) : null;
   // Calls: the average length of this language's recent calls, for the card's fit hint (null = no calls yet).
   const avgCallSeconds = adapter.avgItemSeconds ? await adapter.avgItemSeconds(channel).catch(() => null) : null;
-  return { channel, schedule, nextRunAt, pendingNow, runs: views, stats, avgCallSeconds, defaultTimezone: defaultTimezone() };
+  const minGapSeconds = adapter.minGapSeconds ? adapter.minGapSeconds() : null;
+  const maxItemsPerRun = adapter.maxItemsPerRun ? adapter.maxItemsPerRun() : null;
+  return { channel, schedule, nextRunAt, pendingNow, runs: views, stats, avgCallSeconds, minGapSeconds, maxItemsPerRun, defaultTimezone: defaultTimezone() };
+}
+
+/**
+ * Who a schedule with this template (call flow) would pick right now, before it is saved: the card's live summary
+ * ("9 waiting"). templateId null = the English default agent; email also needs its list.
+ */
+export async function pendingForChoice(channel: SendScheduleChannel, templateId: string | null, listId: string | null): Promise<number | null> {
+  if (channel === "email" && !listId) return null;
+  return adapterFor(channel)
+    .pendingLeft({ channel, templateId: templateId ?? DEFAULT_AGENT_KEY, listId })
+    .catch(() => null);
 }

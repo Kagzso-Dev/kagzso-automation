@@ -3,6 +3,8 @@
 //
 //   GET /api/send-schedule/config               { email, whatsapp, calls }: which switches are on (always answers)
 //   GET /api/send-schedule/:channel             the saved schedule, next start, contacts waiting, the last 20 runs
+//   GET /api/send-schedule/:channel/pending     ?templateId= (&listId= for email): how many the schedule would pick
+//                                               now, for the card's live summary ("9 waiting"); __default = default agent
 //   PUT /api/send-schedule/:channel             ADMIN, EDITOR: Save & Start (saved switched on)
 //   PUT /api/send-schedule/:channel/enabled     ADMIN, EDITOR: the Enable/Disable switch { on }
 //
@@ -12,7 +14,7 @@ import { Router, type RequestHandler } from "express";
 import { z } from "zod";
 import { isSendScheduleChannel, type SendScheduleChannel } from "@dispatch/shared";
 import { isChannelScheduleEnabled, sendScheduleFlags } from "../../config/sendSchedule.js";
-import { getSendScheduleView, saveSendSchedule, SendScheduleError, setSendScheduleEnabled } from "../../domain/sendSchedule.js";
+import { getSendScheduleView, pendingForChoice, saveSendSchedule, SendScheduleError, setSendScheduleEnabled } from "../../domain/sendSchedule.js";
 import { authRequired, requireRole } from "../middleware/auth.js";
 import { badRequest, notFound, wrap } from "../errors.js";
 
@@ -42,6 +44,18 @@ sendScheduleRouter.get(
   channelOn,
   wrap(async (req, res) => {
     res.json(await getSendScheduleView(channelOf(req)));
+  }),
+);
+
+sendScheduleRouter.get(
+  "/:channel/pending",
+  channelOn,
+  wrap(async (req, res) => {
+    const q = z
+      .object({ templateId: z.string().trim().max(191).optional(), listId: z.string().trim().max(191).optional() })
+      .parse(req.query);
+    const templateId = !q.templateId || q.templateId === "__default" ? null : q.templateId;
+    res.json({ pending: await pendingForChoice(channelOf(req), templateId, q.listId || null) });
   }),
 );
 

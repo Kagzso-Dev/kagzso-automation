@@ -51,6 +51,15 @@ export const SEND_SCHEDULE_GAP_CEILING = 3600;
  * call schedule without a value (null, e.g. saved before this field) has NO limit, exactly as before. Bounds as above.
  */
 export const SEND_SCHEDULE_DEFAULT_CALLS_PER_RUN = 20;
+/**
+ * Calls "Gap between calls": default and bounds. The AI call service refuses a gap under AI_CALLS_MIN_GAP_SEC
+ * (default 10), so the schedule never accepts less: a lower gap used to save fine, then every run failed with
+ * "Not started: Gap between calls must be at least 10 seconds". The server raises the floor further if
+ * AI_CALLS_MIN_GAP_SEC is set higher.
+ */
+export const SEND_SCHEDULE_CALL_GAP_DEFAULT = 30;
+export const SEND_SCHEDULE_CALL_GAP_MIN = 10;
+export const SEND_SCHEDULE_CALL_GAP_MAX = 600;
 /** The call length the fit hint assumes when this language has no finished calls yet. */
 export const SEND_SCHEDULE_FALLBACK_CALL_SECONDS = 120;
 
@@ -70,7 +79,13 @@ export const sendScheduleInputSchema = z
     /** Email only: the list whose contacts are sent to. */
     listId: z.string().min(1).max(191).nullable().default(null),
     /** Calls only: seconds between the end of one call and the next (the run's gap). */
-    gapSeconds: z.number().int().min(5).max(3600).nullable().default(null),
+    gapSeconds: z
+      .number()
+      .int("Whole seconds")
+      .min(SEND_SCHEDULE_CALL_GAP_MIN, `Gap between calls must be at least ${SEND_SCHEDULE_CALL_GAP_MIN} seconds`)
+      .max(SEND_SCHEDULE_CALL_GAP_MAX, `Gap between calls must be at most ${SEND_SCHEDULE_CALL_GAP_MAX} seconds`)
+      .nullable()
+      .default(null),
     /** WhatsApp only: most contacts one run sends to (null = only the window limits it, as before 0047). */
     contactsPerRun: z.number().int().min(SEND_SCHEDULE_LIMIT_MIN).max(SEND_SCHEDULE_LIMIT_MAX).nullable().default(null),
     /** WhatsApp only: the random gap between messages, seconds (null = the server's WHATSAPP_MIN/MAX_DELAY_SEC). */
@@ -293,14 +308,20 @@ export function nextScheduleWindow(
  */
 export function upcomingScheduleWindow(
   v: Pick<SendScheduleInput, "frequency" | "daysOfWeek" | "dayOfMonth" | "windowStart" | "windowEnd" | "timezone">,
-  runs: ReadonlyArray<{ status: string; startedAt: string | Date }>,
+  runs: ReadonlyArray<{ status: string; startedAt: string | Date; endedAt?: string | Date | null; note?: string | null }>,
   now = new Date(),
+  /** The schedule's savedAt: a run that never started and ended before it doesn't use the window up (it is retried). */
+  savedAt?: string | Date | null,
 ): { start: Date; end: Date; openNow: boolean } | null {
   const w = nextScheduleWindow(v, now);
   if (!w?.openNow) return w;
-  const ranAlready = runs.some(
-    (r) => r.status !== "running" && r.status !== "skipped_overlap" && new Date(r.startedAt).getTime() >= w.start.getTime() - 60_000,
-  );
+  const saved = savedAt ? new Date(savedAt).getTime() : null;
+  const ranAlready = runs.some((r) => {
+    if (r.status === "running" || r.status === "skipped_overlap") return false;
+    if (new Date(r.startedAt).getTime() < w.start.getTime() - 60_000) return false;
+    const retried = saved != null && runNeverStarted(r.status, r.note ?? null) && r.endedAt != null && new Date(r.endedAt).getTime() < saved;
+    return !retried;
+  });
   return ranAlready ? nextScheduleWindow(v, new Date(w.end.getTime() + 1000)) : w;
 }
 
@@ -360,6 +381,91 @@ export function callWindowFit(calls: number, avgCallSeconds: number, gapSeconds:
   const needMinutes = Math.max(1, Math.round((calls * perCall) / 60));
   const fitCount = Math.max(1, Math.floor((windowMinutes * 60) / perCall));
   return { perCallSeconds: perCall, needMinutes, windowMinutes, fits: calls * perCall <= windowMinutes * 60, fitCount };
+}
+
+/**
+ * Calls: how long a run takes for `waiting` customers (capped by calls per run), each "average call + gap" (the gap
+ * runs from the end of one call to the next), and whether it fits the window. Minutes as a range: 4.5 → 4–5.
+ */
+export function callRunEstimate(waiting: number, limit: number | null, avgCallSeconds: number, gapSeconds: number, windowMinutes: number) {
+  const calls = Math.max(0, limit == null ? waiting : Math.min(waiting, limit));
+  const perCall = Math.max(1, avgCallSeconds + gapSeconds);
+  const exact = (calls * perCall) / 60;
+  const fitCount = Math.max(0, Math.floor((windowMinutes * 60) / perCall));
+  return {
+    calls,
+    perCallSeconds: perCall,
+    minMinutes: Math.floor(exact),
+    maxMinutes: Math.ceil(exact),
+    windowMinutes,
+    fits: calls * perCall <= windowMinutes * 60,
+    fitCount,
+  };
+}
+
+/** "4–5 min", "about 1 min", "under 1 min". */
+export function formatMinutesRange(min: number, max: number): string {
+  if (max <= 0) return "under 1 min";
+  if (min === max || min === 0) return `about ${Math.max(1, max)} min`;
+  return `${min}–${max} min`;
+}
+
+/**
+ * A run's note in plain language, with what to do about it. Null = nothing to explain (a normal finish).
+ * Matches the notes the schedule and the AI call service actually write.
+ */
+export function explainRunNote(status: string, note: string | null): { reason: string; fix: string } | null {
+  const n = note ?? "";
+  const gap = /gap between calls must be at least (\d+)/i.exec(n);
+  if (gap) {
+    return { reason: "Not started: gap between calls is too low.", fix: `Set “Gap between calls” to ${gap[1]} seconds or more, then Save & Start.` };
+  }
+  if (/daily AI call limit/i.test(n)) {
+    return { reason: "Not started: today's AI call limit was reached.", fix: "The next run tries again. To call more per day, ask an admin to raise the daily call limit." };
+  }
+  if (/AI call run is still in progress/i.test(n)) {
+    return {
+      reason: "Not started: another call run was still going (only one call run at a time, in any language).",
+      fix: "Move this window so it doesn't overlap the other run, or let that run finish first.",
+    };
+  }
+  if (/calls can't connect|can't reach the|voice backend is not configured/i.test(n)) {
+    return { reason: "Not started: the voice service couldn't be reached.", fix: "Ask an admin to check the voice backend is running and reachable; the next run tries again." };
+  }
+  if (/AI calls are switched off/i.test(n)) {
+    return { reason: "Not started: calls in this language are switched off.", fix: "Switch the language on in Settings → AI call languages." };
+  }
+  if (/pick a .* call flow|call flow .* (not|no) .*published|does not exist any more/i.test(n)) {
+    return { reason: "Not started: the call flow (AI agent) can't be used.", fix: "Edit the schedule, pick a published call flow, then Save & Start." };
+  }
+  if (/WhatsApp is not set up/i.test(n)) {
+    return { reason: "Not started: WhatsApp is not set up.", fix: "Fill in Settings → WhatsApp, then the next run sends." };
+  }
+  if (/template was deleted|list was deleted|has no Meta template name/i.test(n)) {
+    return { reason: `Not started: ${n.replace(/ — save the schedule again$/, "").toLowerCase()}.`, fix: "Edit the schedule, pick another one, then Save & Start." };
+  }
+  if (status === "skipped_overlap") {
+    return { reason: "Not started: the previous run of this schedule was still going.", fix: "Shorten the runs (fewer per run) or space the windows further apart." };
+  }
+  if (status === "nothing_to_do") {
+    return { reason: "Nothing to do: nobody was waiting.", fix: "Add or import contacts; the next run picks them up automatically." };
+  }
+  if (status === "stopped_window") {
+    return { reason: "Stopped at the end time; the rest wait for the next run.", fix: "If many are left each time, widen the window or shorten the gap." };
+  }
+  if (status === "stopped_daily_cap") {
+    return { reason: "Stopped: today's call limit was reached; the rest wait for the next run.", fix: "Ask an admin to raise the daily call limit if this happens often." };
+  }
+  if (status === "not_started" || status === "failed") {
+    return { reason: n || "The run could not start.", fix: "Check the settings above, then Save & Start again; the next run tries again." };
+  }
+  return null;
+}
+
+/** Runs that never started: nothing was attempted, everyone is still pending. */
+export function runNeverStarted(status: string, note: string | null = null): boolean {
+  if (status === "not_started" || status === "skipped_overlap" || status === "nothing_to_do") return true;
+  return status === "failed" && /^(Could not start|Interrupted while starting)/.test(note ?? "");
 }
 
 /** 130 → "2 min 10 s", 120 → "2 min", 45 → "45 s". */

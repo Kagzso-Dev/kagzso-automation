@@ -1,7 +1,14 @@
 // The Contacts pages' stats bar: GET /api/contacts/stats?channel=… (apps/api/src/domain/contactStats.ts).
 // One channel per request; every number counts that channel's own table only.
 
-import { isSendScheduleChannel, type SendScheduleChannel } from "./sendSchedule.js";
+import {
+  formatHHMM12,
+  formatNextRun,
+  isSendScheduleChannel,
+  upcomingScheduleWindow,
+  type SendScheduleChannel,
+  type SendScheduleInput,
+} from "./sendSchedule.js";
 
 /** email | whatsapp | calls-<language> (calls-en, calls-ta, …): the same allow-list as scheduled sending. */
 export type ContactStatsChannel = SendScheduleChannel;
@@ -34,4 +41,54 @@ export interface ContactStats {
   /** The day's time zone: the saved schedule's, else IST. */
   timezone: string;
   nextRun: { state: ContactStatsNextRunState; at: string | null; endsAt: string | null };
+}
+
+type NextRunSchedule = Pick<SendScheduleInput, "frequency" | "daysOfWeek" | "dayOfMonth" | "windowStart" | "windowEnd" | "timezone"> & {
+  enabled: boolean;
+  savedAt?: string | Date | null;
+};
+type NextRunRun = { status: string; startedAt: string | Date; endedAt?: string | Date | null; note?: string | null; windowEndAt: string | Date };
+
+/**
+ * THE "next run" rule: the NEXT RUN stats card (via the API) and the schedule card's summary both use it, so they
+ * always say the same thing. A run going now → running; paused → paused; else the next window (an open window whose
+ * run already happened counts as used; one that never started before the last save is retried).
+ */
+export function scheduleNextRun(schedule: NextRunSchedule | null, runs: ReadonlyArray<NextRunRun>, now = new Date()): ContactStats["nextRun"] {
+  if (!schedule) return { state: "none", at: null, endsAt: null };
+  const running = runs.find((r) => r.status === "running");
+  if (running) return { state: "running", at: null, endsAt: new Date(running.windowEndAt).toISOString() };
+  if (!schedule.enabled) return { state: "paused", at: null, endsAt: null };
+  const w = upcomingScheduleWindow(schedule, runs, now, schedule.savedAt ?? null);
+  if (!w) return { state: "never", at: null, endsAt: null };
+  return { state: w.openNow ? "open_now" : "scheduled", at: w.start.toISOString(), endsAt: w.end.toISOString() };
+}
+
+/** "9:00 AM": a moment's clock time in the time zone. */
+export function formatClockIn(at: Date, tz: string): string {
+  try {
+    const parts = new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(at);
+    const h = parts.find((p) => p.type === "hour")?.value ?? "00";
+    const m = parts.find((p) => p.type === "minute")?.value ?? "00";
+    return formatHHMM12(`${h}:${m}`);
+  } catch {
+    return formatHHMM12(`${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`);
+  }
+}
+
+/** "Running now (window open until 9:00 AM)" / "Tomorrow 8:00 AM" / "Paused" …: the card's words for a next-run state. */
+export function nextRunPhrase(n: ContactStats["nextRun"], tz: string, now = new Date()): string | null {
+  switch (n.state) {
+    case "running":
+    case "open_now":
+      return n.endsAt ? `Running now (window open until ${formatClockIn(new Date(n.endsAt), tz)})` : "Running now";
+    case "scheduled":
+      return n.at ? formatNextRun(new Date(n.at), tz, now) : null;
+    case "paused":
+      return "Paused";
+    case "never":
+      return "Never (check the days)";
+    default:
+      return null;
+  }
 }

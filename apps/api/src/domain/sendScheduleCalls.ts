@@ -15,8 +15,9 @@ import type { AiCallRun, ScheduledSendRun } from "@prisma/client";
 import {
   alreadyRunMessage,
   callLanguageOfChannel,
+  SEND_SCHEDULE_CALL_GAP_DEFAULT,
+  SEND_SCHEDULE_CALL_GAP_MIN,
   startAiCallsInput,
-  windowLengthMinutes,
   type SendScheduleChannel,
   type SendScheduleConfig,
 } from "@dispatch/shared";
@@ -32,7 +33,6 @@ import {
   claimLedger,
   endRunNow,
   finishScheduledRun,
-  itemsForWindow,
   ledgerFor,
   scheduleTimezone,
   SendScheduleError,
@@ -41,8 +41,6 @@ import {
 
 /** AiCallRun.createdById of a run the schedule started: "send-schedule:<scheduled run id>". */
 export const SCHEDULE_CREATOR = "send-schedule:";
-/** Rough length of one call, to size a run to its window (gap + call). */
-const TYPICAL_CALL_SEC = 90;
 const PLACED = ["DIALING", "RINGING", "IN_PROGRESS", "COMPLETED"];
 const NOT_REACHED = ["FAILED", "NO_ANSWER", "BUSY"];
 
@@ -109,9 +107,21 @@ export async function averageCallSeconds(language: string): Promise<number | nul
   return avg == null ? null : Math.round(Number(avg));
 }
 
+/** The lowest gap a scheduled call run may use: 10 s, or AI_CALLS_MIN_GAP_SEC when that is higher. */
+export function callMinGapSeconds(): number {
+  return Math.max(SEND_SCHEDULE_CALL_GAP_MIN, aiCallsConfig.minGapSec);
+}
+
 export const callScheduleAdapter: ScheduleChannelAdapter = {
+  minGapSeconds: callMinGapSeconds,
+  maxItemsPerRun: () => aiCallsConfig.maxPerRun,
+
   async validate(channel, cfg) {
     const lang = languageOf(channel);
+    const minGap = callMinGapSeconds();
+    if ((cfg.gapSeconds ?? SEND_SCHEDULE_CALL_GAP_DEFAULT) < minGap) {
+      throw new SendScheduleError(`Gap between calls must be at least ${minGap} seconds`);
+    }
     if (!cfg.templateId && lang !== "en") throw new SendScheduleError("Pick a call flow (AI agent) for this language");
     if (cfg.templateId) {
       const flow = await prisma.callFlow.findUnique({ where: { id: cfg.templateId }, select: { id: true } });
@@ -122,22 +132,32 @@ export const callScheduleAdapter: ScheduleChannelAdapter = {
   async start(run: ScheduledSendRun, cfg: SendScheduleConfig) {
     const language = languageOf(run.channel);
     const pending = await candidates(run.channel, run.templateId);
-    const gapSeconds = cfg.gapSeconds ?? 30;
+    const gapSeconds = cfg.gapSeconds ?? SEND_SCHEDULE_CALL_GAP_DEFAULT;
+    // A schedule saved before the 10 s floor (or with AI_CALLS_MIN_GAP_SEC raised since): never call with a gap the
+    // call service refuses. Nothing is claimed, so every customer stays pending; the card says how to fix it.
+    const minGap = callMinGapSeconds();
+    if (gapSeconds < minGap) {
+      return endRunNow(run.id, "not_started", `Not started: Gap between calls must be at least ${minGap} seconds (this schedule has ${gapSeconds} s)`);
+    }
     const used = await callsCountedTowardDailyCap();
     const capLeft = aiCallsConfig.dailyCap - used;
     if (pending.length > 0 && capLeft <= 0) return endRunNow(run.id, "not_started", "Not started: daily AI call limit reached");
-    const room = Math.min(
-      itemsForWindow(windowLengthMinutes(cfg.windowStart, cfg.windowEnd), gapSeconds + TYPICAL_CALL_SEC),
-      aiCallsConfig.maxPerRun,
-      500,
-      capLeft,
-    );
-    // "Calls per run": null = no limit (a schedule saved before the field, or the box left empty).
+    // The TIME WINDOW is the main control: everyone pending is queued (oldest added first) and the run calls one by
+    // one until the end time stops it (a connected call finishes); whoever wasn't reached goes back to "Not called"
+    // for the next run. Only real limits cut the list: "Calls per run" (optional, null = no limit), the server's
+    // per-run cap (AI_CALLS_MAX_PER_RUN) and what is left of today's AI call limit.
     const limit = cfg.contactsPerRun ?? null;
-    const picked = pending.slice(0, limit == null ? room : Math.min(room, limit));
-    // The limit (not the window, the daily cap or the run maximum) left customers waiting: once these calls are
-    // done the run ends as "Stopped: limit reached". The end time still stops it first when it comes first.
-    const cutByLimit = limit != null && limit <= room && pending.length > limit;
+    const caps: Array<{ n: number; note: string }> = [
+      ...(limit != null ? [{ n: limit, note: `Stopped: call limit reached (${limit} calls per run) — the rest wait for the next run` }] : []),
+      { n: aiCallsConfig.maxPerRun, note: `Stopped: the server's per-run cap was reached (AI_CALLS_MAX_PER_RUN = ${aiCallsConfig.maxPerRun}) — the rest wait for the next run` },
+      { n: 500, note: "Stopped: 500 calls per run at most — the rest wait for the next run" },
+      { n: capLeft, note: "Stopped: today's AI call limit was reached — the rest wait for the next run" },
+    ];
+    const cap = caps.reduce((a, b) => (b.n < a.n ? b : a));
+    const picked = pending.slice(0, cap.n);
+    // A limit left customers waiting: once these calls are done the run ends as "Stopped: … limit reached" (its note
+    // says which). The end time still stops it first when it comes first.
+    const cutByLimit = pending.length > cap.n;
     if (picked.length === 0) return endRunNow(run.id, "nothing_to_do", "No customers waiting to be called");
 
     const rows = picked.map((c) => ({ customerName: c.customerName, gender: c.gender, followUpDetail: c.followUpDetail, phone: c.phone }));
@@ -170,7 +190,7 @@ export const callScheduleAdapter: ScheduleChannelAdapter = {
     const callRunId = String(out.json.runId);
     const linked = await prisma.scheduledSendRun.update({
       where: { id: run.id },
-      data: { batchId: callRunId, ...(cutByLimit ? { stopReason: "limit" } : {}) },
+      data: { batchId: callRunId, ...(cutByLimit ? { stopReason: "limit", note: cap.note } : {}) },
     });
     logger.info(
       { channel: run.channel, runId: run.id, callRunId, windowEndAt: run.windowEndAt.toISOString(), toCall: picked.length, callsPerRun: limit, waitingForLaterRuns: pending.length - picked.length },
