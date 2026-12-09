@@ -50,6 +50,21 @@ export const LIMITS = {
 
 export const DEFAULT_WINDOW = { startTime: "10:00", endTime: "18:00", timezone: "Asia/Kolkata" } as const;
 
+/**
+ * Run DM's own caps and gap (Settings → Run DM, migration 0051), separate from the Assisted settings above. Same
+ * defaults; the weekly request maximum is lower (60). Hard-coded on purpose, like LIMITS.
+ */
+export const RUN_DM_LIMITS = {
+  dailyDmCap: { default: 20, min: 1, max: 50 },
+  dailyRequestCap: { default: 10, min: 1, max: 25 },
+  weeklyRequestCap: { default: 60, min: 1, max: 60 },
+  gapMinSeconds: { default: 60, min: 60, max: 600 },
+  gapMaxSeconds: { default: 180, min: 60, max: 900 },
+} as const;
+/** Longest helper address and fallback company / position Settings → Run DM accepts. */
+export const RUN_DM_URL_MAX = 200;
+export const RUN_DM_FALLBACK_MAX = 100;
+
 /** LinkedIn's limit for the note on a connection request (shared with the page). */
 export { LINKEDIN_NOTE_MAX as CONNECTION_NOTE_MAX } from "@dispatch/shared";
 export const TEMPLATE_NAME_MAX = 120;

@@ -12,7 +12,7 @@ import {
   startOfTodayIn,
   zonedTimeToDate,
 } from "@dispatch/shared";
-import { CONNECTION_NOTE_MAX, LIMITS } from "../../config/linkedinInbox.js";
+import { CONNECTION_NOTE_MAX, LIMITS, RUN_DM_FALLBACK_MAX, RUN_DM_LIMITS, RUN_DM_URL_MAX } from "../../config/linkedinInbox.js";
 
 /* ------------------------------------------------------------------ profile URLs */
 
@@ -156,6 +156,63 @@ export function settingsProblems(s: InboxLimits & InboxWindow): Record<string, s
   if (s.endDate != null && !date.test(s.endDate)) out.endDate = "Use YYYY-MM-DD.";
   if (!out.startDate && !out.endDate && s.startDate && s.endDate && s.endDate < s.startDate) out.endDate = "End date must be on or after the start date.";
   return out;
+}
+
+/** Settings → Run DM (migration 0051): Run DM's own keys. The helper token is set separately (never in this body). */
+export interface RunDmSettingsInput extends InboxLimits {
+  enabled: boolean;
+  helperUrl: string | null;
+  startTime: string;
+  endTime: string;
+  timezone: string;
+  fallbackCompany: string | null;
+  fallbackPosition: string | null;
+}
+
+/** Problems with a Run DM settings save, by field (empty = fine). Same rules as the page shows. */
+export function runDmSettingsProblems(s: RunDmSettingsInput): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of Object.keys(RUN_DM_LIMITS) as (keyof typeof RUN_DM_LIMITS)[]) {
+    const v = s[key];
+    const { min, max } = RUN_DM_LIMITS[key];
+    if (!Number.isInteger(v) || v < min || v > max) out[key] = `Must be a whole number from ${min} to ${max}.`;
+  }
+  if (!out.gapMinSeconds && !out.gapMaxSeconds && s.gapMinSeconds > s.gapMaxSeconds) out.gapMaxSeconds = "Must be at least the minimum gap.";
+  if (!out.weeklyRequestCap && !out.dailyRequestCap && s.weeklyRequestCap < s.dailyRequestCap)
+    out.weeklyRequestCap = "Must be at least the daily request cap.";
+  const hhmm = /^([01]\d|2[0-3]):[0-5]\d$/;
+  if (!hhmm.test(s.startTime)) out.startTime = "Use HH:mm.";
+  if (!hhmm.test(s.endTime)) out.endTime = "Use HH:mm.";
+  if (!out.startTime && !out.endTime && s.endTime <= s.startTime) out.endTime = "End time must be after the start time.";
+  try {
+    new Intl.DateTimeFormat("en-GB", { timeZone: s.timezone });
+  } catch {
+    out.timezone = "Unknown time zone.";
+  }
+  const urlProblem = helperUrlProblem(s.helperUrl);
+  if (urlProblem) out.helperUrl = urlProblem;
+  for (const key of ["fallbackCompany", "fallbackPosition"] as const) {
+    const v = s[key];
+    if (v == null) continue;
+    if (v.length > RUN_DM_FALLBACK_MAX) out[key] = `At most ${RUN_DM_FALLBACK_MAX} characters.`;
+    else if (/[{}]/.test(v)) out[key] = "Can't contain { or }.";
+  }
+  return out;
+}
+
+/** The helper's address: empty, or an http(s) address without a user name or password, at most RUN_DM_URL_MAX long. */
+export function helperUrlProblem(v: string | null): string | null {
+  if (v == null || v === "") return null;
+  if (v.length > RUN_DM_URL_MAX) return `At most ${RUN_DM_URL_MAX} characters.`;
+  let u: URL;
+  try {
+    u = new URL(v);
+  } catch {
+    return "Use an address like http://127.0.0.1:8765";
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return "Must start with http:// or https://";
+  if (u.username || u.password) return "Leave out any user name or password.";
+  return null;
 }
 
 /* ------------------------------------------------------------------ the working window */

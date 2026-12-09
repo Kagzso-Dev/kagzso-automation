@@ -33,6 +33,7 @@ export const RUN_END_REASONS = {
   helper_not_started: "paused",
   inbox_paused: "paused",
   mode_changed: "paused",
+  run_dm_off: "paused", // Settings → Run DM switched off
   error: "paused",
 } as const satisfies Record<string, "finished" | "paused">;
 export type RunEndReason = keyof typeof RUN_END_REASONS;

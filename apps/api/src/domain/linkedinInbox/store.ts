@@ -27,6 +27,7 @@ import {
   queueBlocker,
   randomGapSeconds,
   renderTemplate,
+  runDmSettingsProblems,
   settingsProblems,
   warningPauseReason,
   windowState,
@@ -35,6 +36,7 @@ import {
   type Gate,
   type InboxLimits,
   type InboxWindow,
+  type RunDmSettingsInput,
   type SentCounts,
   type WarningKind,
 } from "./rules.js";
@@ -114,6 +116,93 @@ export async function saveSettings(input: SettingsInput, actor: Actor): Promise<
     actor,
   );
   return row;
+}
+
+/* ------------------------------------------------------------------ Run DM settings (Settings → Run DM, migration 0051) */
+
+/**
+ * The settings Run DM works with: its OWN caps, gap, working hours and time zone (runDm* columns; no start / end
+ * dates) in place of the Assisted ones. The shared state of the one LinkedIn account — pause, the gap timer, failures
+ * in a row, the mode — stays as it is.
+ */
+export function runDmView(s: LinkedInInboxSettings): LinkedInInboxSettings {
+  return {
+    ...s,
+    dailyDmCap: s.runDmDailyDmCap,
+    dailyRequestCap: s.runDmDailyRequestCap,
+    weeklyRequestCap: s.runDmWeeklyRequestCap,
+    gapMinSeconds: s.runDmGapMinSeconds,
+    gapMaxSeconds: s.runDmGapMaxSeconds,
+    startTime: s.runDmStartTime,
+    endTime: s.runDmEndTime,
+    timezone: s.runDmTimezone,
+    startDate: null,
+    endDate: null,
+  };
+}
+
+export type RunDmFallbacks = { company: string | null; position: string | null };
+export const runDmFallbacks = (s: LinkedInInboxSettings): RunDmFallbacks => ({ company: s.runDmFallbackCompany, position: s.runDmFallbackPosition });
+
+/** A contact with Run DM's fallback company / position where its own value is blank (for filling the text only). */
+export function withFallbacks<C extends { company: string | null; position: string | null }>(c: C, fb: RunDmFallbacks | undefined): C {
+  if (!fb) return c;
+  return {
+    ...c,
+    company: c.company?.trim() ? c.company : fb.company || c.company,
+    position: c.position?.trim() ? c.position : fb.position || c.position,
+  };
+}
+
+export async function saveRunDmSettings(input: RunDmSettingsInput, actor: Actor): Promise<LinkedInInboxSettings> {
+  const problems = runDmSettingsProblems(input);
+  if (Object.keys(problems).length > 0) throw new InboxError("Check the highlighted Run DM settings.", 400, { fields: problems });
+  await getSettings();
+  const row = await prisma.linkedInInboxSettings.update({
+    where: { id: SETTINGS_ID },
+    data: {
+      runDmEnabled: input.enabled,
+      runDmHelperUrl: input.helperUrl || null,
+      runDmDailyDmCap: input.dailyDmCap,
+      runDmDailyRequestCap: input.dailyRequestCap,
+      runDmWeeklyRequestCap: input.weeklyRequestCap,
+      runDmGapMinSeconds: input.gapMinSeconds,
+      runDmGapMaxSeconds: input.gapMaxSeconds,
+      runDmStartTime: input.startTime,
+      runDmEndTime: input.endTime,
+      runDmTimezone: input.timezone,
+      runDmFallbackCompany: input.fallbackCompany || null,
+      runDmFallbackPosition: input.fallbackPosition || null,
+    },
+  });
+  await logEvent(
+    "run_dm_settings_saved",
+    `Run DM ${input.enabled ? "on" : "off"}: DM cap ${input.dailyDmCap}/day, requests ${input.dailyRequestCap}/day and ${input.weeklyRequestCap}/week, gap ${input.gapMinSeconds}-${input.gapMaxSeconds} s, ${input.startTime}-${input.endTime} ${input.timezone}`,
+    actor,
+  );
+  return row;
+}
+
+/** A new helper token for Run DM (shown once; only its hash and last 4 characters are kept). Replaces any older one. */
+export async function createRunDmHelperToken(actor: { id: string; email: string }, now = new Date()): Promise<{ token: string; hint: string }> {
+  await getSettings();
+  const token = `lir_${randomBytes(32).toString("base64url")}`;
+  const hint = token.slice(-4);
+  await prisma.linkedInInboxSettings.update({
+    where: { id: SETTINGS_ID },
+    data: { runDmHelperTokenHash: sha256(token), runDmHelperTokenHint: hint, runDmHelperTokenAt: now, runDmHelperTokenBy: actor.email },
+  });
+  await logEvent("run_dm_token_created", `Run DM helper token created by ${actor.email}`, actor);
+  return { token, hint };
+}
+
+export async function removeRunDmHelperToken(actor: { id: string; email: string }): Promise<void> {
+  await getSettings();
+  await prisma.linkedInInboxSettings.update({
+    where: { id: SETTINGS_ID },
+    data: { runDmHelperTokenHash: null, runDmHelperTokenHint: null, runDmHelperTokenAt: null, runDmHelperTokenBy: null },
+  });
+  await logEvent("run_dm_token_removed", `Run DM helper token removed by ${actor.email}`, actor);
 }
 
 export const settingsDefaults = () => ({
@@ -472,14 +561,15 @@ export interface Card {
   missing: string[];
 }
 
-async function cardFor(action: LinkedInInboxAction): Promise<Card | null> {
+async function cardFor(action: LinkedInInboxAction, fallbacks?: RunDmFallbacks): Promise<Card | null> {
   const [contact, template] = await Promise.all([
     prisma.linkedInInboxContact.findUnique({ where: { id: action.contactId } }),
     prisma.linkedInInboxTemplate.findUnique({ where: { id: action.templateId }, include: templateInclude }),
   ]);
   if (!contact || !template) return null;
-  const msg = renderTemplate(template.body, contact);
-  const note = template.connectionNote ? renderTemplate(template.connectionNote, contact) : null;
+  const values = withFallbacks(contact, fallbacks); // Run DM: its fallback company / position where blank
+  const msg = renderTemplate(template.body, values);
+  const note = template.connectionNote ? renderTemplate(template.connectionNote, values) : null;
   return { action, contact, template, message: msg.text, note: note?.text || null, missing: [...new Set([...msg.missing, ...(note?.missing ?? [])])] };
 }
 
@@ -488,8 +578,15 @@ async function cardFor(action: LinkedInInboxAction): Promise<Card | null> {
  * comes back first (reload-safe); one left for CLAIM_STALE_MS by someone else is offered again. Claiming is a
  * conditional update, so two people never get the same card.
  */
-export async function nextCard(holder: string, now = new Date(), only?: { templateId?: string }): Promise<{ card: Card | null; gate: Gate; counts: SentCounts; settings: LinkedInInboxSettings }> {
-  const settings = await getSettings();
+export async function nextCard(
+  holder: string,
+  now = new Date(),
+  only?: { templateId?: string; runDm?: boolean },
+): Promise<{ card: Card | null; gate: Gate; counts: SentCounts; settings: LinkedInInboxSettings }> {
+  const row = await getSettings();
+  // Run DM: its own caps, gap, hours and time zone, and its fallback company / position.
+  const settings = only?.runDm ? runDmView(row) : row;
+  const fallbacks = only?.runDm ? runDmFallbacks(row) : undefined;
   const { gate, counts } = await currentGate(settings, now);
   if (!gate.ok) return { card: null, gate, counts, settings };
 
@@ -498,7 +595,7 @@ export async function nextCard(holder: string, now = new Date(), only?: { templa
     orderBy: { queuedAt: "asc" },
   });
   if (mine) {
-    const card = await cardFor(mine);
+    const card = await cardFor(mine, fallbacks);
     if (card) return { card, gate, counts, settings };
   }
   const stale = new Date(now.getTime() - CLAIM_STALE_MS);
@@ -518,7 +615,7 @@ export async function nextCard(holder: string, now = new Date(), only?: { templa
     });
     if (count === 0) continue; // someone else took it
     const claimed = { ...next, status: "in_progress", claimedAt: now, claimedBy: holder };
-    const card = await cardFor(claimed);
+    const card = await cardFor(claimed, fallbacks);
     if (card) return { card, gate, counts, settings };
     await prisma.linkedInInboxAction.update({ where: { id: next.id }, data: { status: "skipped", error: "Contact or template no longer exists", doneAt: now } });
   }
@@ -546,7 +643,10 @@ export async function completeAction(actionId: string, outcome: Outcome, actor: 
   const action = await prisma.linkedInInboxAction.findUnique({ where: { id: actionId } });
   if (!action) throw new InboxError("Queue item not found", 404);
   if (!["queued", "in_progress"].includes(action.status)) throw new InboxError(`This item is already ${action.status}.`, 409);
-  const settings = await getSettings();
+  const row = await getSettings();
+  // Full auto (Run DM) uses its own gap and fallback company / position; Assisted keeps its own settings.
+  const settings = mode === "full_auto" ? runDmView(row) : row;
+  const fallbacks = mode === "full_auto" ? runDmFallbacks(row) : undefined;
   const contact = await prisma.linkedInInboxContact.findUnique({ where: { id: action.contactId } });
   const done = { doneAt: now, doneByEmail: actorEmail(actor), mode, claimedAt: null, claimedBy: null };
   const finish = async (id: string, data: Prisma.LinkedInInboxActionUpdateManyMutationInput) => {
@@ -557,7 +657,7 @@ export async function completeAction(actionId: string, outcome: Outcome, actor: 
     contact ? prisma.linkedInInboxContact.update({ where: { id: contact.id }, data: { lastActionAt: now, ...data } }) : null;
 
   if (outcome.type === "sent") {
-    const card = await cardFor(action);
+    const card = await cardFor(action, fallbacks);
     const kind = outcome.as;
     const text = kind === "dm" ? (card?.message ?? null) : (card?.note ?? null);
     let rowId = action.id;
@@ -734,12 +834,21 @@ export async function revokeRunnerKey(actor: { id: string; email: string }): Pro
   await logEvent("runner_key_revoked", `Runner key cancelled by ${actor.email}`, actor);
 }
 
-/** True when `key` is the current, unexpired runner key and the mode is Full auto. */
-export function runnerKeyValid(s: LinkedInInboxSettings, key: string | undefined, now = new Date()): boolean {
-  if (!key || !s.runnerKeyHash || !s.runnerKeyExpiresAt || s.runnerKeyExpiresAt <= now || s.mode !== "full_auto") return false;
+const hashMatches = (key: string, hash: string | null) => {
+  if (!hash) return false;
   const a = Buffer.from(sha256(key), "hex");
-  const b = Buffer.from(s.runnerKeyHash, "hex");
+  const b = Buffer.from(hash, "hex");
   return a.length === b.length && timingSafeEqual(a, b);
+};
+
+/**
+ * True, while the mode is Full auto, when `key` is the current unexpired runner key (12 h, Queue → Run DM → Helper)
+ * or the Run DM helper token (Settings → Run DM).
+ */
+export function runnerKeyValid(s: LinkedInInboxSettings, key: string | undefined, now = new Date()): boolean {
+  if (!key || s.mode !== "full_auto") return false;
+  const keyOk = !!s.runnerKeyExpiresAt && s.runnerKeyExpiresAt > now && hashMatches(key, s.runnerKeyHash);
+  return keyOk || hashMatches(key, s.runDmHelperTokenHash);
 }
 
 export async function runnerHeartbeat(loggedIn: boolean, now = new Date()): Promise<void> {

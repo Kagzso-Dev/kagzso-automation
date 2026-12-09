@@ -73,7 +73,14 @@ const PROSPECTS = [
 const BODY = "Hi {{first_name}},\n\nI saw your work at {{company}}. Would love to swap notes.";
 const NOTE = "Hi {{first_name}}, I'd like to connect about {{company}}.";
 
-/** Seed contacts + a template (with a real PNG), queue `who` in that order, start Run DM, create the runner key. */
+/** Settings → Run DM: turn Run DM on, with `over` replacing any of its keys. */
+async function runDmSettings(over: Record<string, unknown> = {}) {
+  const cur = (await call("GET", `${B}/settings/run-dm`)).data.settings;
+  const keys = ["enabled", "helperUrl", "dailyDmCap", "dailyRequestCap", "weeklyRequestCap", "gapMinSeconds", "gapMaxSeconds", "startTime", "endTime", "timezone", "fallbackCompany", "fallbackPosition"];
+  return call("PUT", `${B}/settings/run-dm`, { ...Object.fromEntries(keys.map((k) => [k, cur[k]])), enabled: true, ...over });
+}
+
+/** Seed contacts + a template (with a real PNG), queue `who` in that order, turn Run DM on (its own settings), start it, create the runner key. */
 async function setup(o: { who: string[]; count?: number; settings?: Record<string, unknown>; body?: string; note?: string | null; start?: boolean }): Promise<any> {
   const t = await call("POST", `${B}/templates`, { name: "Intro", body: o.body ?? BODY, connectionNote: o.note === undefined ? NOTE : o.note });
   expect(t.status).toBe(201);
@@ -84,12 +91,8 @@ async function setup(o: { who: string[]; count?: number; settings?: Record<strin
   const id = (slug: string) => contacts.find((c) => c.profileUrl.endsWith(`/${slug}`)).id as string;
   const q = await call("POST", `${B}/queue`, { templateId: t.data.id, contactIds: o.who.map(id) });
   expect(q.status).toBe(200);
-  if (o.settings) {
-    const cur = (await call("GET", `${B}/overview`)).data.settings;
-    const keys = ["dailyDmCap", "dailyRequestCap", "weeklyRequestCap", "gapMinSeconds", "gapMaxSeconds", "startTime", "endTime", "timezone", "startDate", "endDate"];
-    const r = await call("PUT", `${B}/settings`, { ...Object.fromEntries(keys.map((k) => [k, cur[k]])), ...o.settings });
-    expect(r.status).toBe(200);
-  }
+  const r = await runDmSettings(o.settings);
+  expect(r.status, JSON.stringify(r.data)).toBe(200);
   if (o.start === false) return { templateId: t.data.id as string, id };
   const started = await call("POST", `${B}/runs`, { templateId: t.data.id, count: o.count ?? 10, confirm: true });
   expect(started.status, JSON.stringify(started.data)).toBe(201);
@@ -500,5 +503,188 @@ describe("Run DM: the helper's server client", () => {
     const api = createApi("http://x", "k", once, async () => undefined);
     await expect(api.poll()).rejects.toThrow(/500: boom/);
     expect(once).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Settings → Run DM (its own keys, migration 0051)", () => {
+  const ASSISTED = ["dailyDmCap", "dailyRequestCap", "weeklyRequestCap", "gapMinSeconds", "gapMaxSeconds", "startTime", "endTime", "timezone", "startDate", "endDate"];
+
+  it("starts off with safe defaults, and Run DM can't start until it is turned on", async () => {
+    const g = await call("GET", `${B}/settings/run-dm`);
+    expect(g.status).toBe(200);
+    expect(g.data.settings).toEqual({
+      enabled: false,
+      helperUrl: null,
+      helperToken: { set: false },
+      dailyDmCap: 20,
+      dailyRequestCap: 10,
+      weeklyRequestCap: 60,
+      gapMinSeconds: 60,
+      gapMaxSeconds: 180,
+      startTime: "10:00",
+      endTime: "18:00",
+      timezone: "Asia/Kolkata",
+      fallbackCompany: null,
+      fallbackPosition: null,
+    });
+    expect(g.data.limits).toMatchObject({ dailyDmCap: { max: 50 }, dailyRequestCap: { max: 25 }, weeklyRequestCap: { max: 60 } });
+    const s = await setup({ who: ["priya-raman"], start: false });
+    await runDmSettings({ enabled: false });
+    const r = await call("POST", `${B}/runs`, { templateId: s.templateId, count: 1, confirm: true });
+    expect(r.status).toBe(409);
+    expect(r.data.error).toMatch(/Run DM is off.*Settings → Run DM/);
+    expect((await current()).options.enabled).toBe(false);
+  });
+
+  it("saves and loads the new keys; the Assisted settings keep their values", async () => {
+    const before = (await call("GET", `${B}/overview`)).data.settings;
+    const r = await runDmSettings({
+      helperUrl: "http://127.0.0.1:8765",
+      dailyDmCap: 50,
+      dailyRequestCap: 25,
+      weeklyRequestCap: 60,
+      gapMinSeconds: 90,
+      gapMaxSeconds: 240,
+      startTime: "09:30",
+      endTime: "17:45",
+      timezone: "UTC",
+      fallbackCompany: "  your team  ",
+      fallbackPosition: "",
+    });
+    expect(r.status).toBe(200);
+    const again = (await call("GET", `${B}/settings/run-dm`)).data.settings;
+    expect(again).toMatchObject({ enabled: true, helperUrl: "http://127.0.0.1:8765", dailyDmCap: 50, dailyRequestCap: 25, weeklyRequestCap: 60, gapMinSeconds: 90, gapMaxSeconds: 240, startTime: "09:30", endTime: "17:45", timezone: "UTC", fallbackCompany: "your team", fallbackPosition: null });
+    const after = (await call("GET", `${B}/overview`)).data.settings;
+    for (const k of ASSISTED) expect(after[k]).toEqual(before[k]);
+    expect(inbox.tables.linkedInInboxEvent.map((e) => e.type)).toContain("run_dm_settings_saved");
+  });
+
+  it("validates: maximums 50 / 25 / 60, end time after start time, the helper address", async () => {
+    const bad = await runDmSettings({ dailyDmCap: 51, dailyRequestCap: 26, weeklyRequestCap: 61, startTime: "18:00", endTime: "09:00", helperUrl: "ftp://pc.local", fallbackCompany: "{{x}}" });
+    expect(bad.status).toBe(400);
+    expect(Object.keys(bad.data.details.fields).sort()).toEqual(["dailyDmCap", "dailyRequestCap", "endTime", "fallbackCompany", "helperUrl", "weeklyRequestCap"]);
+    expect(bad.data.details.fields.endTime).toMatch(/after the start time/);
+    expect((await runDmSettings({ startTime: "10:00", endTime: "10:00" })).data.details.fields.endTime).toMatch(/after the start time/);
+    expect((await runDmSettings({ helperUrl: "not a url" })).data.details.fields.helperUrl).toMatch(/http:\/\/127\.0\.0\.1/);
+    expect((await runDmSettings({ helperUrl: "http://me:secret@127.0.0.1:8765" })).data.details.fields.helperUrl).toMatch(/user name or password/);
+    expect((await runDmSettings({ gapMinSeconds: 200, gapMaxSeconds: 100 })).data.details.fields.gapMaxSeconds).toMatch(/at least the minimum/);
+    expect((await runDmSettings({ dailyRequestCap: 20, weeklyRequestCap: 10 })).data.details.fields.weeklyRequestCap).toMatch(/at least the daily/);
+    // The token can't be set through this body.
+    expect((await runDmSettings({ helperToken: "lir_mine" })).status).toBe(400);
+    expect((await call("GET", `${B}/settings/run-dm`)).data.settings.enabled).toBe(false); // nothing was saved
+  });
+
+  it("the helper token is shown once, then only masked; it is never returned, stored or logged in clear, and the helper can use it", async () => {
+    const created = await call("POST", `${B}/settings/run-dm/token`);
+    expect(created.status).toBe(201);
+    const tokenValue = created.data.token as string;
+    expect(tokenValue).toMatch(/^lir_[A-Za-z0-9_-]{40,}$/);
+    expect(created.data.settings.helperToken).toMatchObject({ set: true, masked: `lir_••••••••${tokenValue.slice(-4)}`, createdBy: "admin@test" });
+
+    const responses = [
+      await call("GET", `${B}/settings/run-dm`),
+      await call("GET", `${B}/overview`),
+      await call("GET", `${B}/events`),
+      await call("GET", `${B}/runs/current`),
+      await call("GET", `${B}/config`),
+    ];
+    for (const r of responses) {
+      expect(JSON.stringify(r.data)).not.toContain(tokenValue);
+      expect(JSON.stringify(r.data)).not.toMatch(/TokenHash|runDmHelperToken/);
+    }
+    const row = inbox.tables.linkedInInboxSettings[0]!;
+    expect(row.runDmHelperTokenHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(row)).not.toContain(tokenValue);
+    expect(JSON.stringify(inbox.tables.linkedInInboxEvent)).not.toContain(tokenValue);
+
+    // The helper signs in with it (Full auto on), and not after it is removed.
+    const s = await setup({ who: ["priya-raman"] });
+    expect(s.run).toBeTruthy();
+    const viaToken = createApi(base, tokenValue, realFetch);
+    expect((await viaToken.poll(false)).run).toMatchObject({ id: s.runId });
+    expect((await call("DELETE", `${B}/settings/run-dm/token`)).data.settings.helperToken).toEqual({ set: false });
+    await expect(viaToken.poll(false)).rejects.toThrow(/refused the runner key/);
+  });
+
+  it("Run DM reads only its own keys: Assisted's cap 1 and closed hours don't stop it; Run DM's cap does", async () => {
+    // Assisted: 1 message a day, hours that have already closed today (it's noon).
+    const cur = (await call("GET", `${B}/overview`)).data.settings;
+    const assisted = await call("PUT", `${B}/settings`, { ...Object.fromEntries(ASSISTED.map((k) => [k, cur[k]])), dailyDmCap: 1, startTime: "06:00", endTime: "07:00" });
+    expect(assisted.status).toBe(200);
+    expect((await call("GET", `${B}/overview`)).data.gate).toMatchObject({ ok: false, reason: "outside_hours" }); // Assisted is closed
+
+    const s = await setup({ who: ["priya-raman", "arun-kumar", "meena-sundar"], settings: { dailyDmCap: 2, gapMinSeconds: 120, gapMaxSeconds: 120 } });
+    const browser = mockBrowser({});
+    const out = await go(s, browser);
+    expect(browser.calls.filter((x) => x.op === "dm_sent").map((x) => x.who)).toEqual(["priya-raman", "arun-kumar"]); // Run DM's cap: 2
+    expect(out.reason).toBe("cap_reached");
+    expect((await current()).run.endMessage).toMatch(/Cap reached: today's message limit is used up; 1 contact\(s\) stay queued/);
+    expect(sleeps.reduce((a, b) => a + b, 0)).toBeGreaterThanOrEqual(120_000); // Run DM's own gap (120 s)
+    expect((await call("GET", `${B}/overview`)).data.settings).toMatchObject({ dailyDmCap: 1, startTime: "06:00", endTime: "07:00" }); // untouched
+  });
+
+  it("Run DM's working hours stop it even when Assisted's hours are open", async () => {
+    const s = await setup({ who: ["priya-raman"], start: false });
+    await runDmSettings({ startTime: "06:00", endTime: "07:00" });
+    const r = await call("POST", `${B}/runs`, { templateId: s.templateId, count: 1, confirm: true });
+    expect(r.status).toBe(409);
+    expect(r.data.error).toMatch(/Run DM's working hours \(06:00-07:00/);
+    expect((await call("GET", `${B}/overview`)).data.gate.ok).toBe(true); // Assisted still open
+  });
+
+  it("fills a blank company / position from Run DM's fallbacks (Run DM only)", async () => {
+    // Ravi has no company: normally skipped at Step 1 ("No value for {{company}}").
+    const s = await setup({ who: ["ravi-nair"], settings: { fallbackCompany: "your team" } });
+    const browser = mockBrowser({ profile: () => ({ state: "not_connected" }) });
+    await go(s, browser);
+    expect(browser.calls.find((x) => x.op === "request")?.note).toBe("Hi Ravi, I'd like to connect about your team.");
+    expect(actionOf("ravi-nair").find((a) => a.kind === "request")).toMatchObject({ status: "sent", messageText: "Hi Ravi, I'd like to connect about your team." });
+    expect(inbox.tables.linkedInInboxContact.find((c) => c.profileUrl.endsWith("/ravi-nair"))?.company ?? null).toBeNull(); // the contact itself is unchanged
+  });
+
+  it("turning Run DM off in Settings ends a run at once", async () => {
+    const s = await setup({ who: ["priya-raman", "arun-kumar"] });
+    const browser = mockBrowser({
+      beforeSendHook: async (slug) => {
+        if (slug === "arun-kumar") expect((await runDmSettings({ enabled: false })).status).toBe(200);
+      },
+    });
+    const out = await go(s, browser);
+    expect(browser.calls.filter((x) => x.op === "dm_sent").map((x) => x.who)).toEqual(["priya-raman"]);
+    expect((await current()).run).toMatchObject({ status: "paused", endReason: "run_dm_off" });
+    expect(out.reason).toBeTruthy();
+  });
+
+  it("admins only, and only with the Full auto flag on", async () => {
+    expect((await call("GET", `${B}/settings/run-dm`, undefined, "EDITOR")).status).toBe(403);
+    expect((await call("PUT", `${B}/settings/run-dm`, {}, "EDITOR")).status).toBe(403);
+    expect((await call("POST", `${B}/settings/run-dm/token`, undefined, "EDITOR")).status).toBe(403);
+    process.env.LINKEDIN_FULL_AUTO_ENABLED = "false";
+    expect((await call("GET", `${B}/settings/run-dm`)).status).toBe(404);
+    expect((await call("POST", `${B}/settings/run-dm/token`)).status).toBe(404);
+  });
+});
+
+describe("the Inbox doesn't depend on the LinkedIn Ads connection", () => {
+  it("works with no ads token, account or connection: overview, queue and a whole Run DM", async () => {
+    for (const k of ["LINKEDIN_ACCESS_TOKEN", "LINKEDIN_AD_ACCOUNT_ID", "LINKEDIN_CLIENT_ID", "LINKEDIN_CLIENT_SECRET"]) delete process.env[k];
+    const adsCalls: string[] = [];
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input: any, init?: any) => {
+      const url = String(input?.url ?? input);
+      if (/linkedin\.com\/(rest|v2)\//.test(url)) adsCalls.push(url);
+      return realFetch(input, init);
+    });
+    try {
+      expect((await call("GET", `${B}/config`)).status).toBe(200);
+      expect((await call("GET", `${B}/overview`)).status).toBe(200);
+      const s = await setup({ who: ["priya-raman", "kavya-iyer"] });
+      const browser = mockBrowser({ profile: (slug) => ({ state: slug === "priya-raman" ? "connected" : "not_connected" }) });
+      const out = await go(s, browser);
+      expect(out.reason).toBe("count_reached");
+      expect(browser.calls.filter((x) => x.op === "dm_sent" || x.op === "request_sent")).toHaveLength(2);
+      expect(adsCalls).toEqual([]); // never asked LinkedIn's Marketing API anything
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

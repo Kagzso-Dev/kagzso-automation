@@ -31,7 +31,26 @@ const s = vi.hoisted(() => ({
   card: null as any,
   posts: [] as Array<{ path: string; json: any }>,
   run: null as any,
+  runDm: null as any, // Settings → Run DM, as the API keeps it
+  adsConnected: true,
 }));
+
+const RUN_DM = () => ({
+  enabled: true,
+  helperUrl: "http://127.0.0.1:8765",
+  helperToken: { set: true, masked: "lir_••••••••a1B2", createdAt: "2026-12-09T10:00:00.000Z", createdBy: "a@example.com" },
+  dailyDmCap: 20,
+  dailyRequestCap: 10,
+  weeklyRequestCap: 60,
+  gapMinSeconds: 60,
+  gapMaxSeconds: 180,
+  startTime: "10:00",
+  endTime: "18:00",
+  timezone: "Asia/Kolkata",
+  fallbackCompany: null,
+  fallbackPosition: null,
+});
+const RUN_DM_LIMITS = () => ({ dailyDmCap: LIMIT(20, 50), dailyRequestCap: LIMIT(10, 25), weeklyRequestCap: LIMIT(60, 60), gapMinSeconds: LIMIT(60, 600, 60), gapMaxSeconds: LIMIT(180, 900, 60) });
 
 const FLOW = [
   { key: "write", n: "1", name: "Write in inbox", hint: "text, image, video" },
@@ -68,8 +87,8 @@ const RUNS_CURRENT = () => ({
   run: s.run,
   steps: s.run ? [{ id: "st1", step: "send_dm", contactName: "Priya Raman", actionId: "a1", result: "sent", detail: null, error: null, createdAt: new Date().toISOString() }] : [],
   flow: FLOW,
-  options: { templates: [{ id: "t1", name: "Intro", queued: 7 }], capacity: { total: 4, dm: 3, request: 1 }, window: { open: true, closesAt: null }, maxContacts: 200 },
-  helper: { keyActive: true, keyExpiresAt: new Date(Date.now() + 3_600_000).toISOString(), seenAt: new Date().toISOString(), loggedIn: true },
+  options: { enabled: s.runDm?.enabled ?? true, templates: [{ id: "t1", name: "Intro", queued: 7 }], capacity: { total: 4, dm: 3, request: 1 }, window: { open: true, closesAt: null }, maxContacts: 200 },
+  helper: { keyActive: true, keyExpiresAt: new Date(Date.now() + 3_600_000).toISOString(), seenAt: new Date().toISOString(), loggedIn: true, url: s.runDm?.helperUrl ?? null, tokenSet: !!s.runDm?.helperToken?.set },
 });
 
 const SETTINGS = () => ({
@@ -152,10 +171,25 @@ vi.mock("../src/lib/api", async (importOriginal) => {
       if (path === "/api/automation/linkedin-inbox/queue/a1/complete") return { status: "sent", kind: "dm", gapSeconds: 90 };
       if (path === "/api/automation/linkedin-inbox/mode") return { settings: SETTINGS() };
       if (path === "/api/automation/linkedin-inbox/runs/current") return RUNS_CURRENT();
+      if (path === "/api/automation/linkedin-inbox/settings/run-dm") {
+        if (method === "PUT") s.runDm = { ...s.runDm, ...opts!.json };
+        return { settings: s.runDm, limits: RUN_DM_LIMITS() };
+      }
+      if (path === "/api/automation/linkedin-inbox/settings/run-dm/token") {
+        if (method === "DELETE") {
+          s.runDm = { ...s.runDm, helperToken: { set: false } };
+          return { settings: s.runDm };
+        }
+        s.runDm = { ...s.runDm, helperToken: { set: true, masked: "lir_••••••••Zz9Q", createdAt: new Date().toISOString(), createdBy: "a@example.com" } };
+        return { token: "lir_THIS-IS-THE-NEW-TOKEN-shown-once-Zz9Q", settings: s.runDm };
+      }
+      if (path === "/api/automation/linkedin-inbox/events") return { items: [] };
       if (path === "/api/automation/linkedin-inbox/runs") return { run: RUN({ status: "waiting_helper" }) };
       if (path === "/api/automation/linkedin-inbox/runs/r1/stop") return { run: RUN({ status: "paused", endReason: "stopped", endMessage: "Stopped by a@example.com." }) };
       if (path === "/api/automation/linkedin/status")
-        return { platform: "linkedin", ads: { configured: true, connected: true, account: { id: "1", name: "LI", currency: "INR", status: "ACTIVE" }, error: null }, dm: { available: false, reason: "x" } };
+        return s.adsConnected
+          ? { platform: "linkedin", ads: { configured: true, connected: true, account: { id: "1", name: "LI", currency: "INR", status: "ACTIVE" }, error: null }, dm: { available: false, reason: "x" } }
+          : { platform: "linkedin", ads: { configured: true, connected: false, account: null, error: { code: "token_invalid", message: "LinkedIn rejected the access token." } }, dm: { available: false, reason: "x" } };
       if (path === "/api/automation/linkedin/campaigns") return { campaigns: [], metricsError: null, currency: "INR" };
       if (path.startsWith("/api/automation/linkedin/ads")) throw new real.ApiError(404, "not found");
       throw new Error(`unexpected API call: ${method} ${path}`);
@@ -197,7 +231,7 @@ const where = () => screen.getByTestId("location").textContent;
 const pageTab = (name: string) => within(screen.getByRole("tablist", { name: "LinkedIn Automation" })).getByRole("tab", { name });
 
 beforeEach(() => {
-  Object.assign(s, { inbox: true, automation: true, role: "ADMIN", fullAuto: false, mode: "assisted", paused: false, gate: { ok: true, kinds: ["dm", "request"] }, card: CARD, posts: [], run: null });
+  Object.assign(s, { inbox: true, automation: true, role: "ADMIN", fullAuto: false, mode: "assisted", paused: false, gate: { ok: true, kinds: ["dm", "request"] }, card: CARD, posts: [], run: null, runDm: RUN_DM(), adsConnected: true });
   localStorage.clear();
 });
 afterEach(() => {
@@ -434,5 +468,120 @@ describe("Run DM", () => {
     const banner = (await within(panel).findAllByRole("alert")).find((a) => /Last run paused/.test(a.textContent ?? ""))!;
     expect(banner.textContent).toMatch(/Last run paused: LinkedIn showed a CAPTCHA/);
     expect(within(banner).getByText("Messages sent").nextSibling?.textContent).toBe("1");
+  });
+});
+
+describe("Inbox without the LinkedIn Ads connection", () => {
+  it("the Inbox tab works while the ads account is disconnected, and never asks the ads API", async () => {
+    s.adsConnected = false;
+    renderAt(INBOX);
+    expect(await screen.findByRole("region", { name: "Next contact" })).toBeTruthy();
+    for (const label of ["Sent today", "Remaining today", "Requests pending", "Replied", "Failed"]) expect(screen.getByText(label)).toBeTruthy();
+    expect(within(screen.getByRole("tablist", { name: "LinkedIn Inbox sections" })).getAllByRole("tab")).toHaveLength(5);
+    const paths = vi.mocked(api).mock.calls.map(([p]) => String(p));
+    expect(paths.filter((p) => p.startsWith("/api/automation/linkedin/"))).toEqual([]);
+    // Campaigns & Ads still shows the disconnected account as before.
+    fireEvent.click(pageTab("Campaigns & Ads"));
+    expect(await screen.findByText("Token expired")).toBeTruthy();
+  });
+});
+
+describe("Settings → Run DM", () => {
+  const openSettings = async () => {
+    renderAt(INBOX);
+    fireEvent.click(await within(await screen.findByRole("tablist", { name: "LinkedIn Inbox sections" })).findByRole("tab", { name: "Settings" }));
+    return screen.findByRole("region", { name: "Run DM" }).catch(async () => (await screen.findByRole("heading", { name: "Run DM" })).closest("section") as HTMLElement);
+  };
+
+  it("is hidden while the Full auto flag is off", async () => {
+    renderAt(INBOX);
+    fireEvent.click(await screen.findByRole("tab", { name: "Settings" }));
+    await screen.findByRole("heading", { name: "Safety limits" });
+    expect(screen.queryByRole("heading", { name: "Run DM" })).toBeNull();
+    expect(vi.mocked(api).mock.calls.some(([p]) => String(p).includes("/settings/run-dm"))).toBe(false);
+  });
+
+  it("loads the keys, saves them, and they are there after a refresh", async () => {
+    s.fullAuto = true;
+    const section = await openSettings();
+    const dm = (await within(section).findByLabelText("Messages per day")) as HTMLInputElement;
+    expect(dm.value).toBe("20");
+    expect((within(section).getByLabelText("Helper address") as HTMLInputElement).value).toBe("http://127.0.0.1:8765");
+    fireEvent.change(dm, { target: { value: "35" } });
+    fireEvent.change(within(section).getByLabelText("Connection requests per day"), { target: { value: "20" } });
+    fireEvent.change(within(section).getByLabelText("Fallback company"), { target: { value: "your team" } });
+    fireEvent.change(within(section).getByLabelText("Run DM end time: hour"), { target: { value: "5" } }); // 5 PM
+    fireEvent.click(within(section).getByRole("button", { name: "Save Run DM settings" }));
+    await waitFor(() => expect(s.posts.find((p) => p.path.endsWith("/settings/run-dm"))).toBeTruthy());
+    const sent = s.posts.find((p) => p.path.endsWith("/settings/run-dm"))!.json;
+    expect(sent).toMatchObject({ enabled: true, dailyDmCap: 35, dailyRequestCap: 20, weeklyRequestCap: 60, endTime: "17:00", fallbackCompany: "your team", helperUrl: "http://127.0.0.1:8765" });
+    expect(sent).not.toHaveProperty("helperToken");
+    // The Assisted settings were not sent.
+    expect(s.posts.some((p) => p.path.endsWith("/linkedin-inbox/settings"))).toBe(false);
+
+    cleanup();
+    const again = await openSettings();
+    expect(((await within(again).findByLabelText("Messages per day")) as HTMLInputElement).value).toBe("35");
+    expect((within(again).getByLabelText("Fallback company") as HTMLInputElement).value).toBe("your team");
+  });
+
+  it("validates: max 50 / 25 / 60, end time after start time, the helper address", async () => {
+    s.fullAuto = true;
+    const section = await openSettings();
+    const save = (await within(section).findByRole("button", { name: "Save Run DM settings" })) as HTMLButtonElement;
+    expect(save.disabled).toBe(false);
+    const field = (label: string) => within(section).getByLabelText(label);
+    fireEvent.change(field("Messages per day"), { target: { value: "51" } });
+    expect(within(section).getByText("1 to 50")).toBeTruthy();
+    fireEvent.change(field("Messages per day"), { target: { value: "50" } });
+    fireEvent.change(field("Connection requests per day"), { target: { value: "26" } });
+    expect(within(section).getByText("1 to 25")).toBeTruthy();
+    fireEvent.change(field("Connection requests per day"), { target: { value: "10" } });
+    fireEvent.change(field("Connection requests per 7 days"), { target: { value: "61" } });
+    expect(within(section).getByText("1 to 60")).toBeTruthy();
+    fireEvent.change(field("Connection requests per 7 days"), { target: { value: "60" } });
+    expect(save.disabled).toBe(false);
+    const endAmPm = within(section).getByRole("radiogroup", { name: "Run DM end time: AM or PM" });
+    fireEvent.change(field("Run DM end time: hour"), { target: { value: "9" } });
+    fireEvent.click(within(endAmPm).getByRole("radio", { name: "AM" })); // 9 AM, before the 10 AM start
+    expect(within(section).getByText("End time must be after the start time")).toBeTruthy();
+    expect(save.disabled).toBe(true);
+    fireEvent.click(within(endAmPm).getByRole("radio", { name: "PM" })); // 9 PM: fine
+    fireEvent.change(field("Helper address"), { target: { value: "ftp://my-pc" } });
+    expect(within(section).getByText("Must start with http:// or https://")).toBeTruthy();
+    fireEvent.change(field("Helper address"), { target: { value: "http://me:pw@127.0.0.1:8765" } });
+    expect(within(section).getByText("Leave out any user name or password")).toBeTruthy();
+    expect(save.disabled).toBe(true);
+    fireEvent.change(field("Helper address"), { target: { value: "" } });
+    expect(save.disabled).toBe(false);
+  });
+
+  it("the helper token is masked; a new one is shown once, then only masked again", async () => {
+    s.fullAuto = true;
+    const section = await openSettings();
+    expect((await within(section).findByTestId("li-rd-token")).textContent).toBe("lir_••••••••a1B2");
+    expect(section.textContent).not.toMatch(/THIS-IS-THE-NEW-TOKEN/);
+    fireEvent.click(within(section).getByRole("button", { name: "New token" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Replace" }));
+    expect((await screen.findByTestId("li-rd-token-new")).textContent).toBe("lir_THIS-IS-THE-NEW-TOKEN-shown-once-Zz9Q");
+    await waitFor(() => expect(screen.getByTestId("li-rd-token").textContent).toBe("lir_••••••••Zz9Q"));
+
+    cleanup(); // a refresh: the token is gone from the page, only the masked value is left
+    const again = await openSettings();
+    expect((await within(again).findByTestId("li-rd-token")).textContent).toBe("lir_••••••••Zz9Q");
+    expect(screen.queryByTestId("li-rd-token-new")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/THIS-IS-THE-NEW-TOKEN/);
+  });
+
+  it("Run DM off in Settings: the Run DM panel says so and can't start", async () => {
+    s.fullAuto = true;
+    s.mode = "full_auto";
+    s.runDm = { ...RUN_DM(), enabled: false };
+    renderAt(INBOX);
+    const panel = await screen.findByRole("region", { name: "Run DM" });
+    expect(await within(panel).findByText("Run DM is off. Turn it on in Settings → Run DM.")).toBeTruthy();
+    fireEvent.click(within(panel).getByRole("checkbox"));
+    expect((within(panel).getByRole("button", { name: "Run DM" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(panel).getByTestId("li-run-helper-url").textContent).toContain("http://127.0.0.1:8765");
   });
 });

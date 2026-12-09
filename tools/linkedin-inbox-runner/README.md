@@ -53,12 +53,18 @@ cd tools/linkedin-inbox-runner
 npm install
 ```
 
-On the server, `LINKEDIN_FULL_AUTO_ENABLED=true` must be set (with `ENABLE_LINKEDIN_INBOX=true` and `ENABLE_AUTOMATION=true`), and migrations 0049 and 0050 must be applied.
+On the server, `LINKEDIN_FULL_AUTO_ENABLED=true` must be set (with `ENABLE_LINKEDIN_INBOX=true` and `ENABLE_AUTOMATION=true`), and migrations 0049, 0050 and 0051 must be applied.
+
+Then an admin opens LinkedIn Automation → Inbox → **Settings → Run DM**:
+- Tick **Run DM is on**. It starts off.
+- Check Run DM's own limits, gap and working hours. Run DM uses only these; the settings above them are for Assisted.
+- Optionally set a fallback company and position for contacts that have none.
+- Optionally press **Create token** for a helper token that doesn't expire. It is shown once; copy it. Afterwards only its last 4 characters are shown.
 
 ## Each time
 
 1. On the page, an admin switches **Mode** to **Full auto** and accepts the red warning. In Assisted mode, the Queue tab's **Run DM…** button opens the same warning.
-2. Open Queue tab → Run DM → **Helper on your PC**, then **Create helper key**. The key is shown once.
+2. Use the helper token from Settings → Run DM, or open Queue tab → Run DM → **Helper on your PC** → **Create helper key** for a key valid 12 hours. Either is shown only once.
 3. Start the helper and leave it running:
    - Windows PowerShell:
      ```
@@ -70,7 +76,7 @@ On the server, `LINKEDIN_FULL_AUTO_ENABLED=true` must be set (with `ENABLE_LINKE
      ```
 4. On the page:
    1. Pick the template.
-   2. Enter how many contacts. The number is capped by today's remaining limits.
+   2. Enter how many contacts. The number is capped by what Run DM's limits leave today.
    3. Tick the risk box.
    4. Press **Run DM**.
 5. The helper opens the browser. Sign in to LinkedIn there.
@@ -89,7 +95,7 @@ Options:
    - Connection note: `Hi {{first_name}}, …`
    - Attach a small PNG.
 3. On Contacts, select A and B and choose **Add to queue** with that template.
-4. In Settings, set the working hours to include now. The default limits are fine.
+4. In Settings → Run DM, tick **Run DM is on** and set its working hours to include now. Its default limits are fine.
 5. Switch to Full auto, create a helper key, start the helper, set the count to 2, tick the box and press **Run DM**.
 6. Sign in to LinkedIn in the window that opens.
 7. Expect the following:

@@ -85,3 +85,43 @@ describe("migration 0050_linkedin_inbox_runs", () => {
     expect(down).toEqual(["DROP TABLE IF EXISTS `linkedin_inbox_run_steps`", "DROP TABLE IF EXISTS `linkedin_inbox_runs`"]);
   });
 });
+
+describe("migration 0051_linkedin_inbox_run_dm_settings", () => {
+  const COLUMNS = [
+    "runDmEnabled",
+    "runDmHelperUrl",
+    "runDmHelperTokenHash",
+    "runDmHelperTokenHint",
+    "runDmHelperTokenAt",
+    "runDmHelperTokenBy",
+    "runDmDailyDmCap",
+    "runDmDailyRequestCap",
+    "runDmWeeklyRequestCap",
+    "runDmGapMinSeconds",
+    "runDmGapMaxSeconds",
+    "runDmStartTime",
+    "runDmEndTime",
+    "runDmTimezone",
+    "runDmFallbackCompany",
+    "runDmFallbackPosition",
+  ];
+
+  it("up only ADDs the 16 Run DM columns to linkedin_inbox_settings, each nullable or with a default (Run DM off)", async () => {
+    const up = statements(await read("prisma/migrations/0051_linkedin_inbox_run_dm_settings/migration.sql"));
+    expect(up).toHaveLength(1);
+    expect(up[0]).toMatch(/^ALTER TABLE `linkedin_inbox_settings` ADD COLUMN/);
+    expect(up[0]).not.toMatch(/\b(DROP|MODIFY|CHANGE|RENAME)\b/);
+    const added = [...up[0]!.matchAll(/ADD COLUMN `([^`]+)` ([^,]+)/g)].map((m) => ({ name: m[1]!, def: m[2]! }));
+    expect(added.map((c) => c.name).sort()).toEqual([...COLUMNS].sort());
+    for (const c of added) expect(c.def, c.name).toMatch(/\bNULL\b|DEFAULT/);
+    expect(added.find((c) => c.name === "runDmEnabled")!.def).toMatch(/DEFAULT false/);
+  });
+
+  it("down drops exactly those columns and nothing else", async () => {
+    const down = statements(await read("prisma/migrations/0051_linkedin_inbox_run_dm_settings/down.sql"));
+    expect(down).toHaveLength(1);
+    expect(down[0]).toMatch(/^ALTER TABLE `linkedin_inbox_settings`/);
+    expect([...down[0]!.matchAll(/DROP COLUMN `([^`]+)`/g)].map((m) => m[1]).sort()).toEqual([...COLUMNS].sort());
+    expect(down[0]).not.toMatch(/DROP TABLE/);
+  });
+});

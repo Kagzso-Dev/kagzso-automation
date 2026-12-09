@@ -111,7 +111,8 @@ export async function pauseActiveRun(reason: RunEndReason, message: string, now 
 
 /** What the Run DM form offers: templates with queued contacts, how many today's limits allow, the window. */
 export async function runOptions(now = new Date()) {
-  const settings = await store.getSettings();
+  const row = await store.getSettings();
+  const settings = store.runDmView(row); // Run DM's own caps, hours and time zone (Settings → Run DM)
   const { counts } = await store.currentGate(settings, now);
   const queued = await prisma.linkedInInboxAction.findMany({ where: { status: "queued" }, select: { templateId: true, templateName: true } });
   const byTemplate = new Map<string, { id: string; name: string; queued: number }>();
@@ -122,6 +123,7 @@ export async function runOptions(now = new Date()) {
   }
   const window = windowState(settings, now);
   return {
+    enabled: row.runDmEnabled,
     templates: [...byTemplate.values()].sort((a, b) => a.name.localeCompare(b.name)),
     capacity: runCapacity(settings, counts),
     window: window.open ? { open: true as const, closesAt: window.closesAt } : { open: false as const, reason: window.reason, opensAt: window.opensAt },
@@ -138,11 +140,14 @@ export async function runOptions(now = new Date()) {
 export async function startRun(input: { templateId: string; count: number; confirm: boolean }, actor: { id: string; email: string }, now = new Date()) {
   if (!input.confirm) throw new store.InboxError("Tick the box to confirm you understand the risk before running.");
   if (await activeRun(now)) throw new store.InboxError("A run is already going. Stop it first.", 409);
-  const settings = await store.getSettings();
+  const row = await store.getSettings();
+  if (!row.runDmEnabled) throw new store.InboxError("Run DM is off. An admin turns it on in Settings → Run DM.", 409);
+  const settings = store.runDmView(row); // Run DM reads only its own settings
+  const fallbacks = store.runDmFallbacks(row);
   if (settings.paused) throw new store.InboxError(`Paused: ${settings.pauseReason ?? "resume first"}`, 409);
   const template = await store.getTemplate(input.templateId);
   const window = windowState(settings, now);
-  if (!window.open) throw new store.InboxError("Outside the working hours in Settings: nothing may be sent now.", 409);
+  if (!window.open) throw new store.InboxError(`Outside Run DM's working hours (${settings.startTime}-${settings.endTime}, Settings → Run DM): nothing may be sent now.`, 409);
   const { counts } = await store.currentGate(settings, now);
   const capacity = runCapacity(settings, counts);
   if (capacity.total <= 0) throw new store.InboxError("Today's limits are reached. Run DM can start again tomorrow.", 409);
@@ -169,7 +174,7 @@ export async function startRun(input: { templateId: string; count: number; confi
   let skipped = 0;
   for (const a of batch) {
     const c = contactById.get(a.contactId);
-    const why = c ? contactRunProblems(template, c) : ["The contact no longer exists."];
+    const why = c ? contactRunProblems(template, store.withFallbacks(c, fallbacks)) : ["The contact no longer exists."];
     if (why.length === 0) continue;
     await store.completeAction(a.id, { type: "skipped", reason: `Step 1: ${why.join(" ")}` }, actor, "full_auto", now);
     await logStep(run, "write", { result: "skipped", contactName: a.contactName, actionId: a.id, error: why.join(" ") }, now);
@@ -304,9 +309,12 @@ export async function helperNext(runId: string, from: "messaging" | "next" = "ne
   if (g.stop) return stopAnswer(g);
   let run = g.run;
   if (run.status !== "running") throw new store.InboxError("Finish Steps 2 and 3 (sign in, messaging page) first.", 409);
-  const settings = await store.getSettings();
+  const row = await store.getSettings();
+  const settings = store.runDmView(row);
+  const fallbacks = store.runDmFallbacks(row);
   const end = async (reason: RunEndReason, message: string) => ({ stop: true as const, ...(await endedAnswer(await endRun(run, reason, message, now))) });
 
+  if (!row.runDmEnabled) return end("run_dm_off", "Run DM was turned off in Settings → Run DM.");
   if (settings.paused) return end("inbox_paused", settings.pauseReason ?? "The inbox is paused.");
   if (settings.mode !== "full_auto") return end("mode_changed", "The page was switched back to Assisted.");
   if (run.processed >= run.maxCount) return end("count_reached", `Done: ${run.processed} of ${run.maxCount} contact(s).`);
@@ -319,7 +327,7 @@ export async function helperNext(runId: string, from: "messaging" | "next" = "ne
       if (gate.reason === "paused") return end("inbox_paused", gate.message);
       return end("outside_window", `Outside window: ${gate.message}`);
     }
-    const { card } = await store.nextCard(RUNNER_HOLDER, now, { templateId: run.templateId });
+    const { card } = await store.nextCard(RUNNER_HOLDER, now, { templateId: run.templateId, runDm: true });
     if (!card) {
       // Contacts still queued but none of a kind today's limits allow (e.g. messages used up, only DMs left).
       const blocked = await prisma.linkedInInboxAction.count({ where: { templateId: run.templateId, status: "queued" } });
@@ -333,7 +341,7 @@ export async function helperNext(runId: string, from: "messaging" | "next" = "ne
       run = await skipWithLog(run, card, "replied", "Replied already: not messaged again.", now);
       continue;
     }
-    const problems = contactRunProblems(card.template, card.contact);
+    const problems = contactRunProblems(card.template, store.withFallbacks(card.contact, fallbacks));
     if (problems.length) {
       run = await skipWithLog(run, card, "skipped", `Step 1: ${problems.join(" ")}`, now);
       continue;
@@ -356,14 +364,16 @@ export async function helperCheck(runId: string, body: { actionId: string; kind:
   if (g.stop) return stopAnswer(g);
   const run = g.run;
   const action = await heldAction(run, body.actionId);
-  const settings = await store.getSettings();
+  const row = await store.getSettings();
+  const settings = store.runDmView(row);
   const end = async (reason: RunEndReason, message: string) => {
     await logStep(run, "limits", { result: "stop", contactName: action.contactName, actionId: action.id, detail: message }, now);
     return { ok: false as const, stop: true as const, ...(await endedAnswer(await endRun(run, reason, message, now))) };
   };
+  if (!row.runDmEnabled) return end("run_dm_off", "Run DM was turned off in Settings → Run DM.");
   if (settings.paused) return end("inbox_paused", settings.pauseReason ?? "The inbox is paused.");
   const window = windowState(settings, now);
-  if (!window.open) return end("outside_window", `Outside window: the working hours (${settings.startTime}-${settings.endTime}) are over, or the dates don't allow sending now.`);
+  if (!window.open) return end("outside_window", `Outside window: Run DM's working hours (${settings.startTime}-${settings.endTime} ${settings.timezone}) are over.`);
   const { counts } = await store.currentGate(settings, now);
   const left = capsLeft(settings, counts);
   if (body.kind === "dm" && left.dm <= 0) return end("cap_reached", `Cap reached: ${settings.dailyDmCap} messages today.`);

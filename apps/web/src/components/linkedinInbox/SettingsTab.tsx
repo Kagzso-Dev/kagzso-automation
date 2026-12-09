@@ -10,6 +10,7 @@ import { LINKEDIN_INBOX_API, type InboxSettings, type LinkedInInboxConfig } from
 import { TimePicker12 } from "../TimePicker12";
 import { ErrorNote } from "../ui";
 import { Field } from "./parts";
+import { RunDmSettingsSection } from "./RunDmSettings";
 
 type Form = Pick<InboxSettings, "dailyDmCap" | "dailyRequestCap" | "weeklyRequestCap" | "gapMinSeconds" | "gapMaxSeconds" | "startTime" | "endTime" | "timezone" | "startDate" | "endDate">;
 const LIMIT_FIELDS = [
@@ -64,7 +65,10 @@ export function SettingsTab({ config, settings }: { config: LinkedInInboxConfig;
         <h2 id="li-limits" className="mb-1 text-base font-semibold text-ink">
           Safety limits
         </h2>
-        <p className="mb-4 text-sm text-slate-550">Apply to Assisted and Full auto alike. Days count from 12:00 AM in the time zone below.</p>
+        <p className="mb-4 text-sm text-slate-550">
+          {config.fullAutoAvailable ? "Apply to Assisted; Run DM has its own settings below." : "Apply to Assisted and Full auto alike."} Days count from 12:00 AM in
+          the time zone below.
+        </p>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
           {LIMIT_FIELDS.map(([k, label, id]) => (
             <Field key={k} label={label} htmlFor={id} error={errorFor(k)} hint={`Default ${config.limits[k].default}, max ${config.limits[k].max}`}>
@@ -125,6 +129,8 @@ export function SettingsTab({ config, settings }: { config: LinkedInInboxConfig;
           {save.isPending ? "Saving…" : "Save settings"}
         </button>
       </div>
+
+      {config.fullAutoAvailable && <RunDmSettingsSection />}
 
       <section aria-labelledby="li-audit">
         <h2 id="li-audit" className="mb-3 text-base font-semibold text-ink">

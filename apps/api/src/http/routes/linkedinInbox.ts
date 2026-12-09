@@ -40,6 +40,7 @@ import {
   MAX_CONSECUTIVE_FAILURES,
   MAX_MEDIA_PER_TEMPLATE,
   QUEUE_MAX_CONTACTS,
+  RUN_DM_LIMITS,
   TEMPLATE_BODY_MAX,
   TEMPLATE_NAME_MAX,
 } from "../../config/linkedinInbox.js";
@@ -300,6 +301,7 @@ linkedinInboxRouter.get(
       fullAutoAvailable: isLinkedInFullAutoEnabled() && req.user!.role === "ADMIN",
       fullAutoWarning: FULL_AUTO_WARNING,
       limits: LIMITS,
+      runDmLimits: RUN_DM_LIMITS,
       noteMax: CONNECTION_NOTE_MAX,
       maxMediaPerTemplate: MAX_MEDIA_PER_TEMPLATE,
       maxConsecutiveFailures: MAX_CONSECUTIVE_FAILURES,
@@ -357,6 +359,98 @@ linkedinInboxRouter.put(
   safe(async (req, res) => {
     const s = await store.saveSettings(parse(settingsBody, req.body), me(req));
     res.json({ settings: settingsView(s) });
+  }),
+);
+
+/* ------------------------------------------------------------------ Settings → Run DM (migration 0051; ADMIN; Full auto flag) */
+// Run DM's own keys. The helper token is never returned and never accepted in this body: it is created by POST
+// /settings/run-dm/token (shown once, only its sha256 and last 4 characters kept) and removed by DELETE.
+
+function runDmSettingsView(s: Awaited<ReturnType<typeof store.getSettings>>) {
+  return {
+    enabled: s.runDmEnabled,
+    helperUrl: s.runDmHelperUrl,
+    helperToken: s.runDmHelperTokenHash
+      ? { set: true as const, masked: `lir_••••••••${s.runDmHelperTokenHint ?? ""}`, createdAt: s.runDmHelperTokenAt, createdBy: s.runDmHelperTokenBy }
+      : { set: false as const },
+    dailyDmCap: s.runDmDailyDmCap,
+    dailyRequestCap: s.runDmDailyRequestCap,
+    weeklyRequestCap: s.runDmWeeklyRequestCap,
+    gapMinSeconds: s.runDmGapMinSeconds,
+    gapMaxSeconds: s.runDmGapMaxSeconds,
+    startTime: s.runDmStartTime,
+    endTime: s.runDmEndTime,
+    timezone: s.runDmTimezone,
+    fallbackCompany: s.runDmFallbackCompany,
+    fallbackPosition: s.runDmFallbackPosition,
+  };
+}
+
+const optionalText = (max: number) =>
+  z
+    .string()
+    .max(max)
+    .nullable()
+    .transform((v) => (v == null || v.trim() === "" ? null : v.trim()));
+const runDmSettingsBody = z
+  .object({
+    enabled: z.boolean(),
+    helperUrl: optionalText(500),
+    dailyDmCap: z.number().int(),
+    dailyRequestCap: z.number().int(),
+    weeklyRequestCap: z.number().int(),
+    gapMinSeconds: z.number().int(),
+    gapMaxSeconds: z.number().int(),
+    startTime: hhmm,
+    endTime: hhmm,
+    timezone: z.string().min(1).max(64),
+    fallbackCompany: optionalText(500),
+    fallbackPosition: optionalText(500),
+  })
+  .strict();
+
+linkedinInboxRouter.get(
+  "/settings/run-dm",
+  fullAutoOn,
+  adminOnly,
+  read,
+  safe(async (_req, res) => {
+    res.json({ settings: runDmSettingsView(await store.getSettings()), limits: RUN_DM_LIMITS });
+  }),
+);
+
+linkedinInboxRouter.put(
+  "/settings/run-dm",
+  fullAutoOn,
+  adminOnly,
+  write,
+  safe(async (req, res) => {
+    const s = await store.saveRunDmSettings(parse(runDmSettingsBody, req.body), me(req));
+    if (!s.runDmEnabled) await runs.pauseActiveRun("run_dm_off", `Run DM was turned off in Settings by ${req.user!.email}.`);
+    res.json({ settings: runDmSettingsView(s) });
+  }),
+);
+
+linkedinInboxRouter.post(
+  "/settings/run-dm/token",
+  fullAutoOn,
+  adminOnly,
+  limiter(10),
+  safe(async (req, res) => {
+    const { token } = await store.createRunDmHelperToken(me(req));
+    // The only response that carries the token; it is not logged and can't be read again.
+    res.status(201).json({ token, settings: runDmSettingsView(await store.getSettings()) });
+  }),
+);
+
+linkedinInboxRouter.delete(
+  "/settings/run-dm/token",
+  fullAutoOn,
+  adminOnly,
+  write,
+  safe(async (req, res) => {
+    await store.removeRunDmHelperToken(me(req));
+    res.json({ settings: runDmSettingsView(await store.getSettings()) });
   }),
 );
 
@@ -787,6 +881,8 @@ linkedinInboxRouter.get(
         keyExpiresAt: s.runnerKeyExpiresAt,
         seenAt: s.runnerSeenAt,
         loggedIn: s.runnerLoggedIn,
+        url: s.runDmHelperUrl, // Settings → Run DM
+        tokenSet: !!s.runDmHelperTokenHash,
       },
     });
   }),

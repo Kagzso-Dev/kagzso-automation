@@ -1639,6 +1639,24 @@ model LinkedInInboxSettings {
   runnerKeyExpiresAt  DateTime?
   runnerSeenAt        DateTime?
   runnerLoggedIn      Boolean   @default(false)
+
+  // Run DM's own settings (migration 0051). Run DM reads only these; Assisted keeps the columns above.
+  runDmEnabled          Boolean   @default(false)
+  runDmHelperUrl        String?   @db.VarChar(200) // the helper's address on the admin's PC (shown on the page)
+  runDmHelperTokenHash  String?   @db.VarChar(64) // sha256 of the helper token; the token is shown once, never stored
+  runDmHelperTokenHint  String?   @db.VarChar(4) // its last 4 characters, for the masked display
+  runDmHelperTokenAt    DateTime?
+  runDmHelperTokenBy    String?   @db.VarChar(191)
+  runDmDailyDmCap       Int       @default(20)
+  runDmDailyRequestCap  Int       @default(10)
+  runDmWeeklyRequestCap Int       @default(60)
+  runDmGapMinSeconds    Int       @default(60)
+  runDmGapMaxSeconds    Int       @default(180)
+  runDmStartTime        String    @default("10:00") @db.VarChar(5)
+  runDmEndTime          String    @default("18:00") @db.VarChar(5)
+  runDmTimezone         String    @default("Asia/Kolkata") @db.VarChar(64)
+  runDmFallbackCompany  String?   @db.VarChar(100) // used when a contact's company is blank
+  runDmFallbackPosition String?   @db.VarChar(100) // used when a contact's position is blank
   updatedAt           DateTime  @updatedAt
 
   @@map("linkedin_inbox_settings")

@@ -19,6 +19,8 @@ export interface LinkedInInboxConfig {
   fullAutoAvailable: boolean;
   fullAutoWarning: string;
   limits: { dailyDmCap: Limit; dailyRequestCap: Limit; weeklyRequestCap: Limit; gapMinSeconds: Limit; gapMaxSeconds: Limit };
+  /** Settings → Run DM's own caps and gap (migration 0051). */
+  runDmLimits?: { dailyDmCap: Limit; dailyRequestCap: Limit; weeklyRequestCap: Limit; gapMinSeconds: Limit; gapMaxSeconds: Limit };
   noteMax: number;
   maxMediaPerTemplate: number;
   maxConsecutiveFailures: number;
@@ -276,13 +278,33 @@ export interface InboxRunCurrent {
   steps: InboxRunStep[];
   flow: Array<{ key: string; n: string; name: string; hint: string }>;
   options: {
+    /** Settings → Run DM → "Run DM is on". */
+    enabled?: boolean;
     templates: Array<{ id: string; name: string; queued: number }>;
     capacity: { total: number; dm: number; request: number };
     window: { open: true; closesAt: string | null } | { open: false; reason: string; opensAt: string | null };
     maxContacts: number;
   };
-  helper: { keyActive: boolean; keyExpiresAt: string | null; seenAt: string | null; loggedIn: boolean };
+  helper: { keyActive: boolean; keyExpiresAt: string | null; seenAt: string | null; loggedIn: boolean; url?: string | null; tokenSet?: boolean };
 }
+
+/** Settings → Run DM (ADMIN; migration 0051). The helper token itself never comes back: only whether one is set, masked. */
+export interface RunDmSettings {
+  enabled: boolean;
+  helperUrl: string | null;
+  helperToken: { set: true; masked: string; createdAt: string | null; createdBy: string | null } | { set: false };
+  dailyDmCap: number;
+  dailyRequestCap: number;
+  weeklyRequestCap: number;
+  gapMinSeconds: number;
+  gapMaxSeconds: number;
+  startTime: string;
+  endTime: string;
+  timezone: string;
+  fallbackCompany: string | null;
+  fallbackPosition: string | null;
+}
+export const RUN_DM_SETTINGS_KEY = ["automation", "linkedin-inbox", "settings", "run-dm"] as const;
 
 export const RUN_STATUS_LABEL: Record<RunStatus, string> = {
   waiting_helper: "Waiting for the helper on your PC",

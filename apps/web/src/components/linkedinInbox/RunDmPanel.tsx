@@ -123,10 +123,12 @@ function RunForm({ data, overview, warning }: { data: InboxRunCurrent; overview:
     },
   });
   const problems = start.error instanceof ApiError ? ((start.error.details as { problems?: string[] } | undefined)?.problems ?? []) : [];
-  const blocked = overview.settings.paused
+  const blocked = data.options.enabled === false
+    ? "Run DM is off. Turn it on in Settings → Run DM."
+    : overview.settings.paused
     ? "Paused: an admin resumes first (banner above)."
     : !data.options.window.open
-      ? "Outside the working hours in Settings: Run DM can start when the window opens."
+      ? "Outside Run DM's working hours (Settings → Run DM): it can start when the window opens."
       : data.options.capacity.total <= 0
         ? "Today's limits are reached. Run DM can start again tomorrow."
         : templates.length === 0
@@ -138,7 +140,7 @@ function RunForm({ data, overview, warning }: { data: InboxRunCurrent; overview:
       <p className="text-sm text-slate-600">
         The helper on your PC opens a visible browser, waits while you sign in to LinkedIn yourself, then works through the queue one contact at a time: a
         message with the template's image or video to connections, a connection request with the note to everyone else. The caps, the random gap and the
-        working hours in Settings apply; it stops at the first warning.
+        working hours in Settings → Run DM apply; it stops at the first warning.
       </p>
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Template" htmlFor="li-run-template">
@@ -332,7 +334,19 @@ function HelperSetup({ helper }: { helper: InboxRunCurrent["helper"] }) {
   const apiBase = typeof window !== "undefined" ? window.location.origin : "";
   return (
     <details className="rounded-xl border border-line/70 bg-surface-muted p-4 text-sm" open={!helper.keyActive}>
-      <summary className="cursor-pointer font-semibold text-ink">Helper on your PC {helper.keyActive && helper.keyExpiresAt ? `(key valid until ${new Date(helper.keyExpiresAt).toLocaleTimeString()})` : "(no key)"}</summary>
+      <summary className="cursor-pointer font-semibold text-ink">
+        Helper on your PC{" "}
+        {helper.keyActive && helper.keyExpiresAt
+          ? `(key valid until ${new Date(helper.keyExpiresAt).toLocaleTimeString()})`
+          : helper.tokenSet
+            ? "(helper token set in Settings → Run DM)"
+            : "(no key)"}
+      </summary>
+      {helper.url && (
+        <p className="mt-2 text-slate-600" data-testid="li-run-helper-url">
+          Helper address: <code className="text-xs">{helper.url}</code>
+        </p>
+      )}
       <p className="mt-2 text-slate-600">
         The helper runs on your own computer, never on the server. It opens a normal, visible Chrome window; you sign in to LinkedIn there yourself. No password or
         cookie is sent here, and the browser profile is deleted when the run ends.
@@ -363,7 +377,7 @@ function HelperSetup({ helper }: { helper: InboxRunCurrent["helper"] }) {
       <p className="mt-3 text-slate-600">On your computer, in the project folder (once: npm install), then leave it running:</p>
       <pre className="mt-1 overflow-x-auto rounded bg-surface px-2 py-1 text-xs">{`cd tools/linkedin-inbox-runner
 npm install
-$env:LINKEDIN_RUNNER_KEY="<the key>"; node runner.mjs --api ${apiBase}`}</pre>
+$env:LINKEDIN_RUNNER_KEY="<the key, or the helper token from Settings → Run DM>"; node runner.mjs --api ${apiBase}`}</pre>
       <p className="mt-1 text-xs text-slate-550">macOS / Linux: LINKEDIN_RUNNER_KEY=… node runner.mjs --api {apiBase}. Stop it with Ctrl+C.</p>
     </details>
   );
