@@ -20,8 +20,11 @@
 //   POST   /queue, GET /queue/next, POST /queue/:id/complete | /queue/:id/release, POST /queue/remove
 //   GET    /actions, GET /actions/export.csv
 //   POST|DELETE /full-auto/runner-key      (ADMIN, Full auto flag)
-//   Runner (X-Runner-Key, Full auto flag): POST /runner/heartbeat, GET /runner/next, GET /runner/media/:mediaId,
-//                                          POST /runner/:id/result, POST /runner/warning
+//   GET    /runs/current, POST /runs, POST /runs/:id/stop    Run DM (ADMIN, Full auto flag; migration 0050)
+//   Runner (X-Runner-Key, Full auto flag; the helper on the admin's PC, only inside a Run DM run):
+//     POST /runner/heartbeat (→ the run to do, if any), GET /runner/runs/:id, POST /runner/runs/:id/step,
+//     GET /runner/runs/:id/next, POST /runner/runs/:id/check | /result | /end, GET /runner/media/:mediaId,
+//     POST /runner/warning
 
 import { Router, type NextFunction, type Request, type RequestHandler, type Response } from "express";
 import multer from "multer";
@@ -51,6 +54,8 @@ import {
   WARNING_KINDS,
   windowState,
 } from "../../domain/linkedinInbox/rules.js";
+import * as runs from "../../domain/linkedinInbox/runs.js";
+import { LINKEDIN_RUN_STEP_KEYS, LINKEDIN_RUN_STEPS } from "../../domain/linkedinInbox/runRules.js";
 import * as store from "../../domain/linkedinInbox/store.js";
 import { prisma } from "../../prisma.js";
 import { authRequired, requireRole } from "../middleware/auth.js";
@@ -77,7 +82,7 @@ function toHttp(err: unknown): never {
   if (err instanceof MediaError) throw new AppError(err.status, err.message, err.status === 404 ? "not_found" : "bad_request");
   if (err instanceof LinkedInImportError) throw badRequest(err.message);
   if ((err as { code?: string })?.code === "P2021")
-    throw new AppError(503, "LinkedIn Inbox tables are missing: run the database migration (0049_linkedin_inbox).", "migration_missing");
+    throw new AppError(503, "LinkedIn Inbox tables are missing: run the database migrations (0049_linkedin_inbox, 0050_linkedin_inbox_runs).", "migration_missing");
   throw err;
 }
 const safe =
@@ -117,64 +122,95 @@ const runner = Router();
 runner.use(fullAutoOn, runnerLimiter, runnerAuth);
 linkedinInboxRouter.use("/runner", runner);
 
-const RUNNER = { runner: true } as const;
-
 runner.post(
   "/heartbeat",
   safe(async (req, res) => {
     const { loggedIn } = parse(z.object({ loggedIn: z.boolean() }), req.body);
-    await store.runnerHeartbeat(loggedIn);
-    res.json({ ok: true });
+    res.json({ ok: true, ...(await runs.helperPoll(loggedIn)) });
+  }),
+);
+
+// Run DM: the helper acts ONLY inside a run an admin started with "Run DM"; every answer may say stop.
+runner.get(
+  "/runs/:id",
+  safe(async (req, res) => {
+    res.json(await runs.helperState(req.params.id));
+  }),
+);
+
+const stepBody = z.object({
+  step: z.enum(LINKEDIN_RUN_STEP_KEYS as unknown as [string, ...string[]]),
+  result: z.string().max(24).nullish(),
+  detail: z.string().max(500).nullish(),
+  error: z.string().max(500).nullish(),
+  actionId: z.string().max(191).nullish(),
+});
+runner.post(
+  "/runs/:id/step",
+  safe(async (req, res) => {
+    const body = parse(stepBody, req.body);
+    res.json(await runs.helperStep(req.params.id, { ...body, step: body.step as (typeof LINKEDIN_RUN_STEP_KEYS)[number] }));
   }),
 );
 
 runner.get(
-  "/next",
-  safe(async (_req, res) => {
-    const { card, gate, counts } = await store.nextCard("runner");
-    res.json({ job: card ? cardView(card) : null, gate: gateView(gate), counts });
+  "/runs/:id/next",
+  safe(async (req, res) => {
+    const r = await runs.helperNext(req.params.id, req.query.from === "messaging" ? "messaging" : "next");
+    if ("card" in r && r.card) res.json({ stop: false, card: runCardView(r.card) });
+    else res.json(r);
+  }),
+);
+
+runner.post(
+  "/runs/:id/check",
+  safe(async (req, res) => {
+    const body = parse(z.object({ actionId: z.string().min(1).max(191), kind: z.enum(["dm", "request"]) }), req.body);
+    res.json(await runs.helperCheck(req.params.id, body));
+  }),
+);
+
+runner.post(
+  "/runs/:id/result",
+  safe(async (req, res) => {
+    const body = parse(
+      z.object({
+        actionId: z.string().min(1).max(191),
+        outcome: z.enum(["sent_dm", "sent_request", "request_pending", "failed"]),
+        error: z.string().max(500).nullish(),
+        selectorMissing: z.boolean().optional(),
+      }),
+      req.body,
+    );
+    res.json(await runs.helperResult(req.params.id, body));
+  }),
+);
+
+runner.post(
+  "/runs/:id/end",
+  safe(async (req, res) => {
+    const body = parse(z.object({ reason: z.enum(["stopped", "browser_closed", "login_lost", "error"]), message: z.string().max(300).nullish() }), req.body);
+    res.json(await runs.helperEnd(req.params.id, body));
   }),
 );
 
 runner.get(
   "/media/:mediaId",
   safe(async (req, res) => {
-    // Only a file of the card the runner holds right now.
+    // Only a file of the template of the queue item the helper holds right now (Run DM decides 5A/5B on the profile).
     const media = await prisma.linkedInInboxMedia.findUnique({ where: { id: req.params.mediaId } });
-    const held = media && (await prisma.linkedInInboxAction.findFirst({ where: { status: "in_progress", claimedBy: "runner", templateId: media.templateId, kind: "dm" } }));
+    const held = media && (await prisma.linkedInInboxAction.findFirst({ where: { status: "in_progress", claimedBy: "runner", templateId: media.templateId } }));
     if (!media || !held) throw notFound("File");
     sendFile(res, media, await readMedia(media.storageKey), true);
   }),
 );
 
-const runnerResult = z.object({
-  outcome: z.enum(["sent", "failed", "already_connected", "already_pending"]),
-  as: z.enum(["dm", "request"]).optional(),
-  error: z.string().max(500).optional(),
-});
-runner.post(
-  "/:id/result",
-  safe(async (req, res) => {
-    const body = parse(runnerResult, req.body);
-    const action = await prisma.linkedInInboxAction.findUnique({ where: { id: req.params.id } });
-    if (!action || action.claimedBy !== "runner") throw notFound("Queue item");
-    const outcome: store.Outcome =
-      body.outcome === "sent"
-        ? { type: "sent", as: body.as ?? (action.kind as "dm" | "request") }
-        : body.outcome === "failed"
-          ? { type: "failed", error: body.error || "Failed" }
-          : { type: body.outcome };
-    res.json(await store.completeAction(action.id, outcome, RUNNER, "full_auto"));
-  }),
-);
-
-const warningBody = z.object({ kind: z.enum(WARNING_KINDS), text: z.string().max(1000).nullish(), actionId: z.string().max(191).nullish() });
+const warningBody = z.object({ kind: z.enum(WARNING_KINDS), text: z.string().max(1000).nullish(), actionId: z.string().max(191).nullish(), runId: z.string().max(191).nullish() });
 runner.post(
   "/warning",
   safe(async (req, res) => {
     const body = parse(warningBody, req.body);
-    const s = await store.reportWarning(body.kind, body.text ?? null, body.actionId ?? null, RUNNER);
-    res.json({ paused: s.paused, reason: s.pauseReason });
+    res.json(await runs.helperWarning(body.runId ?? null, body.kind, body.text ?? null, body.actionId ?? null));
   }),
 );
 
@@ -239,6 +275,11 @@ function cardView(c: store.Card) {
     media: action.kind === "dm" ? template.media.map(mediaView) : [], // a connection request carries no media
     openUrl: contact.profileUrl,
   };
+}
+
+/** A Run DM card for the helper: both texts and the template's files; the profile decides Step 5A or 5B. */
+function runCardView(c: store.Card) {
+  return { ...cardView(c), plannedKind: c.action.kind, media: c.template.media.map(mediaView) };
 }
 
 function sendFile(res: Response, m: { mimeType: string; filename: string }, buf: Buffer, download = false) {
@@ -327,6 +368,7 @@ linkedinInboxRouter.post(
     const body = parse(z.object({ mode: z.enum(["assisted", "full_auto"]), confirm: z.boolean().optional() }), req.body);
     if (body.mode === "full_auto" && !isLinkedInFullAutoEnabled()) throw notFound("Full auto");
     const s = await store.setMode(body.mode, body.confirm === true, me(req));
+    if (body.mode === "assisted") await runs.pauseActiveRun("mode_changed", `Switched to Assisted by ${req.user!.email}.`);
     res.json({ settings: settingsView(s) });
   }),
 );
@@ -337,6 +379,7 @@ linkedinInboxRouter.post(
   safe(async (req, res) => {
     const { reason } = parse(z.object({ reason: z.string().max(300).optional() }), req.body ?? {});
     const s = await store.pause(reason?.trim() ? `Paused by ${req.user!.email}: ${reason.trim()}` : `Paused by ${req.user!.email}`, me(req));
+    await runs.pauseActiveRun("inbox_paused", s.pauseReason ?? "Paused.");
     res.json({ settings: settingsView(s) });
   }),
 );
@@ -356,6 +399,7 @@ linkedinInboxRouter.post(
   safe(async (req, res) => {
     const body = parse(warningBody, req.body);
     const s = await store.reportWarning(body.kind, body.text ?? null, body.actionId ?? null, me(req));
+    await runs.pauseActiveRun("warning", s.pauseReason ?? "LinkedIn showed a warning.");
     res.json({ settings: settingsView(s) });
   }),
 );
@@ -696,5 +740,76 @@ linkedinInboxRouter.delete(
   safe(async (req, res) => {
     await store.revokeRunnerKey(me(req));
     res.json({ ok: true });
+  }),
+);
+
+/* ------------------------------------------------------------------ Run DM (ADMIN, Full auto flag, migration 0050) */
+
+function runView(r: Awaited<ReturnType<typeof runs.latestRun>>) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    status: r.status,
+    templateId: r.templateId,
+    templateName: r.templateName,
+    requestedCount: r.requestedCount,
+    maxCount: r.maxCount,
+    processed: r.processed,
+    counts: { sentDm: r.sentDm, sentRequest: r.sentRequest, skipped: r.skipped, pending: r.pending, failed: r.failed, replied: r.replied },
+    currentStep: r.currentStep,
+    currentContactName: r.currentContactName,
+    nextActionAt: r.nextActionAt,
+    endReason: r.endReason,
+    endMessage: r.endMessage,
+    startedByEmail: r.startedByEmail,
+    startedAt: r.startedAt,
+    endedAt: r.endedAt,
+    helperSeenAt: r.helperSeenAt,
+  };
+}
+
+linkedinInboxRouter.get(
+  "/runs/current",
+  fullAutoOn,
+  adminOnly,
+  read,
+  safe(async (_req, res) => {
+    const now = new Date();
+    const run = (await runs.activeRun(now)) ?? (await runs.latestRun());
+    const s = await store.getSettings();
+    res.json({
+      run: runView(run),
+      steps: run ? await runs.runSteps(run.id) : [],
+      flow: LINKEDIN_RUN_STEPS,
+      options: await runs.runOptions(now),
+      helper: {
+        keyActive: !!s.runnerKeyHash && !!s.runnerKeyExpiresAt && s.runnerKeyExpiresAt > now,
+        keyExpiresAt: s.runnerKeyExpiresAt,
+        seenAt: s.runnerSeenAt,
+        loggedIn: s.runnerLoggedIn,
+      },
+    });
+  }),
+);
+
+linkedinInboxRouter.post(
+  "/runs",
+  fullAutoOn,
+  adminOnly,
+  limiter(10),
+  safe(async (req, res) => {
+    const body = parse(z.object({ templateId: z.string().min(1).max(191), count: z.number().int().min(1, "At least 1 contact").max(1000), confirm: z.boolean() }), req.body);
+    const run = await runs.startRun(body, me(req));
+    res.status(201).json({ run: runView(run) });
+  }),
+);
+
+linkedinInboxRouter.post(
+  "/runs/:id/stop",
+  fullAutoOn,
+  adminOnly,
+  write,
+  safe(async (req, res) => {
+    res.json({ run: runView(await runs.stopRun(req.params.id, me(req))) });
   }),
 );

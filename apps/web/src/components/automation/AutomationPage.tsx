@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Navigate, useNavigate } from "react-router-dom";
+import { useState, type ReactNode } from "react";
+import { Navigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../lib/api";
 import { useAuth } from "../../lib/auth";
@@ -28,7 +28,6 @@ import { CreateAdWizard } from "./ads/CreateAdWizard";
 import { liUnsupportedReason, useLinkedInAdCreation } from "../../lib/linkedinAds";
 import { LinkedInAdsHistory } from "./linkedinAds/LinkedInAdsHistory";
 import { LinkedInCreateAdWizard } from "./linkedinAds/LinkedInCreateAdWizard";
-import { LINKEDIN_INBOX_PATH, useLinkedInInbox } from "../../lib/linkedinInbox";
 
 // LinkedIn Automation / Instagram Automation (ENABLE_AUTOMATION). One page for both platforms:
 //   connection card (configured / connected / token problem) with the DM button,
@@ -63,7 +62,8 @@ const money = (v: number | null, currency: string | null) => {
 };
 const count = (v: number | null) => (v === null ? "—" : fullNumber.format(v));
 
-export function AutomationPage({ platform, config }: { platform: AutomationPlatform; config: AutomationConfig }) {
+/** `pageTabs`: optional bar right under the header (LinkedIn: "Campaigns & Ads" / "Inbox"); nothing else changes. */
+export function AutomationPage({ platform, config, pageTabs }: { platform: AutomationPlatform; config: AutomationConfig; pageTabs?: ReactNode }) {
   const qc = useQueryClient();
   const [createOpen, setCreateOpen] = useState(false);
   const [dmOpen, setDmOpen] = useState(false);
@@ -75,9 +75,6 @@ export function AutomationPage({ platform, config }: { platform: AutomationPlatf
   // LinkedIn ad creation (ENABLE_LINKEDIN_AD_CREATION): LinkedIn, admins only. Off = this page is exactly as before.
   const liAdCreation = useLinkedInAdCreation(platform === "linkedin" && user?.role === "ADMIN");
   const [liWizard, setLiWizard] = useState<{ campaignId: string | null } | null>(null);
-  // LinkedIn Inbox (ENABLE_LINKEDIN_INBOX): a header button to that page only. Off = this page is exactly as before.
-  const liInbox = useLinkedInInbox(platform === "linkedin");
-  const navigate = useNavigate();
   const wizardCampaigns = useQuery({
     queryKey: ["automation", platform, "campaigns"],
     queryFn: () => api<CampaignList>(`/api/automation/${platform}/campaigns`),
@@ -130,11 +127,10 @@ export function AutomationPage({ platform, config }: { platform: AutomationPlatf
               disabled: !adsConnected,
               title: adsConnected ? "Create a LinkedIn ad (it starts as a draft)" : `Connect ${name} ads first`,
             },
-          platform === "linkedin" &&
-            liInbox.enabled && { label: "LinkedIn Inbox", onClick: () => navigate(LINKEDIN_INBOX_PATH), title: "Messages and connection requests to your LinkedIn contacts" },
           { label: "Refresh", onClick: refresh, title: "Load status and campaigns again" },
         ]}
       />
+      {pageTabs}
 
       <ConnectionCard platform={platform} status={status.data} loading={status.isLoading} error={status.error} dmReason={dmReason} onDm={() => setDmOpen(true)} />
 

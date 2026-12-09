@@ -1656,3 +1656,62 @@ model LinkedInInboxEvent {
   @@index([createdAt])
   @@map("linkedin_inbox_events")
 }
+
+// LinkedIn Inbox → Run DM (migration 0050, LINKEDIN_FULL_AUTO_ENABLED): one row per run the admin starts with
+// "Run DM". The helper on the admin's PC walks the flow one contact at a time; this row is the live state the page
+// shows (current step, contact, countdown, counts) and how the run ended. Queue items and their results stay in
+// linkedin_inbox_actions; nothing about LinkedIn credentials or cookies is ever stored here.
+model LinkedInInboxRun {
+  id                 String    @id @default(cuid())
+  status             String    @db.VarChar(16) // waiting_helper | logging_in | running | paused | finished
+  templateId         String
+  templateName       String    @db.VarChar(120)
+  requestedCount     Int
+  maxCount           Int // requestedCount, capped by today's remaining limits when the run started
+  processed          Int       @default(0)
+  sentDm             Int       @default(0)
+  sentRequest        Int       @default(0)
+  skipped            Int       @default(0)
+  pending            Int       @default(0)
+  failed             Int       @default(0)
+  replied            Int       @default(0)
+  selectorMisses     Int       @default(0) // in a row; 3 pauses the run
+  currentStep        String    @default("write") @db.VarChar(16)
+  currentContactName String?   @db.VarChar(255)
+  currentActionId    String?
+  lastResult         String?   @db.VarChar(24) // the current contact's result, written to the run log by Step 7
+  nextActionAt       DateTime? // the countdown to the next action (the random gap)
+  stopRequested      Boolean   @default(false)
+  endReason          String?   @db.VarChar(32)
+  endMessage         String?   @db.VarChar(500)
+  startedById        String
+  startedByEmail     String    @db.VarChar(191)
+  helperSeenAt       DateTime?
+  startedAt          DateTime  @default(now())
+  endedAt            DateTime?
+  updatedAt          DateTime  @updatedAt
+
+  steps LinkedInInboxRunStep[]
+
+  @@index([status])
+  @@index([startedAt])
+  @@map("linkedin_inbox_runs")
+}
+
+// The run log: one row per step of the flow (Step 1 … Step 8), with the contact and the result where there is one.
+model LinkedInInboxRunStep {
+  id          String   @id @default(cuid())
+  runId       String
+  step        String   @db.VarChar(16) // write | open_linkedin | messaging | connected | send_dm | send_request | limits | log | next
+  contactName String?  @db.VarChar(255)
+  actionId    String?
+  result      String?  @db.VarChar(24)
+  detail      String?  @db.VarChar(500)
+  error       String?  @db.VarChar(500)
+  createdAt   DateTime @default(now())
+
+  run LinkedInInboxRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@index([runId, createdAt])
+  @@map("linkedin_inbox_run_steps")
+}

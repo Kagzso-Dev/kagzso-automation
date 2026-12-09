@@ -1,13 +1,12 @@
-// Automation → LinkedIn Inbox (ENABLE_AUTOMATION + ENABLE_LINKEDIN_INBOX). Read from GET
+// LinkedIn Automation → Inbox tab (ENABLE_AUTOMATION + ENABLE_LINKEDIN_INBOX). Read from GET
 // /api/automation/linkedin-inbox/config: 404 (flag off), 403, any other error, loading, or an API without the
-// endpoint all count as OFF — then there is no menu item, no button on the LinkedIn Automation page, and the address
-// goes to the Dashboard. Admins and editors.
+// endpoint all count as OFF — then LinkedIn Automation has no tabs and shows its campaigns page exactly as before.
+// Admins and editors.
 
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 
 export const LINKEDIN_INBOX_API = "/api/automation/linkedin-inbox";
-export const LINKEDIN_INBOX_PATH = "/automation/linkedin-inbox";
 
 export type ConnectionStatus = "connected" | "not_connected" | "request_pending" | "unknown";
 export type MessageStatus = "queued" | "sent" | "skipped" | "failed" | "replied";
@@ -41,18 +40,6 @@ export function useLinkedInInbox(allowed: boolean): { loading: boolean; enabled:
   });
   const config = allowed && q.data?.enabled === true ? q.data : null;
   return { loading: allowed && q.isLoading, enabled: !!config, config };
-}
-
-/** The menu item: under Automation, right below "LinkedIn Automation", with the LinkedIn mark. */
-export const LINKEDIN_INBOX_NAV_ITEM = { to: LINKEDIN_INBOX_PATH, label: "LinkedIn Inbox", icon: "inbox" as const, brand: "linkedin" as const };
-
-/** Flag on: the item goes right after LinkedIn Automation (at the end if that isn't there). Off: `group` untouched. */
-export function withLinkedInInboxItem<G extends { items: readonly { to: string }[] }>(group: G, on: boolean): G {
-  if (!on) return group;
-  const items = [...group.items];
-  const at = items.findIndex((i) => i.to === "/automation/linkedin");
-  items.splice(at < 0 ? items.length : at + 1, 0, LINKEDIN_INBOX_NAV_ITEM);
-  return { ...group, items } as G;
 }
 
 /* ------------------------------------------------------------------ API shapes */
@@ -247,3 +234,89 @@ export function waitText(iso: string | null, now = Date.now()): string {
 }
 
 export const mb = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(bytes < 1024 * 1024 ? 2 : 1)} MB`;
+
+/* ------------------------------------------------------------------ Run DM (Full auto, ADMIN) */
+
+export type RunStatus = "waiting_helper" | "logging_in" | "running" | "paused" | "finished";
+export const RUN_ACTIVE: readonly RunStatus[] = ["waiting_helper", "logging_in", "running"];
+
+export interface InboxRun {
+  id: string;
+  status: RunStatus;
+  templateId: string;
+  templateName: string;
+  requestedCount: number;
+  maxCount: number;
+  processed: number;
+  counts: { sentDm: number; sentRequest: number; skipped: number; pending: number; failed: number; replied: number };
+  currentStep: string;
+  currentContactName: string | null;
+  nextActionAt: string | null;
+  endReason: string | null;
+  endMessage: string | null;
+  startedByEmail: string;
+  startedAt: string;
+  endedAt: string | null;
+  helperSeenAt: string | null;
+}
+
+export interface InboxRunStep {
+  id: string;
+  step: string;
+  contactName: string | null;
+  actionId: string | null;
+  result: string | null;
+  detail: string | null;
+  error: string | null;
+  createdAt: string;
+}
+
+export interface InboxRunCurrent {
+  run: InboxRun | null;
+  steps: InboxRunStep[];
+  flow: Array<{ key: string; n: string; name: string; hint: string }>;
+  options: {
+    templates: Array<{ id: string; name: string; queued: number }>;
+    capacity: { total: number; dm: number; request: number };
+    window: { open: true; closesAt: string | null } | { open: false; reason: string; opensAt: string | null };
+    maxContacts: number;
+  };
+  helper: { keyActive: boolean; keyExpiresAt: string | null; seenAt: string | null; loggedIn: boolean };
+}
+
+export const RUN_STATUS_LABEL: Record<RunStatus, string> = {
+  waiting_helper: "Waiting for the helper on your PC",
+  logging_in: "Signing in to LinkedIn",
+  running: "Running",
+  paused: "Paused",
+  finished: "Finished",
+};
+
+export const RUN_RESULT_LABEL: Record<string, string> = {
+  sent: "Message sent",
+  request_sent: "Request sent",
+  skipped: "Skipped",
+  request_pending: "Request pending",
+  failed: "Failed",
+  replied: "Replied",
+  connected: "Connected",
+  not_connected: "Not connected",
+  pending: "Pending",
+  unknown: "Couldn't tell",
+  ok: "OK",
+  gap: "Gap",
+  stop: "Stop",
+  paused: "Paused",
+  next: "Next contact",
+  opened: "Browser opened",
+  logged_in: "Signed in",
+  login_timeout: "Sign-in timed out",
+  browser_failed: "Browser failed",
+};
+
+/** "1:23" until `iso` (0:00 when past). */
+export function countdown(iso: string | null, now = Date.now()): string {
+  if (!iso) return "";
+  const s = Math.max(0, Math.ceil((new Date(iso).getTime() - now) / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}

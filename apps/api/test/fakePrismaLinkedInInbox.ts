@@ -1,4 +1,4 @@
-// In-memory Prisma for the six LinkedIn Inbox tables (migration 0049) — enough of Prisma's API for
+// In-memory Prisma for the LinkedIn Inbox tables (migrations 0049 + 0050) — enough of Prisma's API for
 // domain/linkedinInbox/store.ts and routes/linkedinInbox.ts: findUnique / findFirst / findMany (where with equality,
 // in, gte, lt, contains, OR, AND; orderBy; skip / take; include media), count, create, update, updateMany, delete,
 // deleteMany. Unique keys raise P2002 like MySQL. `inbox.missing = true` makes every call fail like a database
@@ -63,13 +63,35 @@ const DEFAULTS: Record<string, () => Row> = {
     runnerLoggedIn: false,
   }),
   linkedInInboxEvent: () => ({ detail: null, userId: null, userEmail: null }),
+  linkedInInboxRun: () => ({
+    processed: 0,
+    sentDm: 0,
+    sentRequest: 0,
+    skipped: 0,
+    pending: 0,
+    failed: 0,
+    replied: 0,
+    selectorMisses: 0,
+    currentStep: "write",
+    currentContactName: null,
+    currentActionId: null,
+    lastResult: null,
+    nextActionAt: null,
+    stopRequested: false,
+    endReason: null,
+    endMessage: null,
+    helperSeenAt: null,
+    startedAt: inbox.now(),
+    endedAt: null,
+  }),
+  linkedInInboxRunStep: () => ({ contactName: null, actionId: null, result: null, detail: null, error: null }),
 };
 
 const UNIQUE: Record<string, string[][]> = {
   linkedInInboxContact: [["profileUrl"]],
   linkedInInboxAction: [["contactId", "templateId", "kind"]],
 };
-const HAS_UPDATED_AT = new Set(["linkedInInboxTemplate", "linkedInInboxContact", "linkedInInboxAction", "linkedInInboxSettings"]);
+const HAS_UPDATED_AT = new Set(["linkedInInboxTemplate", "linkedInInboxContact", "linkedInInboxAction", "linkedInInboxSettings", "linkedInInboxRun"]);
 
 export const inbox = {
   tables: Object.fromEntries(Object.keys(DEFAULTS).map((k) => [k, [] as Row[]])) as Record<string, Row[]>,

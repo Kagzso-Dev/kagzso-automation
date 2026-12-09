@@ -2,7 +2,8 @@
 //   Assisted (default): one contact card at a time — the personalised message (or the connection note), the files,
 //   and Open LinkedIn / Copy message / Mark sent / Mark request sent / Skip. A person does everything on LinkedIn;
 //   nothing here touches LinkedIn. The next card waits for the random gap, the working hours and the daily caps.
-//   Full auto: the runner on the admin's computer takes the cards; this tab shows its status and the runner key.
+//   Full auto = Run DM (ADMIN, LINKEDIN_FULL_AUTO_ENABLED): RunDmPanel — the form, the live step panel, the flow
+//   chart, Stop, and the helper on the admin's PC. With the flag off none of it is shown (the API says so in /config).
 // "Report a LinkedIn warning" pauses the run at once, in both modes.
 
 import { useEffect, useState } from "react";
@@ -24,6 +25,7 @@ import { TABLE_ROW } from "../PageHeader";
 import { useToast } from "../toast";
 import { Badge, EmptyState, ErrorNote, Modal, Spinner, Table } from "../ui";
 import { Field, MediaThumb } from "./parts";
+import { RunDmPanel } from "./RunDmPanel";
 
 type Next = { card: InboxCard | null; gate: Gate };
 const NEXT_KEY = ["automation", "linkedin-inbox", "next"] as const;
@@ -37,13 +39,36 @@ function useTick(ms = 1000) {
   return now;
 }
 
-export function QueueTab({ overview, isAdmin }: { overview: InboxOverview; isAdmin: boolean }) {
+export function QueueTab({
+  overview,
+  isAdmin,
+  runDm,
+}: {
+  overview: InboxOverview;
+  isAdmin: boolean;
+  /** Present only for admins while the API offers Full auto (LINKEDIN_FULL_AUTO_ENABLED). */
+  runDm?: { warning: string; onTurnOn: () => void };
+}) {
+  const fullAuto = overview.settings.mode === "full_auto";
   return (
     <div className="space-y-6">
-      {overview.settings.mode === "full_auto" ? <FullAutoPanel overview={overview} isAdmin={isAdmin} /> : <AssistedCard />}
+      {runDm && !fullAuto && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line/70 bg-surface-muted px-4 py-3 text-sm">
+          <span className="text-slate-600">Run DM: the helper on your PC sends the queue for you, one contact at a time (Full auto, at your own risk).</span>
+          <button type="button" className="btn-ghost" onClick={runDm.onTurnOn}>
+            Run DM…
+          </button>
+        </div>
+      )}
+      {fullAuto ? runDm && isAdmin ? <RunDmPanel overview={overview} warning={runDm.warning} /> : <FullAutoNote /> : <AssistedCard />}
       <OpenQueue />
     </div>
   );
+}
+
+/** Full auto is on, but this person can't run it (an editor): the admin's Run DM sends the queue. */
+function FullAutoNote() {
+  return <EmptyState title="Full auto is on">An admin sends this queue with Run DM. Switch back to Assisted (admins) to send by hand.</EmptyState>;
 }
 
 function AssistedCard() {
@@ -271,80 +296,6 @@ function OpenQueue() {
             ))}
         </Table>
       )}
-    </section>
-  );
-}
-
-function FullAutoPanel({ overview, isAdmin }: { overview: InboxOverview; isAdmin: boolean }) {
-  const qc = useQueryClient();
-  const [key, setKey] = useState<{ key: string; expiresAt: string } | null>(null);
-  const [warnOpen, setWarnOpen] = useState(false);
-  const r = overview.runner;
-  const create = useMutation({
-    mutationFn: () => api<{ key: string; expiresAt: string }>(`${LINKEDIN_INBOX_API}/full-auto/runner-key`, { method: "POST", notify: false }),
-    onSuccess: (k) => {
-      setKey(k);
-      void qc.invalidateQueries({ queryKey: ["automation", "linkedin-inbox"] });
-    },
-  });
-  const revoke = useMutation({
-    mutationFn: () => api(`${LINKEDIN_INBOX_API}/full-auto/runner-key`, { method: "DELETE", notify: "Runner key cancelled" }),
-    onSuccess: () => {
-      setKey(null);
-      void qc.invalidateQueries({ queryKey: ["automation", "linkedin-inbox"] });
-    },
-  });
-  const seen = r?.seenAt ? new Date(r.seenAt) : null;
-  const online = !!seen && Date.now() - seen.getTime() < 3 * 60_000;
-  const apiBase = typeof window !== "undefined" ? window.location.origin : "";
-
-  return (
-    <section className="rounded-2xl border border-crit-line bg-surface p-5 shadow-card" aria-label="Full auto">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-base font-semibold text-ink">Full auto</h2>
-        <div className="flex gap-2">
-          <Badge tone={online ? "ok" : "neutral"}>{online ? (r?.loggedIn ? "Runner online, signed in" : "Runner online, waiting for sign-in") : "Runner offline"}</Badge>
-          <Badge tone={r?.keyActive ? "accent" : "neutral"}>{r?.keyActive ? `Key valid until ${new Date(r.keyExpiresAt!).toLocaleTimeString()}` : "No runner key"}</Badge>
-        </div>
-      </div>
-      <p className="mt-2 text-sm text-slate-600">
-        The runner runs on your own computer, opens a normal Chrome window and waits while you sign in to LinkedIn yourself. It then takes the same cards, with the
-        same caps, gap and working hours, and stops at the first warning. No password or cookie is sent here.
-      </p>
-      {isAdmin && (
-        <div className="mt-4 flex flex-wrap gap-2">
-          <button type="button" className="btn-primary" disabled={create.isPending} onClick={() => create.mutate()}>
-            {r?.keyActive ? "New runner key" : "Create runner key"}
-          </button>
-          {r?.keyActive && (
-            <button type="button" className="btn-ghost" onClick={() => revoke.mutate()}>
-              Cancel runner key
-            </button>
-          )}
-          <button type="button" className="ml-auto text-sm font-medium text-crit hover:underline" onClick={() => setWarnOpen(true)}>
-            Pause now
-          </button>
-        </div>
-      )}
-      {key && (
-        <div className="mt-4 rounded-xl border border-line/70 bg-surface-muted p-4 text-sm">
-          <p className="font-semibold text-ink">Runner key (shown once, valid 12 hours)</p>
-          <code className="mt-1 block break-all rounded bg-surface px-2 py-1 text-xs" data-testid="li-runner-key">
-            {key.key}
-          </code>
-          <p className="mt-3 text-slate-600">On your computer, in the project folder:</p>
-          <pre className="mt-1 overflow-x-auto rounded bg-surface px-2 py-1 text-xs">{`cd tools/linkedin-inbox-runner
-npm install
-LINKEDIN_RUNNER_KEY=<the key above> node runner.mjs --api ${apiBase}`}</pre>
-          <p className="mt-2 text-xs text-slate-550">PowerShell: $env:LINKEDIN_RUNNER_KEY="…"; node runner.mjs --api {apiBase}</p>
-        </div>
-      )}
-      {create.error && (
-        <div className="mt-3">
-          <ErrorNote error={create.error} />
-        </div>
-      )}
-      {warnOpen && <WarningModal actionId={null} onClose={() => setWarnOpen(false)} />}
     </section>
   );
 }

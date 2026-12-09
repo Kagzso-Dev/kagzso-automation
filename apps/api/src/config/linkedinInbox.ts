@@ -68,3 +68,13 @@ export const QUEUE_MAX_CONTACTS = 1000;
 
 export const FULL_AUTO_WARNING =
   "LinkedIn's terms prohibit automated messaging. Your account can be restricted or banned. Use at your own risk.";
+
+/* Run DM (Full auto) */
+/** Selectors not found this many times in a row pause the run (LinkedIn changed its page, or something is wrong). */
+export const MAX_SELECTOR_MISSES = 3;
+/** A run whose helper hasn't reported for this long is paused ("the helper on your PC stopped responding"). */
+export const RUN_HELPER_LOST_MS = 3 * 60_000;
+/** A run nobody's helper picked up after this long ends (the helper was never started). */
+export const RUN_HELPER_START_MS = 30 * 60_000;
+/** Most contacts in one run. */
+export const RUN_MAX_CONTACTS = 200;

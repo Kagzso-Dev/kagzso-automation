@@ -123,7 +123,7 @@ describe("switches and roles", () => {
         ["GET", "/overview"],
         ["GET", "/templates"],
         ["POST", "/queue"],
-        ["GET", "/runner/next"],
+        ["GET", "/runner/runs/r1/next"],
       ]) {
         expect((await call(m, `${B}${p}`, "ADMIN")).status).toBe(404);
         expect((await call(m, `${B}${p}`, null, undefined, { "x-runner-key": "lir_x" })).status).toBe(404);
@@ -148,7 +148,9 @@ describe("switches and roles", () => {
     expect((await call("GET", `${B}/overview`)).data).toMatchObject({ settings: { mode: "assisted" }, runner: null });
     expect((await call("POST", `${B}/mode`, "ADMIN", { mode: "full_auto", confirm: true })).status).toBe(404);
     expect((await call("POST", `${B}/full-auto/runner-key`)).status).toBe(404);
-    expect((await call("GET", `${B}/runner/next`, null, undefined, { "x-runner-key": "lir_x" })).status).toBe(404);
+    expect((await call("GET", `${B}/runner/runs/r1/next`, null, undefined, { "x-runner-key": "lir_x" })).status).toBe(404);
+    expect((await call("GET", `${B}/runs/current`)).status).toBe(404);
+    expect((await call("POST", `${B}/runs`, "ADMIN", { templateId: "t", count: 1, confirm: true })).status).toBe(404);
   });
 
   it("a database without migration 0049 → a clear 503", async () => {
@@ -368,7 +370,7 @@ describe("queue and Assisted mode", () => {
 describe("Full auto (flag on)", () => {
   beforeEach(() => flags(true, true, true));
 
-  it("needs the confirm, is logged, hands the queue to the runner only, and three failures pause it", async () => {
+  it("needs the confirm, is logged; the runner key works only in Full auto and only inside a Run DM run", async () => {
     const { templateId, priya, arun, kavya } = await seed();
     expect((await call("GET", `${B}/config`)).data.fullAutoAvailable).toBe(true);
     expect((await call("GET", `${B}/config`, "EDITOR")).data.fullAutoAvailable).toBe(false);
@@ -378,57 +380,27 @@ describe("Full auto (flag on)", () => {
     expect(inbox.tables.linkedInInboxEvent.at(-1)).toMatchObject({ type: "full_auto_enabled", userEmail: "admin@test" });
 
     await call("POST", `${B}/queue`, "EDITOR", { templateId, contactIds: [priya, arun, kavya] });
-    expect((await call("GET", `${B}/queue/next`, "EDITOR")).status).toBe(409); // cards belong to the runner now
+    expect((await call("GET", `${B}/queue/next`, "EDITOR")).status).toBe(409); // cards belong to Run DM now
 
-    expect((await call("GET", `${B}/runner/next`, null, undefined, { "x-runner-key": "lir_wrong" })).status).toBe(401);
+    expect((await call("POST", `${B}/runner/heartbeat`, null, { loggedIn: false }, { "x-runner-key": "lir_wrong" })).status).toBe(401);
     const { key } = (await call("POST", `${B}/full-auto/runner-key`)).data;
     expect(key).toMatch(/^lir_/);
     expect(JSON.stringify(inbox.tables.linkedInInboxSettings)).not.toContain(key); // only the hash is kept
     const R = { "x-runner-key": key };
-    expect((await call("POST", `${B}/runner/heartbeat`, null, { loggedIn: true }, R)).status).toBe(200);
+    // the helper only waits: no run → nothing to do, and no queue item can be taken outside a run
+    expect((await call("POST", `${B}/runner/heartbeat`, null, { loggedIn: false }, R)).data).toEqual({ ok: true, run: null });
+    expect((await call("GET", `${B}/runner/runs/nope/next`, null, undefined, R)).status).toBe(404);
+    expect((await call("GET", `${B}/runner/next`, null, undefined, R)).status).toBe(401); // the old free-running endpoint is gone (falls through to the signed-in routes)
+    expect(inbox.tables.linkedInInboxAction.every((a) => a.status === "queued")).toBe(true);
 
-    const job = (await call("GET", `${B}/runner/next`, null, undefined, R)).data.job;
-    expect(job).toMatchObject({ kind: "dm", message: "Hi Priya, I saw your work at Acme as CTO." });
-    expect((await call("POST", `${B}/runner/${job.actionId}/result`, null, { outcome: "sent" }, R)).data.status).toBe("sent");
-    expect(inbox.tables.linkedInInboxAction.find((a) => a.id === job.actionId)).toMatchObject({ mode: "full_auto", doneByEmail: "full-auto runner" });
-    // the same gap applies to the runner
-    expect((await call("GET", `${B}/runner/next`, null, undefined, R)).data).toMatchObject({ job: null, gate: { reason: "gap" } });
-
-    for (let i = 0; i < 2; i++) {
-      later(200);
-      const j = (await call("GET", `${B}/runner/next`, null, undefined, R)).data.job;
-      expect((await call("POST", `${B}/runner/${j.actionId}/result`, null, { outcome: "failed", error: "Message button not found" }, R)).data.paused).toBe(false);
-    }
-    // the third failure needs a third item
-    const t2 = (await call("POST", `${B}/templates`, "EDITOR", { name: "Two", body: "Hello {{first_name}}" })).data;
-    await call("POST", `${B}/queue`, "EDITOR", { templateId: t2.id, contactIds: [priya] });
-    later(200);
-    const j3 = (await call("GET", `${B}/runner/next`, null, undefined, R)).data.job;
-    expect((await call("POST", `${B}/runner/${j3.actionId}/result`, null, { outcome: "failed", error: "Send button not found" }, R)).data.paused).toBe(true);
-    const ov = (await call("GET", `${B}/overview`)).data;
-    expect(ov.settings).toMatchObject({ paused: true, consecutiveFailures: 3 });
-    expect(ov.settings.pauseReason).toMatch(/3 actions failed in a row/);
-    expect((await call("GET", `${B}/runner/next`, null, undefined, R)).data).toMatchObject({ job: null, gate: { reason: "paused" } });
+    // Run DM is admin only
+    expect((await call("GET", `${B}/runs/current`, "EDITOR")).status).toBe(403);
+    expect((await call("POST", `${B}/runs`, "EDITOR", { templateId, count: 1, confirm: true })).status).toBe(403);
 
     // back to Assisted: the runner key stops working
     await call("POST", `${B}/mode`, "ADMIN", { mode: "assisted" });
-    expect((await call("GET", `${B}/runner/next`, null, undefined, R)).status).toBe(401);
+    expect((await call("POST", `${B}/runner/heartbeat`, null, { loggedIn: false }, R)).status).toBe(401);
     expect(inbox.tables.linkedInInboxEvent.map((e) => e.type)).toContain("full_auto_disabled");
-  });
-
-  it("a runner warning pauses; 'already connected' turns a request into the DM", async () => {
-    const { templateId, kavya } = await seed();
-    await call("POST", `${B}/mode`, "ADMIN", { mode: "full_auto", confirm: true });
-    await call("POST", `${B}/queue`, "EDITOR", { templateId, contactIds: [kavya] });
-    const R = { "x-runner-key": (await call("POST", `${B}/full-auto/runner-key`)).data.key };
-    const job = (await call("GET", `${B}/runner/next`, null, undefined, R)).data.job;
-    expect(job.kind).toBe("request");
-    expect((await call("POST", `${B}/runner/${job.actionId}/result`, null, { outcome: "already_connected" }, R)).data.status).toBe("requeued");
-    const again = (await call("GET", `${B}/runner/next`, null, undefined, R)).data.job;
-    expect(again).toMatchObject({ actionId: job.actionId, kind: "dm" });
-    const w = await call("POST", `${B}/runner/warning`, null, { kind: "identity_check", text: "Verify your identity", actionId: again.actionId }, R);
-    expect(w.data.paused).toBe(true);
-    expect(inbox.tables.linkedInInboxAction[0]).toMatchObject({ status: "queued", kind: "dm" });
   });
 });
 

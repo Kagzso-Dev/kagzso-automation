@@ -1,39 +1,26 @@
-import { useState } from "react";
-import { Navigate, useNavigate } from "react-router-dom";
+import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "../lib/api";
-import { useAuth } from "../lib/auth";
-import { canUseAutomation, useAutomationState } from "../lib/automation";
-import { LINKEDIN_INBOX_API, useLinkedInInbox, type InboxOverview, type LinkedInInboxConfig } from "../lib/linkedinInbox";
-import { fullNumber } from "../lib/numberFormat";
-import { PageHeader } from "../components/PageHeader";
-import { useToast } from "../components/toast";
-import { ErrorNote, Modal, SkeletonCards, Spinner, Tabs } from "../components/ui";
-import { ContactsTab } from "../components/linkedinInbox/ContactsTab";
-import { downloadLogCsv, LogTab } from "../components/linkedinInbox/LogTab";
-import { StatCard } from "../components/linkedinInbox/parts";
-import { QueueTab } from "../components/linkedinInbox/QueueTab";
-import { SettingsTab } from "../components/linkedinInbox/SettingsTab";
-import { TemplatesTab } from "../components/linkedinInbox/TemplatesTab";
+import { api } from "../../lib/api";
+import { LINKEDIN_INBOX_API, type InboxOverview, type LinkedInInboxConfig } from "../../lib/linkedinInbox";
+import { fullNumber } from "../../lib/numberFormat";
+import { PageHeader } from "../PageHeader";
+import { useToast } from "../toast";
+import { ErrorNote, Modal, SkeletonCards, Spinner, Tabs } from "../ui";
+import { ContactsTab } from "./ContactsTab";
+import { downloadLogCsv, LogTab } from "./LogTab";
+import { StatCard } from "./parts";
+import { QueueTab } from "./QueueTab";
+import { SettingsTab } from "./SettingsTab";
+import { TemplatesTab } from "./TemplatesTab";
 
-// Automation → LinkedIn Inbox (ENABLE_AUTOMATION + ENABLE_LINKEDIN_INBOX; admins and editors). Flag off, or another
-// role → Dashboard. Templates (compose), Contacts (import, filters, Add to queue), Queue (Assisted cards, or the
-// Full auto runner), Log (+ CSV), Settings (admins: caps, gap, working hours, audit trail).
-
-export function LinkedInInboxPage() {
-  const { user } = useAuth();
-  const automation = useAutomationState();
-  const allowed = automation.enabled && canUseAutomation(user?.role);
-  const inbox = useLinkedInInbox(allowed);
-  if (automation.loading || inbox.loading) return <Spinner />;
-  if (!inbox.config) return <Navigate to="/" replace />;
-  return <InboxPage config={inbox.config} isAdmin={user?.role === "ADMIN"} />;
-}
+// LinkedIn Automation → Inbox tab (/automation/linkedin?tab=inbox; ENABLE_AUTOMATION + ENABLE_LINKEDIN_INBOX; admins
+// and editors — pages/LinkedInAutomation.tsx decides). Templates (compose), Contacts (import, filters, Add to queue),
+// Queue (Assisted cards, or Run DM), Log (+ CSV), Settings (admins: caps, gap, working hours, audit trail).
 
 type Tab = "queue" | "contacts" | "templates" | "log" | "settings";
 
-function InboxPage({ config, isAdmin }: { config: LinkedInInboxConfig; isAdmin: boolean }) {
-  const navigate = useNavigate();
+/** `pageTabs`: the page's "Campaigns & Ads" / "Inbox" bar, shown right under the header. */
+export function InboxView({ config, isAdmin, pageTabs }: { config: LinkedInInboxConfig; isAdmin: boolean; pageTabs?: ReactNode }) {
   const toast = useToast();
   const qc = useQueryClient();
   const [tab, setTab] = useState<Tab>("queue");
@@ -68,14 +55,14 @@ function InboxPage({ config, isAdmin }: { config: LinkedInInboxConfig; isAdmin: 
   return (
     <div>
       <PageHeader
-        title="LinkedIn Inbox"
+        title="LinkedIn Automation"
         subtitle="Personalised LinkedIn messages and connection requests, one at a time, within daily limits. In Assisted mode you send each one on LinkedIn yourself; nothing here touches your LinkedIn account."
         primaryAction={{ label: "Import contacts", onClick: () => { setTab("contacts"); setImportOpen(true); }, title: "Connections.csv, or a CSV / XLSX with a LinkedIn URL column" }}
         secondaryActions={[
           { label: "Export log", onClick: () => void downloadLogCsv((err) => toast.fromError(err, "Export failed")), title: "Every action as CSV" },
-          { label: "LinkedIn Automation", onClick: () => navigate("/automation/linkedin"), title: "Back to LinkedIn Ads campaigns" },
         ]}
       />
+      {pageTabs}
 
       {o?.settings.paused && (
         <div role="alert" className="mb-4 flex flex-wrap items-start justify-between gap-3 rounded-xl border border-crit-line bg-crit-soft px-4 py-3 text-sm text-crit">
@@ -144,7 +131,16 @@ function InboxPage({ config, isAdmin }: { config: LinkedInInboxConfig; isAdmin: 
 
       <Tabs tabs={tabs} value={tab} onChange={setTab} idPrefix="li-inbox" ariaLabel="LinkedIn Inbox sections" />
       <div id="li-inbox-panel" role="tabpanel" aria-labelledby={`li-inbox-tab-${tab}`}>
-        {tab === "queue" && (o ? <QueueTab overview={o} isAdmin={isAdmin} /> : <Spinner />)}
+        {tab === "queue" &&
+          (o ? (
+            <QueueTab
+              overview={o}
+              isAdmin={isAdmin}
+              runDm={config.fullAutoAvailable && isAdmin ? { warning: config.fullAutoWarning, onTurnOn: () => setFullAutoOpen(true) } : undefined}
+            />
+          ) : (
+            <Spinner />
+          ))}
         {tab === "contacts" && <ContactsTab config={config} importOpen={importOpen} onImportClose={() => setImportOpen(false)} />}
         {tab === "templates" && <TemplatesTab config={config} />}
         {tab === "log" && <LogTab />}
@@ -173,7 +169,7 @@ function FullAutoModal({ warning, onClose }: { warning: string; onClose: () => v
         {warning}
       </div>
       <ul className="mt-4 list-disc space-y-1 pl-5 text-sm text-slate-600">
-        <li>A runner on your own computer opens a normal Chrome window. You sign in to LinkedIn there yourself (including two-step verification).</li>
+        <li>Run DM's helper on your own computer opens a normal, visible Chrome window. You sign in to LinkedIn there yourself (including two-step verification).</li>
         <li>No LinkedIn password or cookie is asked for, stored or sent to this server.</li>
         <li>The same daily caps, random gap and working hours apply. It stops at the first warning, CAPTCHA, identity check or restriction, and after repeated failures.</li>
         <li>Your email and the time are recorded as the person who turned it on.</li>

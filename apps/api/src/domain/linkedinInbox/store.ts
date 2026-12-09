@@ -488,13 +488,13 @@ async function cardFor(action: LinkedInInboxAction): Promise<Card | null> {
  * comes back first (reload-safe); one left for CLAIM_STALE_MS by someone else is offered again. Claiming is a
  * conditional update, so two people never get the same card.
  */
-export async function nextCard(holder: string, now = new Date()): Promise<{ card: Card | null; gate: Gate; counts: SentCounts; settings: LinkedInInboxSettings }> {
+export async function nextCard(holder: string, now = new Date(), only?: { templateId?: string }): Promise<{ card: Card | null; gate: Gate; counts: SentCounts; settings: LinkedInInboxSettings }> {
   const settings = await getSettings();
   const { gate, counts } = await currentGate(settings, now);
   if (!gate.ok) return { card: null, gate, counts, settings };
 
   const mine = await prisma.linkedInInboxAction.findFirst({
-    where: { status: "in_progress", claimedBy: holder, kind: { in: gate.kinds } },
+    where: { status: "in_progress", claimedBy: holder, kind: { in: gate.kinds }, templateId: only?.templateId },
     orderBy: { queuedAt: "asc" },
   });
   if (mine) {
@@ -506,6 +506,7 @@ export async function nextCard(holder: string, now = new Date()): Promise<{ card
     const next = await prisma.linkedInInboxAction.findFirst({
       where: {
         kind: { in: gate.kinds },
+        templateId: only?.templateId, // Run DM: only the run's template
         OR: [{ status: "queued" }, { status: "in_progress", claimedAt: { lt: stale } }],
       },
       orderBy: { queuedAt: "asc" },

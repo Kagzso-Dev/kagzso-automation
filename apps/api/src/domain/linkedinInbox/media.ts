@@ -4,7 +4,7 @@
 // folder and code so nothing here touches WhatsApp or email uploads.
 
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { linkedInInboxMediaDir } from "../../config/linkedinInbox.js";
 
@@ -85,6 +85,15 @@ export async function readMedia(key: string): Promise<Buffer> {
   } catch (err) {
     if (err instanceof MediaError) throw err;
     throw new MediaError("The file is missing on the server.", 404);
+  }
+}
+
+/** True when the stored file is there (Run DM checks every attachment before it starts). */
+export async function mediaExists(key: string): Promise<boolean> {
+  try {
+    return (await stat(pathFor(key))).isFile();
+  } catch {
+    return false;
   }
 }
 

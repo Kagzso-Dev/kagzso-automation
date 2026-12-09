@@ -2,7 +2,7 @@
   "name": "kagzso-linkedin-inbox-runner",
   "version": "0.1.0",
   "private": true,
-  "description": "LinkedIn Inbox Full auto runner: runs on the admin's own computer, in a visible Chrome window the admin signs in to. Not part of the server.",
+  "description": "LinkedIn Inbox Run DM helper: runs on the admin's own computer, in a visible Chrome window the admin signs in to. Not part of the server.",
   "type": "module",
   "bin": "runner.mjs",
   "scripts": {

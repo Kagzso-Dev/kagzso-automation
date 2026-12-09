@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-// Migration 0049_linkedin_inbox: additive only, and reversible.
+// Migrations 0049_linkedin_inbox and 0050_linkedin_inbox_runs (Run DM): additive only, and reversible.
 //   up   = CREATE TABLE for the six linkedin_inbox_* tables + the one foreign key between two of them; nothing else
 //   down = DROP TABLE for exactly those six (child before parent), nothing else
 //   the Prisma schema maps exactly those six tables
@@ -18,6 +18,8 @@ const statements = (sql: string) =>
     .split(";")
     .map((s) => s.trim())
     .filter(Boolean);
+
+const RUN_TABLES = ["linkedin_inbox_runs", "linkedin_inbox_run_steps"];
 
 const TABLES = [
   "linkedin_inbox_templates",
@@ -54,15 +56,32 @@ describe("migration 0049_linkedin_inbox", () => {
     expect(dropped.indexOf("linkedin_inbox_media")).toBeLessThan(dropped.indexOf("linkedin_inbox_templates"));
   });
 
-  it("the Prisma schema maps exactly these tables, and no existing model points at them", async () => {
+  it("the Prisma schema maps exactly these tables (+ 0050's two), and no existing model points at them", async () => {
     const schema = await read("prisma/schema.prisma");
     const mapped = [...schema.matchAll(/@@map\("(linkedin_inbox_[a-z_]+)"\)/g)].map((m) => m[1]);
-    expect(mapped.sort()).toEqual([...TABLES].sort());
+    expect(mapped.sort()).toEqual([...TABLES, ...RUN_TABLES].sort());
     const models = schema.split(/\nmodel /).slice(1);
     for (const m of models) {
       const name = m.split(/\s/)[0];
       if (name.startsWith("LinkedInInbox")) continue;
       expect(m, `${name} must not reference LinkedIn Inbox`).not.toMatch(/LinkedInInbox/);
     }
+  });
+});
+
+describe("migration 0050_linkedin_inbox_runs", () => {
+  it("up only creates the two Run DM tables and their own foreign key", async () => {
+    const up = statements(await read("prisma/migrations/0050_linkedin_inbox_runs/migration.sql"));
+    const created = up.filter((s) => s.startsWith("CREATE TABLE")).map((s) => s.match(/CREATE TABLE `([^`]+)`/)![1]);
+    expect(created.sort()).toEqual([...RUN_TABLES].sort());
+    expect(up.filter((s) => !s.startsWith("CREATE TABLE"))).toEqual([
+      "ALTER TABLE `linkedin_inbox_run_steps` ADD CONSTRAINT `linkedin_inbox_run_steps_runId_fkey` FOREIGN KEY (`runId`) REFERENCES `linkedin_inbox_runs`(`id`) ON DELETE CASCADE ON UPDATE CASCADE",
+    ]);
+    for (const s of up) expect(s.replace(/ON (DELETE|UPDATE) CASCADE/g, "")).not.toMatch(/DROP|RENAME|TRUNCATE|DELETE|UPDATE/i);
+  });
+
+  it("down drops exactly those two, the steps before the runs they point at", async () => {
+    const down = statements(await read("prisma/migrations/0050_linkedin_inbox_runs/down.sql"));
+    expect(down).toEqual(["DROP TABLE IF EXISTS `linkedin_inbox_run_steps`", "DROP TABLE IF EXISTS `linkedin_inbox_runs`"]);
   });
 });
