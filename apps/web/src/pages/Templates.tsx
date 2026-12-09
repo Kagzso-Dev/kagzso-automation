@@ -203,6 +203,11 @@ export function TemplatesPage() {
   );
 }
 
+/** Preview requests that take longer than this show an error instead of the placeholder. */
+const PREVIEW_TIMEOUT_MS = 30_000;
+/** Contact fields a real send always fills in (api domain/vars.ts buildVars); Preview shows a sample for each. */
+const PREVIEW_CONTACT_FIELDS = ["first_name", "last_name", "full_name", "email", "phone", "business_name", "status"];
+
 function TemplateEditor({
   initial,
   isNew,
@@ -246,6 +251,9 @@ function TemplateEditor({
   // De-duplicated, trimmed, non-empty — what actually gets saved / offered as chips.
   const variables = [...new Set(form.variables.map((s) => s.trim()).filter(Boolean))];
   const sampleVars = Object.fromEntries(variables.map((v) => [v, `«${v}»`]));
+  // Preview only: the contact fields every real send fills in (api domain/vars.ts buildVars) get a sample too, so a
+  // template that uses them without declaring them doesn't preview with blanks. Send test keeps sampleVars as before.
+  const previewVars = { ...Object.fromEntries(PREVIEW_CONTACT_FIELDS.map((v) => [v, `«${v}»`])), ...sampleVars };
 
   // Template drafts (ENABLE_TEMPLATE_DRAFTS): a new template only. Off: nothing is saved, the editor is as before.
   const draftsOn = useTemplateDraftsEnabled();
@@ -358,12 +366,28 @@ function TemplateEditor({
   });
 
   const doPreview = useMutation({
-    mutationFn: () =>
-      api<{ subject: string; html: string }>(`/api/templates/${initial.id}/preview`, {
-        method: "POST",
-        json: { variables: sampleVars },
-        notify: false,
-      }),
+    mutationFn: async () => {
+      let res: { subject?: unknown; html?: unknown } | undefined;
+      try {
+        res = await api<{ subject?: unknown; html?: unknown }>(`/api/templates/${initial.id}/preview`, {
+          method: "POST",
+          json: { variables: previewVars },
+          notify: false,
+          signal: AbortSignal.timeout(PREVIEW_TIMEOUT_MS),
+        });
+      } catch (err) {
+        // A request that never answers would otherwise leave the placeholder up with no message.
+        if (err instanceof DOMException && (err.name === "TimeoutError" || err.name === "AbortError")) {
+          throw new Error("The preview took too long to come back. Please try again.");
+        }
+        throw err;
+      }
+      // An answer that isn't a rendered email (e.g. a proxy's HTML page) would otherwise show nothing.
+      if (!res || typeof res !== "object" || typeof res.html !== "string") {
+        throw new Error("The server did not return a preview. Reload the page and try again.");
+      }
+      return { subject: typeof res.subject === "string" ? res.subject : "", html: res.html };
+    },
     onSuccess: setPreview,
   });
 
@@ -767,7 +791,7 @@ function TemplateEditor({
           )}
           {!isNew && (
             <>
-              <button className="btn-ghost" onClick={() => doPreview.mutate()}>
+              <button className="btn-ghost" disabled={doPreview.isPending} onClick={() => doPreview.mutate()}>
                 Preview
               </button>
               {!readOnly && (
@@ -817,7 +841,11 @@ function TemplateEditor({
 
       <div className="card">
         <div className="label">Preview</div>
-        {doPreview.error ? (
+        {doPreview.isPending ? (
+          <div className="text-sm text-slate-550" role="status">
+            Rendering the preview…
+          </div>
+        ) : doPreview.error ? (
           <ErrorNote error={doPreview.error} />
         ) : preview ? (
           <>
