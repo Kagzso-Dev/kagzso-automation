@@ -55,6 +55,7 @@ import { linkedinAdsRouter } from "./routes/linkedinAds.js";
 import { metaAdsPageRouter } from "./routes/metaAdsPage.js";
 import { googleAdsRouter } from "./routes/googleAds.js";
 import { metaInsightsRouter } from "./routes/metaInsights.js";
+import { linkedinInboxRouter } from "./routes/linkedinInbox.js";
 
 export function createApp() {
   const app = express();
@@ -139,6 +140,7 @@ export function createApp() {
   app.use("/api/automation/meta-ads", metaAdsPageRouter); // Meta Ads page (Facebook + Instagram; no new table); every endpoint 404 unless ENABLE_AUTOMATION + ENABLE_META_ADS_PAGE
   app.use("/api/automation/google-ads", googleAdsRouter); // Google Ads page (migration 0045); every endpoint 404 unless ENABLE_AUTOMATION + ENABLE_GOOGLE_ADS
   app.use("/api/automation/meta-insights", metaInsightsRouter); // read-only; 404 unless ENABLE_AUTOMATION + ENABLE_META_ADS_PAGE + ENABLE_META_INSIGHTS
+  app.use("/api/automation/linkedin-inbox", linkedinInboxRouter); // LinkedIn Inbox (migration 0049); every endpoint 404 unless ENABLE_AUTOMATION + ENABLE_LINKEDIN_INBOX
   app.use("/api/automation", automationRouter); // LinkedIn + Instagram Automation (migration 0041); every endpoint 404 unless ENABLE_AUTOMATION
   app.use("/api", callCostByFlowRouter);
   app.use("/api", statsRouter);

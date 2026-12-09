@@ -1517,3 +1517,142 @@ model ScheduledSendLedger {
   @@index([runId])
   @@map("scheduled_send_ledger")
 }
+
+// ---------------------------------------------------------------- LinkedIn Inbox (migration 0049)
+// Automation → LinkedIn Inbox (ENABLE_AUTOMATION + ENABLE_LINKEDIN_INBOX). SIX NEW tables only: no existing table is
+// altered and nothing outside these tables points at them. Users are snapshots (id + email), never foreign keys.
+
+// A message template: DM text with {{first_name}} {{last_name}} {{company}} {{position}}, a short connection
+// request note (≤ 200 characters, no media) and up to a few images / one video (linkedin_inbox_media).
+model LinkedInInboxTemplate {
+  id             String               @id @default(cuid())
+  name           String               @db.VarChar(120)
+  body           String               @db.Text
+  connectionNote String?              @db.VarChar(200)
+  createdById    String               @db.VarChar(191)
+  createdByEmail String               @db.VarChar(191)
+  createdAt      DateTime             @default(now())
+  updatedAt      DateTime             @updatedAt
+  media          LinkedInInboxMedia[]
+
+  @@map("linkedin_inbox_templates")
+}
+
+// A file attached to a template. Private: stored under LINKEDIN_INBOX_MEDIA_DIR, served only through signed-in routes.
+model LinkedInInboxMedia {
+  id         String                @id @default(cuid())
+  templateId String
+  template   LinkedInInboxTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  kind       String                @db.VarChar(8) // image | video
+  mimeType   String                @db.VarChar(64)
+  filename   String                @db.VarChar(255)
+  sizeBytes  Int
+  sha256     String                @db.VarChar(64)
+  storageKey String                @db.VarChar(255) // file name inside LINKEDIN_INBOX_MEDIA_DIR, never a path
+  position   Int                   @default(0)
+  createdAt  DateTime              @default(now())
+
+  @@index([templateId])
+  @@map("linkedin_inbox_media")
+}
+
+// A LinkedIn person, imported from Connections.csv or a CSV / XLSX with a LinkedIn URL column. One row per profile.
+model LinkedInInboxContact {
+  id               String    @id @default(cuid())
+  profileUrl       String    @unique @db.VarChar(255) // normalised: https://www.linkedin.com/in/<slug>
+  firstName        String?   @db.VarChar(120)
+  lastName         String?   @db.VarChar(120)
+  email            String?   @db.VarChar(255)
+  company          String?   @db.VarChar(255)
+  position         String?   @db.VarChar(255)
+  connectedOn      String?   @db.VarChar(32) // as LinkedIn wrote it, e.g. "05 Dec 2026"
+  source           String    @db.VarChar(16) // connections | csv | xlsx
+  isBusiness       Boolean   @default(false)
+  connectionStatus String    @default("unknown") @db.VarChar(20) // connected | not_connected | request_pending | unknown
+  messageStatus    String?   @db.VarChar(12) // queued | sent | skipped | failed | replied
+  lastError        String?   @db.VarChar(500)
+  lastActionAt     DateTime?
+  requestSentAt    DateTime?
+  connectedAt      DateTime?
+  repliedAt        DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@index([company])
+  @@index([connectionStatus])
+  @@index([messageStatus])
+  @@map("linkedin_inbox_contacts")
+}
+
+// The queue AND the log: one row per (contact, template, kind). The unique key is what makes "never message or invite
+// the same person twice with the same template" a database rule. Names are snapshots so the log survives deletes.
+model LinkedInInboxAction {
+  id            String    @id @default(cuid())
+  contactId     String    @db.VarChar(191)
+  templateId    String    @db.VarChar(191)
+  kind          String    @db.VarChar(8) // dm | request
+  status        String    @db.VarChar(12) // waiting | queued | in_progress | sent | skipped | failed
+  mode          String?   @db.VarChar(12) // assisted | full_auto (who did it)
+  contactName   String    @db.VarChar(255)
+  profileUrl    String    @db.VarChar(255)
+  templateName  String    @db.VarChar(120)
+  messageText   String?   @db.Text // what was sent (rendered at send time)
+  error         String?   @db.VarChar(500)
+  queuedAt      DateTime  @default(now())
+  claimedAt     DateTime?
+  claimedBy     String?   @db.VarChar(191)
+  doneAt        DateTime?
+  doneByEmail   String?   @db.VarChar(191)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@unique([contactId, templateId, kind])
+  @@index([status, queuedAt])
+  @@index([kind, status, doneAt])
+  @@index([templateId])
+  @@map("linkedin_inbox_actions")
+}
+
+// One row (id "default"): caps, gap, working window, mode, pause state, Full auto consent, runner key (hash only).
+model LinkedInInboxSettings {
+  id                  String    @id @db.VarChar(16)
+  mode                String    @default("assisted") @db.VarChar(12) // assisted | full_auto
+  dailyDmCap          Int       @default(20)
+  dailyRequestCap     Int       @default(10)
+  weeklyRequestCap    Int       @default(60)
+  gapMinSeconds       Int       @default(60)
+  gapMaxSeconds       Int       @default(180)
+  startTime           String    @default("10:00") @db.VarChar(5) // HH:mm, 24-hour
+  endTime             String    @default("18:00") @db.VarChar(5) // hard stop
+  timezone            String    @default("Asia/Kolkata") @db.VarChar(64)
+  startDate           String?   @db.VarChar(10) // YYYY-MM-DD in timezone
+  endDate             String?   @db.VarChar(10)
+  paused              Boolean   @default(false)
+  pauseReason         String?   @db.VarChar(500)
+  pausedAt            DateTime?
+  consecutiveFailures Int       @default(0)
+  nextActionAt        DateTime?
+  fullAutoConsentById    String?   @db.VarChar(191)
+  fullAutoConsentByEmail String?   @db.VarChar(191)
+  fullAutoConsentAt      DateTime?
+  runnerKeyHash       String?   @db.VarChar(64) // sha256 of the runner key; the key itself is shown once, never stored
+  runnerKeyExpiresAt  DateTime?
+  runnerSeenAt        DateTime?
+  runnerLoggedIn      Boolean   @default(false)
+  updatedAt           DateTime  @updatedAt
+
+  @@map("linkedin_inbox_settings")
+}
+
+// Audit trail: mode changes (who enabled Full auto), pause / resume, runner keys, settings saves.
+model LinkedInInboxEvent {
+  id        String   @id @default(cuid())
+  type      String   @db.VarChar(32)
+  detail    String?  @db.VarChar(1000)
+  userId    String?  @db.VarChar(191)
+  userEmail String?  @db.VarChar(191)
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@map("linkedin_inbox_events")
+}

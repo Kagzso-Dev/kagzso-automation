@@ -18,6 +18,7 @@ apps/web/dist/
 
 # WhatsApp media (customer files, template headers) - private, never commit
 .whatsapp-media/
+.linkedin-inbox-media/
 
 # Undo files written by npm run contacts:restore
 restore-logs/

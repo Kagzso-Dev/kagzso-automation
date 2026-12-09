@@ -25,3 +25,4 @@ export * from "./failureHelp.js";
 export * from "./sendSchedule.js";
 export * from "./contactStats.js";
 export * from "./contactArchive.js";
+export * from "./linkedinInbox.js";

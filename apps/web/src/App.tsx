@@ -31,6 +31,7 @@ import { InstagramAutomationPage } from "./pages/InstagramAutomation";
 import { MetaAdsAutomationPage } from "./pages/MetaAdsAutomation";
 import { GoogleAdsAutomationPage } from "./pages/GoogleAdsAutomation";
 import { MetaInsightsAutomationPage } from "./pages/MetaInsightsAutomation";
+import { LinkedInInboxPage } from "./pages/LinkedInInbox";
 import { canSeePath } from "./lib/navAccess";
 import type { ReactNode } from "react";
 
@@ -101,6 +102,7 @@ export function App() {
         <Route path="/upload-history" element={<UploadHistoryPage />} /> {/* "Not available" unless ENABLE_IMPORT_FILTER_STEP */}
         <Route path="/triggers" element={<TriggersPage />} />
         <Route path="/automation/linkedin" element={<LinkedInAutomationPage />} /> {/* Dashboard unless ENABLE_AUTOMATION (admins, editors) */}
+        <Route path="/automation/linkedin-inbox" element={<LinkedInInboxPage />} /> {/* Dashboard unless ENABLE_AUTOMATION + ENABLE_LINKEDIN_INBOX (admins, editors) */}
         <Route path="/automation/instagram" element={<InstagramAutomationPage />} />
         <Route path="/automation/meta-ads" element={<MetaAdsAutomationPage />} /> {/* Dashboard unless ENABLE_AUTOMATION + ENABLE_META_ADS_PAGE (admins) */}
         <Route path="/automation/google-ads" element={<GoogleAdsAutomationPage />} /> {/* Dashboard unless ENABLE_AUTOMATION + ENABLE_GOOGLE_ADS (admins) */}

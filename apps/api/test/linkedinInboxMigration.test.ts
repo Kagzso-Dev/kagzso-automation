@@ -1,0 +1,68 @@
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+// Migration 0049_linkedin_inbox: additive only, and reversible.
+//   up   = CREATE TABLE for the six linkedin_inbox_* tables + the one foreign key between two of them; nothing else
+//   down = DROP TABLE for exactly those six (child before parent), nothing else
+//   the Prisma schema maps exactly those six tables
+// (A real MySQL up → down → up round-trip was also run by hand on a throwaway database; see the hand-over notes.)
+
+const root = fileURLToPath(new URL("../../../", import.meta.url));
+const read = (p: string) => readFile(root + p, "utf8");
+const statements = (sql: string) =>
+  sql
+    .split("\n")
+    .filter((l) => !l.trim().startsWith("--"))
+    .join("\n")
+    .split(";")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+const TABLES = [
+  "linkedin_inbox_templates",
+  "linkedin_inbox_media",
+  "linkedin_inbox_contacts",
+  "linkedin_inbox_actions",
+  "linkedin_inbox_settings",
+  "linkedin_inbox_events",
+];
+
+describe("migration 0049_linkedin_inbox", () => {
+  it("up only creates the six new tables and their own foreign key", async () => {
+    const up = statements(await read("prisma/migrations/0049_linkedin_inbox/migration.sql"));
+    const created = up.filter((s) => s.startsWith("CREATE TABLE")).map((s) => s.match(/CREATE TABLE `([^`]+)`/)![1]);
+    expect(created.sort()).toEqual([...TABLES].sort());
+    const others = up.filter((s) => !s.startsWith("CREATE TABLE"));
+    expect(others).toEqual([
+      "ALTER TABLE `linkedin_inbox_media` ADD CONSTRAINT `linkedin_inbox_media_templateId_fkey` FOREIGN KEY (`templateId`) REFERENCES `linkedin_inbox_templates`(`id`) ON DELETE CASCADE ON UPDATE CASCADE",
+    ]);
+    for (const s of up) {
+      const body = s.replace(/ON (DELETE|UPDATE) CASCADE/g, ""); // the foreign key's own clauses
+      expect(body).not.toMatch(/\bDROP\b|\bRENAME\b|\bTRUNCATE\b|\bDELETE\b|\bUPDATE\b/i);
+      for (const name of s.matchAll(/`([a-zA-Z_]+)`\s*\(/g)) if (/REFERENCES/.test(s)) expect(name[1]).toMatch(/^linkedin_inbox_/);
+    }
+    expect(up.join("\n")).toContain("UNIQUE INDEX `linkedin_inbox_actions_contactId_templateId_kind_key`(`contactId`, `templateId`, `kind`)");
+    expect(up.join("\n")).toContain("UNIQUE INDEX `linkedin_inbox_contacts_profileUrl_key`(`profileUrl`)");
+  });
+
+  it("down drops exactly those six, the media table before the templates it points at", async () => {
+    const down = statements(await read("prisma/migrations/0049_linkedin_inbox/down.sql"));
+    expect(down.every((s) => s.startsWith("DROP TABLE IF EXISTS `linkedin_inbox_"))).toBe(true);
+    const dropped = down.map((s) => s.match(/`([^`]+)`/)![1]);
+    expect([...dropped].sort()).toEqual([...TABLES].sort());
+    expect(dropped.indexOf("linkedin_inbox_media")).toBeLessThan(dropped.indexOf("linkedin_inbox_templates"));
+  });
+
+  it("the Prisma schema maps exactly these tables, and no existing model points at them", async () => {
+    const schema = await read("prisma/schema.prisma");
+    const mapped = [...schema.matchAll(/@@map\("(linkedin_inbox_[a-z_]+)"\)/g)].map((m) => m[1]);
+    expect(mapped.sort()).toEqual([...TABLES].sort());
+    const models = schema.split(/\nmodel /).slice(1);
+    for (const m of models) {
+      const name = m.split(/\s/)[0];
+      if (name.startsWith("LinkedInInbox")) continue;
+      expect(m, `${name} must not reference LinkedIn Inbox`).not.toMatch(/LinkedInInbox/);
+    }
+  });
+});
