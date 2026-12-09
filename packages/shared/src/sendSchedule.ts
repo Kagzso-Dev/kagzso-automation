@@ -20,6 +20,13 @@ export function callLanguageOfChannel(channel: SendScheduleChannel): AiCallLangu
 
 export const SEND_SCHEDULE_FREQUENCIES = ["daily", "weekly", "monthly"] as const;
 export type SendScheduleFrequency = (typeof SEND_SCHEDULE_FREQUENCIES)[number];
+/**
+ * What the card offers for a NEW schedule. "monthly" is no longer offered: a schedule already saved as Monthly keeps
+ * running as saved (the API still accepts it when the saved schedule is Monthly) and the card shows it read-only.
+ */
+export const SEND_SCHEDULE_OFFERED_FREQUENCIES = ["daily", "weekly"] as const satisfies readonly SendScheduleFrequency[];
+/** Weekly: at least 1 and at most this many weekdays. */
+export const SEND_SCHEDULE_MAX_WEEKLY_DAYS = 2;
 
 /** 0 = Sunday … 6 = Saturday (cron's numbering). */
 export const WEEKDAYS = [
@@ -74,6 +81,17 @@ export const SEND_SCHEDULE_WARMUP_START = 25;
 export const SEND_SCHEDULE_WARMUP_STEP = 0.1;
 
 const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const YMD = /^\d{4}-\d{2}-\d{2}$/;
+
+/** "2026-12-09" that is a real calendar day (not 2026-02-31). */
+export function isDateKey(v: unknown): v is string {
+  if (typeof v !== "string" || !YMD.test(v)) return false;
+  const [y, m, d] = v.split("-").map(Number);
+  const t = new Date(Date.UTC(y!, m! - 1, d!));
+  return t.getUTCFullYear() === y && t.getUTCMonth() === m! - 1 && t.getUTCDate() === d;
+}
+
+const dateKey = z.string().refine(isDateKey, "Use a date like 2026-12-09");
 
 /** What the Contacts card sends on Save & Start. */
 export const sendScheduleInputSchema = z
@@ -119,10 +137,24 @@ export const sendScheduleInputSchema = z
      * Each channel and each call language has its own switch.
      */
     removeAfterSend: z.boolean().default(false),
+    /**
+     * The schedule's dates, "YYYY-MM-DD" in its time zone, both days included: no run starts before startDate or
+     * after endDate, and a run on endDate never sends past midnight. null startDate = no lower bound (a schedule saved
+     * before dates existed: read as its saved day). null endDate = no end (only schedules saved before dates existed;
+     * Save & Start requires one). Save & Start fills an empty startDate with today.
+     */
+    startDate: dateKey.nullable().default(null),
+    endDate: dateKey.nullable().default(null),
   })
   .superRefine((v, ctx) => {
     if (v.frequency === "weekly" && v.daysOfWeek.length === 0) {
       ctx.addIssue({ code: "custom", path: ["daysOfWeek"], message: "Pick at least one day of the week" });
+    }
+    if (v.frequency === "weekly" && new Set(v.daysOfWeek).size > SEND_SCHEDULE_MAX_WEEKLY_DAYS) {
+      ctx.addIssue({ code: "custom", path: ["daysOfWeek"], message: `Pick at most ${SEND_SCHEDULE_MAX_WEEKLY_DAYS} days of the week` });
+    }
+    if (v.startDate && v.endDate && v.endDate < v.startDate) {
+      ctx.addIssue({ code: "custom", path: ["endDate"], message: "The end date must be on or after the start date" });
     }
     if (v.frequency === "monthly" && v.dayOfMonth == null) {
       ctx.addIssue({ code: "custom", path: ["dayOfMonth"], message: "Pick a day of the month" });
@@ -145,6 +177,8 @@ export interface SendScheduleConfig extends SendScheduleInput {
   enabled: boolean;
   savedAt: string; // ISO
   savedBy: string | null; // email
+  /** Set by the scheduler once the end date has passed: the schedule stopped by itself ("Completed"). */
+  completedAt?: string | null;
 }
 
 /** "08:00" → 480. */
@@ -304,7 +338,7 @@ export function startOfTodayIn(tz: string, now = new Date()): Date {
  * a schedule that never fires (e.g. Weekly with no day picked).
  */
 export function nextScheduleWindow(
-  v: Pick<SendScheduleInput, "frequency" | "daysOfWeek" | "dayOfMonth" | "windowStart" | "windowEnd" | "timezone">,
+  v: Pick<SendScheduleInput, "frequency" | "daysOfWeek" | "dayOfMonth" | "windowStart" | "windowEnd" | "timezone"> & ScheduleDates,
   now = new Date(),
 ): { start: Date; end: Date; openNow: boolean } | null {
   let today: ZonedParts;
@@ -315,9 +349,19 @@ export function nextScheduleWindow(
   }
   const [h, mi] = v.windowStart.split(":").map(Number);
   const minutes = windowLengthMinutes(v.windowStart, v.windowEnd);
+  // The dates: no window before the start date, none after the end date, and the end date's window stops at midnight.
+  const endsAt = scheduleEndsAt(v);
+  if (endsAt && now >= endsAt) return null;
+  const todayUtc = Date.UTC(today.y, today.m - 1, today.d);
+  const startOffset = isDateKey(v.startDate) ? Math.max(-1, Math.round((dateKeyToUtc(v.startDate) - todayUtc) / 86_400_000)) : -1;
   // From yesterday (a window past midnight may still be open) up to ~13 months ahead (day 31 skips short months).
-  for (let k = -1; k <= 400; k++) {
+  for (let k = startOffset; k <= startOffset + 401; k++) {
     const day = new Date(Date.UTC(today.y, today.m - 1, today.d + k));
+    const key = utcDayKey(day);
+    if (!dayInScheduleRange(key, v)) {
+      if (v.endDate && key > v.endDate) return null;
+      continue;
+    }
     const weekday = day.getUTCDay();
     const dom = day.getUTCDate();
     const fires =
@@ -326,10 +370,85 @@ export function nextScheduleWindow(
       (v.frequency === "monthly" && dom === (v.dayOfMonth ?? 1));
     if (!fires) continue;
     const start = zonedTimeToDate(day.getUTCFullYear(), day.getUTCMonth() + 1, dom, h ?? 0, mi ?? 0, v.timezone);
-    const end = new Date(start.getTime() + minutes * 60_000);
+    const fullEnd = new Date(start.getTime() + minutes * 60_000);
+    const end = endsAt && endsAt < fullEnd ? endsAt : fullEnd;
     if (end > now) return { start, end, openNow: start <= now };
   }
   return null;
+}
+
+/* ------------------------------------------------------------------ start date / end date */
+
+/** The dates part of a schedule. Both optional: schedules saved before dates existed have neither. */
+export type ScheduleDates = { startDate?: string | null; endDate?: string | null };
+
+function dateKeyToUtc(day: string): number {
+  const [y, m, d] = day.split("-").map(Number);
+  return Date.UTC(y!, m! - 1, d!);
+}
+
+function utcDayKey(day: Date): string {
+  return `${day.getUTCFullYear()}-${String(day.getUTCMonth() + 1).padStart(2, "0")}-${String(day.getUTCDate()).padStart(2, "0")}`;
+}
+
+/** Is the day "YYYY-MM-DD" inside the schedule's dates (both included)? No start / no end = open on that side. */
+export function dayInScheduleRange(day: string, v: ScheduleDates): boolean {
+  if (v.startDate && day < v.startDate) return false;
+  if (v.endDate && day > v.endDate) return false;
+  return true;
+}
+
+/** Midnight after the end date in the schedule's time zone: nothing is sent from then on. null = no end date. */
+export function scheduleEndsAt(v: ScheduleDates & { timezone: string }): Date | null {
+  if (!isDateKey(v.endDate)) return null;
+  try {
+    return dayBoundsIn(v.endDate, v.timezone).end;
+  } catch {
+    return null;
+  }
+}
+
+/** Has the schedule finished for good: marked Completed, or its end date is over in its time zone? */
+export function scheduleIsOver(v: ScheduleDates & { timezone: string; completedAt?: string | null }, now = new Date()): boolean {
+  if (v.completedAt) return true;
+  const endsAt = scheduleEndsAt(v);
+  return endsAt != null && now >= endsAt;
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** "2026-12-09" → "9 Dec 2026". */
+export function formatDateKey(day: string): string {
+  if (!isDateKey(day)) return day;
+  const [y, m, d] = day.split("-").map(Number);
+  return `${d} ${MONTHS[m! - 1]} ${y}`;
+}
+
+/** "from 9 Dec 2026 to 15 Dec 2026" / "from 9 Dec 2026, no end date" / "" (no dates). */
+export function dateRangePhrase(v: ScheduleDates): string {
+  const from = isDateKey(v.startDate) ? formatDateKey(v.startDate) : null;
+  const to = isDateKey(v.endDate) ? formatDateKey(v.endDate) : null;
+  if (from && to) return from === to ? `on ${from} only` : `from ${from} to ${to}`;
+  if (from) return `from ${from}, no end date`;
+  if (to) return `until ${to}`;
+  return "";
+}
+
+/**
+ * The card's and Save & Start's date checks. `today` = today's "YYYY-MM-DD" in the schedule's time zone. The start
+ * date may not be in the past; the end date is required and may not be before the start date.
+ */
+export function scheduleDateErrors(v: ScheduleDates, today: string): { startDate: string | null; endDate: string | null } {
+  let startDate: string | null = null;
+  let endDate: string | null = null;
+  if (!v.startDate) startDate = "Pick a start date.";
+  else if (!isDateKey(v.startDate)) startDate = "Use a real date.";
+  else if (v.startDate < today) startDate = "The start date can't be in the past.";
+  if (!v.endDate) endDate = "Pick an end date.";
+  else if (!isDateKey(v.endDate)) endDate = "Use a real date.";
+  else if (v.endDate < today) endDate = "The end date can't be in the past.";
+  else if (isDateKey(v.startDate) && v.endDate < v.startDate) endDate = "The end date must be on or after the start date.";
+  return { startDate, endDate };
 }
 
 /**
@@ -337,7 +456,7 @@ export function nextScheduleWindow(
  * (finished, stopped, cancelled) is skipped, so the next one is shown instead of "now".
  */
 export function upcomingScheduleWindow(
-  v: Pick<SendScheduleInput, "frequency" | "daysOfWeek" | "dayOfMonth" | "windowStart" | "windowEnd" | "timezone">,
+  v: Pick<SendScheduleInput, "frequency" | "daysOfWeek" | "dayOfMonth" | "windowStart" | "windowEnd" | "timezone"> & ScheduleDates,
   runs: ReadonlyArray<{ status: string; startedAt: string | Date; endedAt?: string | Date | null; note?: string | null }>,
   now = new Date(),
   /** The schedule's savedAt: a run that never started and ended before it doesn't use the window up (it is retried). */
@@ -395,6 +514,12 @@ export function frequencyPhrase(v: Pick<SendScheduleInput, "frequency" | "daysOf
   }
   if (v.frequency === "monthly") return `Monthly on day ${v.dayOfMonth ?? 1}`;
   return "Every day";
+}
+
+/** "Every day, 8:00 AM–9:00 AM IST, from 9 Dec 2026 to 15 Dec 2026": the summary's first sentence, without the dot. */
+export function whenPhrase(v: Pick<SendScheduleInput, "frequency" | "daysOfWeek" | "dayOfMonth" | "windowStart" | "windowEnd" | "timezone"> & ScheduleDates): string {
+  const dates = dateRangePhrase(v);
+  return `${frequencyPhrase(v)}, ${windowPhrase(v)}${dates ? `, ${dates}` : ""}`;
 }
 
 /** "8:00 AM–9:00 AM IST" (+ " (next day)" when the end is past midnight). */

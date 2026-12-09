@@ -1,6 +1,6 @@
 import { useEffect, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { formatClockIn, formatNextRun, timezoneLabel, type ContactStats, type ContactStatsChannel } from "@dispatch/shared";
+import { formatClockIn, formatDateKey, formatNextRun, timezoneLabel, type ContactStats, type ContactStatsChannel } from "@dispatch/shared";
 import { api } from "../lib/api";
 import { contactStatsQuery, refreshContactStats } from "../lib/contactStats";
 import { countdown, useNow } from "./SendScheduleCard";
@@ -45,6 +45,11 @@ function nextRunText(s: ContactStats, now: Date): { value: ReactNode; sub: React
       const at = new Date(n.at ?? 0);
       return { value: countdown(at.getTime() - now.getTime()), sub: formatNextRun(at, s.timezone, now) };
     }
+    case "completed":
+      return {
+        value: <span className="text-slate-550">Completed</span>,
+        sub: n.endDate ? `End date ${formatDateKey(n.endDate)} has passed` : "The end date has passed",
+      };
     default:
       return { value: DASH, sub: "This schedule never runs: check its days" };
   }

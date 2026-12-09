@@ -19,6 +19,10 @@
 //     Skipped.".
 //   * One summary row per run (scheduled_send_runs): started, ended, processed, skipped, pending left, stopped by the
 //     deadline. The same summary is logged.
+//   * Start date / end date ("YYYY-MM-DD" in the schedule's time zone, both included): no run starts on a day outside
+//     them, a run on the end date stops at midnight at the latest, and once the end date is over the scheduler marks
+//     the schedule Completed (switched off, completedAt set) and sends nothing more. Schedules saved before dates
+//     existed are read with startDate = their saved day and endDate = null (no end), so they run exactly as before.
 //
 // Status words of the request → this app: pending = PENDING / QUEUED, running = SENDING / DIALING, applied = SENT /
 // call placed, failed = FAILED, skipped_duplicate = SKIPPED (email, WhatsApp) / CANCELLED (calls) with that message.
@@ -28,6 +32,13 @@ import { Prisma, type ScheduledSendRun } from "@prisma/client";
 import {
   buildSendScheduleCron,
   callLanguageOfChannel,
+  dayBoundsIn,
+  dayInScheduleRange,
+  dayKeyIn,
+  formatDateKey,
+  scheduleDateErrors,
+  scheduleEndsAt,
+  scheduleIsOver,
   formatWindowLength,
   runNeverStarted,
   SEND_SCHEDULE_CALL_GAP_DEFAULT,
@@ -122,6 +133,8 @@ export function findDueOccurrence(
   cursor: Date,
   now: Date,
   windowMinutes: number,
+  /** Optional: occurrences this says no to (a day outside the start / end dates) are passed over, never due or missed. */
+  allow?: (occurrence: Date) => boolean,
 ): { due: { occurrence: Date; windowEndAt: Date } | null; cursor: Date; missed: number } {
   // A cursor far in the past (worker down for weeks) only needs the last month's occurrences: older ones are missed.
   const floor = new Date(now.getTime() - (32 * 24 * 60 + windowMinutes) * 60_000);
@@ -137,9 +150,10 @@ export function findDueOccurrence(
       break; // no more occurrences
     }
     if (next > now) break;
+    c = next;
+    if (allow && !allow(next)) continue;
     if (latest) missed++;
     latest = next;
-    c = next;
   }
   if (!latest) return { due: null, cursor: c, missed };
   const windowEndAt = new Date(latest.getTime() + windowMinutes * 60_000);
@@ -148,8 +162,9 @@ export function findDueOccurrence(
 }
 
 /** Why a run must stop before its next item, or null to carry on. Checked before EACH email / message / call. */
-export function stopReason(now: Date, windowEndAt: Date, enabled: boolean): { status: string; note: string } | null {
+export function stopReason(now: Date, windowEndAt: Date, enabled: boolean, endsAt: Date | null = null): { status: string; note: string } | null {
   if (now >= windowEndAt) return { status: "stopped_window", note: "Stopped: window ended" };
+  if (endsAt && now >= endsAt) return { status: "stopped_window", note: "Stopped: end date passed" };
   if (!enabled) return { status: "stopped_disabled", note: "Stopped: schedule disabled" };
   return null;
 }
@@ -202,7 +217,24 @@ export function cursorKey(channel: SendScheduleChannel): string {
 export async function getSendSchedule(channel: SendScheduleChannel): Promise<SendScheduleConfig | null> {
   const stored = await getSetting<SendScheduleConfig | null>(scheduleKey(channel), null);
   if (!stored || typeof stored !== "object" || typeof stored.cron !== "string") return null;
-  return { ...stored, channel };
+  return withScheduleDates({ ...stored, channel });
+}
+
+/**
+ * The backward-compatible read of a saved schedule (no database change): one saved before dates existed gets
+ * startDate = the day it was saved (in its time zone) and endDate = null (no end), so it runs exactly as before.
+ */
+export function withScheduleDates(cfg: SendScheduleConfig): SendScheduleConfig {
+  let startDate = cfg.startDate ?? null;
+  if (!startDate) {
+    try {
+      const saved = new Date(cfg.savedAt);
+      startDate = Number.isNaN(saved.getTime()) ? null : dayKeyIn(cfg.timezone, saved);
+    } catch {
+      startDate = null; // a bad time zone: no lower bound, as before
+    }
+  }
+  return { ...cfg, startDate, endDate: cfg.endDate ?? null, completedAt: cfg.completedAt ?? null };
 }
 
 export function defaultTimezone(): string {
@@ -226,6 +258,16 @@ export async function saveSendSchedule(
   const isWhatsApp = channel === "whatsapp";
   const isEmail = channel === "email";
   if (!isValidTimezone(input.timezone)) throw new SendScheduleError(`Unknown time zone "${input.timezone}"`);
+  const prev = await getSendSchedule(channel);
+  // Monthly is no longer offered: only a schedule already saved as Monthly may stay Monthly (its day kept as saved).
+  if (input.frequency === "monthly" && prev?.frequency !== "monthly") {
+    throw new SendScheduleError("Monthly is no longer offered. Pick Daily or Weekly.");
+  }
+  // Dates, in the schedule's time zone: start defaults to today and may not be in the past; end is required, ≥ start.
+  const today = dayKeyIn(input.timezone, now);
+  const startDate = input.startDate ?? today;
+  const dateErrors = scheduleDateErrors({ startDate, endDate: input.endDate }, today);
+  if (dateErrors.startDate || dateErrors.endDate) throw new SendScheduleError((dateErrors.startDate ?? dateErrors.endDate)!.replace(/\.$/, ""));
   const overnight = windowCrossesMidnight(input.windowStart, input.windowEnd);
   // Email: an end before the start is never taken as "the next day" silently; the card asks to confirm it.
   if (isEmail && overnight && !input.overnightConfirmed) {
@@ -240,7 +282,10 @@ export async function saveSendSchedule(
     ...input,
     channel,
     daysOfWeek: input.frequency === "weekly" ? [...new Set(input.daysOfWeek)].sort((a, b) => a - b) : [],
-    dayOfMonth: input.frequency === "monthly" ? input.dayOfMonth : null,
+    dayOfMonth: input.frequency === "monthly" ? (prev?.dayOfMonth ?? input.dayOfMonth) : null,
+    startDate,
+    endDate: input.endDate,
+    completedAt: null,
     listId: channel === "email" ? input.listId : null,
     gapSeconds: callLanguageOfChannel(channel) ? input.gapSeconds ?? SEND_SCHEDULE_CALL_GAP_DEFAULT : null,
     // WhatsApp: "Contacts per run" (migration 0047, default 50). Calls: "Calls per run (optional)" and email: "Emails
@@ -257,16 +302,17 @@ export async function saveSendSchedule(
     savedAt: now.toISOString(),
     savedBy,
   };
+  // Monthly keeps its saved day: rebuild the cron from what is actually stored.
+  cfg.cron = buildSendScheduleCron(cfg);
   const adapter = adapterFor(channel);
   await adapter.validate(channel, cfg);
-  const prev = await getSendSchedule(channel);
   await setSetting(scheduleKey(channel), cfg);
   if (adapter.onSaved) await adapter.onSaved(prev, cfg);
   await resetCursor(channel, cfg, now);
   logger.info(
     {
       channel,
-      cron,
+      cron: cfg.cron,
       timezone: cfg.timezone,
       windowStart: cfg.windowStart,
       windowEnd: cfg.windowEnd,
@@ -276,6 +322,9 @@ export async function saveSendSchedule(
       dailyLimit: cfg.dailyLimit,
       autoIncrease: cfg.autoIncrease,
       removeAfterSend: cfg.removeAfterSend,
+      startDate: cfg.startDate,
+      endDate: cfg.endDate,
+      daysOfWeek: cfg.daysOfWeek,
       savedBy,
     },
     "send schedule saved and started",
@@ -292,6 +341,11 @@ export async function setSendScheduleEnabled(
 ): Promise<SendScheduleConfig> {
   const cfg = await getSendSchedule(channel);
   if (!cfg) throw new SendScheduleError("Save a schedule first");
+  if (on && scheduleIsOver(cfg, now)) {
+    throw new SendScheduleError(
+      `This schedule is completed: its end date (${formatDateKey(cfg.endDate ?? "")}) has passed. Edit it, pick new dates, then Save & Start.`,
+    );
+  }
   const next = { ...cfg, enabled: on };
   await setSetting(scheduleKey(channel), next);
   if (on) await resetCursor(channel, next, now);
@@ -511,7 +565,7 @@ export async function finishScheduledRun(runId: string, status: string, note: st
 /** The checks every channel's step makes before each item. Null = carry on. */
 export async function checkBeforeItem(run: ScheduledSendRun): Promise<{ status: string; note: string } | null> {
   const cfg = await getSendSchedule(run.channel as SendScheduleChannel);
-  return stopReason(new Date(), run.windowEndAt, cfg?.enabled === true);
+  return stopReason(new Date(), run.windowEndAt, cfg?.enabled === true, cfg ? scheduleEndsAt(cfg) : null);
 }
 
 /** The time zone to word "already run on <date>" in. */
@@ -548,15 +602,46 @@ async function reconcile(channel: SendScheduleChannel, now: Date): Promise<void>
 export async function channelTick(channel: SendScheduleChannel, now = new Date()): Promise<ScheduledSendRun | null> {
   await reconcile(channel, now);
   const cfg = await getSendSchedule(channel);
-  if (!cfg?.enabled) return null;
+  if (!cfg) return null;
+  // The end date is over: mark it Completed and switch it off, once. Nothing is sent after that.
+  if (!cfg.completedAt && scheduleIsOver(cfg, now)) {
+    await setSetting(scheduleKey(channel), { ...cfg, enabled: false, completedAt: now.toISOString() });
+    logger.info({ channel, endDate: cfg.endDate }, "send schedule completed: its end date has passed");
+    return null;
+  }
+  if (!cfg.enabled || cfg.completedAt) return null;
   const stored = await getSetting<string | null>(cursorKey(channel), null);
   const cursor = stored ? new Date(stored) : new Date(cfg.savedAt);
   const windowMinutes = windowLengthMinutes(cfg.windowStart, cfg.windowEnd);
-  const found = findDueOccurrence(cfg.cron, cfg.timezone, Number.isNaN(cursor.getTime()) ? now : cursor, now, windowMinutes);
+  const inDates = (occurrence: Date) => dayInScheduleRange(dayKeyIn(cfg.timezone, occurrence), cfg);
+  const found = findDueOccurrence(cfg.cron, cfg.timezone, Number.isNaN(cursor.getTime()) ? now : cursor, now, windowMinutes, inDates);
   if (found.cursor.getTime() !== cursor.getTime()) await setSetting(cursorKey(channel), found.cursor.toISOString());
   if (found.missed > 0) logger.warn({ channel, missed: found.missed }, "scheduled sending: window(s) passed while the worker was not running — skipped");
   if (!found.due) return null;
-  return startScheduledRun(cfg, found.due.occurrence, found.due.windowEndAt);
+  // A window on the end date that runs past midnight stops at midnight: nothing is sent after the end date.
+  const endsAt = scheduleEndsAt(cfg);
+  const windowEndAt = endsAt && endsAt < found.due.windowEndAt ? endsAt : found.due.windowEndAt;
+  return startScheduledRun(cfg, found.due.occurrence, windowEndAt);
+}
+
+/** The next cron occurrence after `now` inside the schedule's dates (null = none: completed, or no day left). */
+export function nextOccurrenceInDates(cfg: Pick<SendScheduleConfig, "cron" | "timezone" | "startDate" | "endDate" | "completedAt">, now: Date): Date | null {
+  if (scheduleIsOver(cfg, now)) return null;
+  try {
+    // A start date far ahead: begin the walk there rather than stepping through every day until then.
+    const from = cfg.startDate ? dayBoundsIn(cfg.startDate, cfg.timezone).start : null;
+    const currentDate = from && from.getTime() - 1000 > now.getTime() ? new Date(from.getTime() - 1000) : now;
+    const it = cronParser.parseExpression(cfg.cron, { currentDate, tz: cfg.timezone });
+    for (let i = 0; i < 1000; i++) {
+      const next = it.next().toDate();
+      const day = dayKeyIn(cfg.timezone, next);
+      if (cfg.endDate && day > cfg.endDate) return null;
+      if (dayInScheduleRange(day, cfg)) return next;
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 /** Every channel whose .env switch is on, plus every call language with a saved schedule. */
@@ -620,11 +705,7 @@ export async function getSendScheduleView(channel: SendScheduleChannel, now = ne
   let nextRunAt: string | null = null;
   let pendingNow: number | null = null;
   if (schedule) {
-    try {
-      nextRunAt = cronParser.parseExpression(schedule.cron, { currentDate: now, tz: schedule.timezone }).next().toDate().toISOString();
-    } catch {
-      nextRunAt = null;
-    }
+    nextRunAt = nextOccurrenceInDates(schedule, now)?.toISOString() ?? null;
     pendingNow = await pendingForSchedule(channel, schedule);
   }
   const adapter = adapterFor(channel);

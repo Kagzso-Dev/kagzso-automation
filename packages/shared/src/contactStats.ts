@@ -5,7 +5,10 @@ import {
   formatHHMM12,
   formatNextRun,
   isSendScheduleChannel,
+  formatDateKey,
+  scheduleIsOver,
   upcomingScheduleWindow,
+  type ScheduleDates,
   type SendScheduleChannel,
   type SendScheduleInput,
 } from "./sendSchedule.js";
@@ -25,8 +28,9 @@ export function isContactStatsChannel(v: string): v is ContactStatsChannel {
  * open_now  the window is open and its run is about to start (endsAt = the window's end)
  * scheduled the next window starts at `at`
  * never     saved, but it never fires (e.g. Weekly with no day picked)
+ * completed its end date has passed: it stopped by itself (at = null, endsAt = null)
  */
-export type ContactStatsNextRunState = "off" | "none" | "paused" | "running" | "open_now" | "scheduled" | "never";
+export type ContactStatsNextRunState = "off" | "none" | "paused" | "running" | "open_now" | "scheduled" | "never" | "completed";
 
 export interface ContactStats {
   channel: ContactStatsChannel;
@@ -42,7 +46,7 @@ export interface ContactStats {
   scheduledSentToday: number;
   /** The day's time zone: the saved schedule's, else IST. */
   timezone: string;
-  nextRun: { state: ContactStatsNextRunState; at: string | null; endsAt: string | null };
+  nextRun: { state: ContactStatsNextRunState; at: string | null; endsAt: string | null; endDate?: string | null };
   /** Email only: the schedule's daily limit today (null when the channel has none or the switch is off). */
   daily?: EmailDailyState | null;
 }
@@ -59,10 +63,12 @@ export interface EmailDailyState {
   warmingUp: boolean;
 }
 
-type NextRunSchedule = Pick<SendScheduleInput, "frequency" | "daysOfWeek" | "dayOfMonth" | "windowStart" | "windowEnd" | "timezone"> & {
-  enabled: boolean;
-  savedAt?: string | Date | null;
-};
+type NextRunSchedule = Pick<SendScheduleInput, "frequency" | "daysOfWeek" | "dayOfMonth" | "windowStart" | "windowEnd" | "timezone"> &
+  ScheduleDates & {
+    enabled: boolean;
+    savedAt?: string | Date | null;
+    completedAt?: string | null;
+  };
 type NextRunRun = { status: string; startedAt: string | Date; endedAt?: string | Date | null; note?: string | null; windowEndAt: string | Date };
 
 /**
@@ -74,6 +80,8 @@ export function scheduleNextRun(schedule: NextRunSchedule | null, runs: Readonly
   if (!schedule) return { state: "none", at: null, endsAt: null };
   const running = runs.find((r) => r.status === "running");
   if (running) return { state: "running", at: null, endsAt: new Date(running.windowEndAt).toISOString() };
+  // The end date has passed: Completed (whether or not the scheduler has marked it yet), never "Paused".
+  if (scheduleIsOver(schedule, now)) return { state: "completed", at: null, endsAt: null, endDate: schedule.endDate ?? null };
   if (!schedule.enabled) return { state: "paused", at: null, endsAt: null };
   const w = upcomingScheduleWindow(schedule, runs, now, schedule.savedAt ?? null);
   if (!w) return { state: "never", at: null, endsAt: null };
@@ -104,6 +112,8 @@ export function nextRunPhrase(n: ContactStats["nextRun"], tz: string, now = new 
       return "Paused";
     case "never":
       return "Never (check the days)";
+    case "completed":
+      return n.endDate ? `Completed (ended ${formatDateKey(n.endDate)})` : "Completed";
     default:
       return null;
   }

@@ -6,17 +6,20 @@ import {
   AI_CALL_LANGUAGE_NAMES,
   callLanguageOfChannel,
   callRunEstimate,
+  dayKeyIn,
   emailWindowCapacity,
   explainRunNote,
+  formatDateKey,
   formatDurationShort,
   formatHHMM12,
   formatMinutesRange,
   formatWindowLength,
   formatNextRun,
   hhmmToMinutes,
-  frequencyPhrase,
   nextRunPhrase,
   runNeverStarted,
+  scheduleDateErrors,
+  scheduleIsOver,
   scheduleNextRun,
   SEND_SCHEDULE_CALL_GAP_DEFAULT,
   SEND_SCHEDULE_CALL_GAP_MAX,
@@ -36,12 +39,13 @@ import {
   SEND_SCHEDULE_LIMIT_CHIPS,
   SEND_SCHEDULE_LIMIT_MAX,
   SEND_SCHEDULE_LIMIT_MIN,
+  SEND_SCHEDULE_MAX_WEEKLY_DAYS,
   timezoneLabel,
   warmupStart,
   windowCrossesMidnight,
   windowFit,
   windowLengthMinutes,
-  windowPhrase,
+  whenPhrase,
   WEEKDAYS,
   type EmailDailyState,
   type SendScheduleChannel,
@@ -220,11 +224,21 @@ function isWhatsApp(channel: SendScheduleChannel) {
   return channel === "whatsapp";
 }
 
+/** Today's "YYYY-MM-DD" in the time zone (the browser's day if the zone is unknown). */
+function todayIn(tz: string, now = new Date()): string {
+  try {
+    return dayKeyIn(tz, now);
+  } catch {
+    return dayKeyIn(Intl.DateTimeFormat().resolvedOptions().timeZone, now);
+  }
+}
+
 function emptyForm(channel: SendScheduleChannel): SendScheduleInput {
   const wa = isWhatsApp(channel);
   return {
     frequency: "daily",
-    daysOfWeek: [1, 2, 3, 4, 5],
+    // Weekly takes 1 or 2 days; Monday until changed.
+    daysOfWeek: [1],
     dayOfMonth: 1,
     windowStart: SEND_SCHEDULE_DEFAULT_START,
     windowEnd: SEND_SCHEDULE_DEFAULT_END,
@@ -243,6 +257,9 @@ function emptyForm(channel: SendScheduleChannel): SendScheduleInput {
     overnightConfirmed: false,
     // "Remove contact from list after send": OFF until turned on (migration 0048).
     removeAfterSend: false,
+    // Start date today (the card's time zone); End date has to be picked.
+    startDate: todayIn(SEND_SCHEDULE_DEFAULT_TIMEZONE),
+    endDate: null,
   };
 }
 
@@ -271,7 +288,16 @@ function formFromSaved(channel: SendScheduleChannel, saved: SendScheduleConfig, 
     autoIncrease: saved.autoIncrease ?? false,
     overnightConfirmed: saved.overnightConfirmed ?? false,
     removeAfterSend: saved.removeAfterSend ?? false,
+    // A start date already behind us shows as today (same runs from now on; past days can't be picked). A schedule
+    // saved before dates existed has no end date: the box is empty and has to be filled to save again.
+    startDate: saved.startDate && saved.startDate > todayIn(saved.timezone) ? saved.startDate : todayIn(saved.timezone),
+    endDate: saved.endDate ?? null,
   };
+}
+
+/** The saved schedule as it really runs, for the summary (its own start date, not today's). */
+function summaryOfSaved(channel: SendScheduleChannel, saved: SendScheduleConfig): SendScheduleInput {
+  return { ...formFromSaved(channel, saved), startDate: saved.startDate ?? null, endDate: saved.endDate ?? null };
 }
 
 /** Per channel: what is sent and to whom, for the words on the card. */
@@ -340,7 +366,7 @@ function summarySentence(
   } = {},
 ): string {
   const words = wording(channel);
-  const parts = [`${frequencyPhrase(v)}, ${windowPhrase(v)}.`];
+  const parts = [`${whenPhrase(v)}.`];
   if (isWhatsApp(channel)) {
     parts.push(`Up to ${v.contactsPerRun ?? SEND_SCHEDULE_DEFAULT_LIMIT} contacts, one every ${v.gapMinSeconds ?? "?"}–${v.gapMaxSeconds ?? "?"} s.`);
     parts.push("Contacts that already got this template are skipped.");
@@ -421,7 +447,15 @@ function useWhatToSend(channel: SendScheduleChannel) {
 /* ------------------------------------------------------------------ small pieces */
 
 /** Active (green) / Paused (grey) / Running now (blue, pulsing). */
-function StatusPill({ state }: { state: "active" | "paused" | "running" }) {
+function StatusPill({ state }: { state: "active" | "paused" | "running" | "completed" }) {
+  if (state === "completed") {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-muted px-2.5 py-0.5 text-xs font-semibold text-ink">
+        <span className="h-2 w-2 rounded-full bg-ok" aria-hidden />
+        Completed
+      </span>
+    );
+  }
   if (state === "running") {
     return (
       <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-soft px-2.5 py-0.5 text-xs font-semibold text-accent-ink">
@@ -490,14 +524,15 @@ function Field({ label, htmlFor, children, error, hint }: { label: string; htmlF
   );
 }
 
-function Chip({ on, onClick, children, title }: { on: boolean; onClick: () => void; children: ReactNode; title?: string }) {
+function Chip({ on, onClick, children, title, disabled }: { on: boolean; onClick: () => void; children: ReactNode; title?: string; disabled?: boolean }) {
   return (
     <button
       type="button"
       aria-pressed={on}
       title={title}
+      disabled={disabled}
       onClick={onClick}
-      className={`min-w-[2.75rem] rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+      className={`min-w-[2.75rem] rounded-full border px-3 py-1 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
         on ? "border-accent bg-accent text-white" : "border-line bg-surface text-ink hover:bg-surface-muted"
       }`}
     >
@@ -651,13 +686,23 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
   const listName = lists.find((l) => l.id === saved?.listId)?.name;
   const running = v.runs.find((r) => r.status === "running");
   const lastRun = v.runs.find((r) => r.status !== "running" && r.status !== "skipped_overlap");
-  const state: "active" | "paused" | "running" = running ? "running" : saved?.enabled ? "active" : "paused";
+  // The end date has passed (marked by the scheduler, or about to be): Completed, not Paused.
+  const completed = saved != null && !running && scheduleIsOver(saved, now);
+  const state: "active" | "paused" | "running" | "completed" = running ? "running" : completed ? "completed" : saved?.enabled ? "active" : "paused";
   // The form's select uses "" for "nothing picked" and "__default" for the English default agent (null).
   const selectValue = form.templateId === null ? "__default" : form.templateId;
 
   // Inline checks; Save & Start stays disabled until they pass.
   const templateError = form.templateId === "" ? words.pick : null;
-  const daysError = form.frequency === "weekly" && form.daysOfWeek.length === 0 ? "Pick at least one day." : null;
+  const daysError =
+    form.frequency === "weekly" && form.daysOfWeek.length === 0
+      ? "Pick at least one day."
+      : form.frequency === "weekly" && form.daysOfWeek.length > SEND_SCHEDULE_MAX_WEEKLY_DAYS
+        ? `Pick at most ${SEND_SCHEDULE_MAX_WEEKLY_DAYS} days.`
+        : null;
+  // Start / end date, in the form's time zone: start today or later, end required and not before the start.
+  const formDay = todayIn(form.timezone, now);
+  const dateErrors = scheduleDateErrors(form, formDay);
   const timeError = form.windowStart === form.windowEnd ? "The end time must differ from the start time." : null;
   const limit = form.contactsPerRun ?? 0;
   const outOfRange = (n: number) => !Number.isInteger(n) || n < SEND_SCHEDULE_LIMIT_MIN || n > SEND_SCHEDULE_LIMIT_MAX;
@@ -705,7 +750,18 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
   const windowLen = formatWindowLength(windowLengthMinutes(form.windowStart, form.windowEnd));
   const needsOvernightConfirm = isEmail && windowCrossesMidnight(form.windowStart, form.windowEnd);
   const overnightError = needsOvernightConfirm && !form.overnightConfirmed;
-  const blocked = !!(templateError || daysError || timeError || limitError || gapError || callGapError || dailyError || overnightError);
+  const blocked = !!(
+    templateError ||
+    daysError ||
+    dateErrors.startDate ||
+    dateErrors.endDate ||
+    timeError ||
+    limitError ||
+    gapError ||
+    callGapError ||
+    dailyError ||
+    overnightError
+  );
   // Email: today's allowance with the form's settings (a fresh warm-up starts at 25), for "Today: 0 of 50 sent".
   const formToday =
     validDaily == null
@@ -734,7 +790,6 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
     isCalls && formWaiting != null && formWaiting > 0 && !limitError && !timeError && !callGapError
       ? callPlan(form, formWaiting, v.avgCallSeconds, v.maxItemsPerRun)
       : null;
-  const domOptions = [...new Set([...Array.from({ length: 28 }, (_, i) => i + 1), form.dayOfMonth ?? 1])].sort((a, b) => a - b);
 
   return (
     <section className="card mb-4 space-y-4">
@@ -748,21 +803,25 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
           {saved && !showForm ? (
             <p className="text-sm text-slate-550">
               “{optionName(saved.templateId) ?? words.what}” ·{" "}
-              {summarySentence(channel, formFromSaved(channel, saved), {
+              {summarySentence(channel, summaryOfSaved(channel, saved), {
                 waiting: isCalls || isEmail ? v.pendingNow : null,
                 listName: isEmail && !v.listMissing ? (listName ?? null) : null,
                 emailGap: v.emailGap,
                 today: savedToday,
                 avgCallSeconds: v.avgCallSeconds,
                 maxItemsPerRun: v.maxItemsPerRun,
-                next: saved.enabled ? savedNext : null,
+                next: saved.enabled && !completed ? savedNext : null,
               })}
               {saved.removeAfterSend
                 ? isCalls
                   ? " Customers leave the list after Interested / Not interested."
                   : " Contacts leave the list after a successful send."
                 : ""}
-              {!saved.enabled ? " Paused: no run starts until you resume." : ""}
+              {completed
+                ? ` Completed: the end date${saved.endDate ? ` (${formatDateKey(saved.endDate)})` : ""} has passed, so nothing more is sent. Click Edit schedule, pick new dates, then Save & Start to send again.`
+                : !saved.enabled
+                  ? " Paused: no run starts until you resume."
+                  : ""}
             </p>
           ) : !saved ? (
             <p className="text-sm text-slate-550">
@@ -773,7 +832,7 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
         </div>
         {saved && !showForm && (
           <div className="flex flex-wrap items-center gap-2">
-            <PauseResume saved={saved} pending={toggle.isPending} onToggle={(on) => toggle.mutate(on)} />
+            {!completed && <PauseResume saved={saved} pending={toggle.isPending} onToggle={(on) => toggle.mutate(on)} />}
             <button type="button" className="btn-ghost" onClick={() => setEditing(true)}>
               Edit schedule
             </button>
@@ -826,7 +885,11 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
           }}
         >
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <Field label="Frequency" htmlFor={`sched-frequency-${channel}`}>
+            <Field
+              label="Frequency"
+              htmlFor={`sched-frequency-${channel}`}
+              hint={form.frequency === "monthly" ? "Monthly is no longer offered. This schedule keeps running as saved; pick Daily or Weekly to change it." : undefined}
+            >
               <select
                 id={`sched-frequency-${channel}`}
                 className="input"
@@ -835,21 +898,70 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
               >
                 <option value="daily">Daily</option>
                 <option value="weekly">Weekly</option>
-                <option value="monthly">Monthly</option>
+                {/* Only a schedule already saved as Monthly shows it (read-only: it can't be picked again). */}
+                {form.frequency === "monthly" && (
+                  <option value="monthly" disabled>
+                    Monthly (saved schedule)
+                  </option>
+                )}
               </select>
             </Field>
 
+            <Field label="Start date" htmlFor={`sched-start-date-${channel}`} error={dateErrors.startDate}>
+              <input
+                id={`sched-start-date-${channel}`}
+                className="input"
+                type="date"
+                required
+                min={formDay}
+                aria-invalid={dateErrors.startDate ? true : undefined}
+                value={form.startDate ?? ""}
+                onChange={(e) => set({ startDate: e.target.value || null })}
+              />
+            </Field>
+
+            <Field
+              label="End date"
+              htmlFor={`sched-end-date-${channel}`}
+              error={dateErrors.endDate}
+              hint={`Both days included, ${timezoneLabel(form.timezone)}. The schedule stops by itself after this day.`}
+            >
+              <input
+                id={`sched-end-date-${channel}`}
+                className="input"
+                type="date"
+                required
+                min={form.startDate && form.startDate > formDay ? form.startDate : formDay}
+                aria-invalid={dateErrors.endDate ? true : undefined}
+                value={form.endDate ?? ""}
+                onChange={(e) => set({ endDate: e.target.value || null })}
+              />
+            </Field>
+
+            {form.frequency === "monthly" && (
+              <Field
+                label="Day of the month"
+                htmlFor={`sched-dom-${channel}`}
+                hint={(form.dayOfMonth ?? 1) > 28 ? "Months without that day are skipped." : "Kept as saved."}
+              >
+                <input id={`sched-dom-${channel}`} className="input" readOnly value={form.dayOfMonth ?? 1} />
+              </Field>
+            )}
+
             {form.frequency === "weekly" && (
-              <div className="sm:col-span-2 lg:col-span-3">
-                <Field label="Days of the week" error={daysError}>
+              <div className="sm:col-span-2 lg:col-span-4">
+                <Field label={`Days of the week (1 or ${SEND_SCHEDULE_MAX_WEEKLY_DAYS})`} error={daysError}>
                   <div className="flex flex-wrap gap-2 pt-1" role="group" aria-label="Days of the week">
                     {WEEKDAYS.map((d) => {
                       const on = form.daysOfWeek.includes(d.value);
+                      // At most 2: once two are picked, the others are off until one is unpicked.
+                      const full = !on && form.daysOfWeek.length >= SEND_SCHEDULE_MAX_WEEKLY_DAYS;
                       return (
                         <Chip
                           key={d.value}
                           on={on}
-                          title={d.label}
+                          disabled={full}
+                          title={full ? `Up to ${SEND_SCHEDULE_MAX_WEEKLY_DAYS} days: unpick one first` : d.label}
                           onClick={() => set({ daysOfWeek: on ? form.daysOfWeek.filter((x) => x !== d.value) : [...form.daysOfWeek, d.value] })}
                         >
                           {d.short}
@@ -859,22 +971,6 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
                   </div>
                 </Field>
               </div>
-            )}
-
-            {form.frequency === "monthly" && (
-              <Field
-                label="Day of the month"
-                htmlFor={`sched-dom-${channel}`}
-                hint={(form.dayOfMonth ?? 1) > 28 ? "Months without that day are skipped." : undefined}
-              >
-                <select id={`sched-dom-${channel}`} className="input" value={form.dayOfMonth ?? 1} onChange={(e) => set({ dayOfMonth: Number(e.target.value) })}>
-                  {domOptions.map((d) => (
-                    <option key={d} value={d}>
-                      {d}
-                    </option>
-                  ))}
-                </select>
-              </Field>
             )}
           </div>
 
@@ -1246,7 +1342,7 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
             <button type="submit" className="btn-primary" disabled={save.isPending || blocked} title={blocked ? "Fill in the fields marked in red first" : undefined}>
               {save.isPending ? "Saving…" : "Save & Start"}
             </button>
-            {saved && <PauseResume saved={saved} pending={toggle.isPending} onToggle={(on) => toggle.mutate(on)} />}
+            {saved && !completed && <PauseResume saved={saved} pending={toggle.isPending} onToggle={(on) => toggle.mutate(on)} />}
             {saved && (
               <button
                 type="button"
