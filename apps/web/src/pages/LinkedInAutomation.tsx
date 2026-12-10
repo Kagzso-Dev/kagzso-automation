@@ -1,7 +1,7 @@
 import { Navigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../lib/auth";
 import { canUseAutomation, useAutomationState } from "../lib/automation";
-import { useLinkedInInbox } from "../lib/linkedinInbox";
+import { useLinkedInInboxTab } from "../lib/linkedinInboxTab";
 import { AutomationPage } from "../components/automation/AutomationPage";
 import { InboxView } from "../components/linkedinInbox/InboxView";
 import { Spinner, Tabs } from "../components/ui";
@@ -21,7 +21,7 @@ export function LinkedInAutomationPage() {
   const { user } = useAuth();
   const flag = useAutomationState();
   const allowed = !!flag.config && canUseAutomation(user?.role);
-  const inbox = useLinkedInInbox(allowed);
+  const inbox = useLinkedInInboxTab(allowed); // the Inbox switch + LINKEDIN_INBOX_TAB_VISIBLE (hidden = as if the Inbox were off)
   const [params, setParams] = useSearchParams();
   if (flag.loading) return <Spinner />;
   if (!flag.config || !allowed) return <Navigate to="/" replace />;
@@ -29,7 +29,7 @@ export function LinkedInAutomationPage() {
   // Wait for the Inbox switch (one small cached request) so the tab bar doesn't pop in above the campaigns.
   if (inbox.loading) return <Spinner />;
   // Inbox off (or not reachable): the campaigns page, no tab bar.
-  if (!inbox.config) return <AutomationPage platform="linkedin" config={flag.config} />;
+  if (!inbox.config) return inbox.hidden && params.has("tab") ? <Navigate to="/automation/linkedin" replace /> : <AutomationPage platform="linkedin" config={flag.config} />;
 
   const tab: PageTab = params.get("tab") === "inbox" ? "inbox" : "campaigns";
   const pageTabs = (
