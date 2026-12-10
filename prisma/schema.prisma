@@ -1733,3 +1733,93 @@ model LinkedInInboxRunStep {
   @@index([runId, createdAt])
   @@map("linkedin_inbox_run_steps")
 }
+
+// ---------------------------------------------------------------- LinkedIn Outreach (manual assistant, migration 0052)
+// ENABLE_AUTOMATION + LINKEDIN_OUTREACH_ASSISTANT_ENABLED. Drafts and a daily to-do list; the admin sends every message on
+// LinkedIn themselves. Five new tables, no foreign keys to or from any existing table. Undo: 0052's down.sql.
+
+model LinkedInAssistantSettings {
+  id             String    @id @db.VarChar(16) // "default"
+  dailyGoal      Int       @default(15)
+  timezone       String    @default("Asia/Kolkata") @db.VarChar(64)
+  whatsappNumber String    @default("919092490661") @db.VarChar(20)
+  whatsappText   String    @default("Hi, I'm {{first_name}} from {{company}}. Continuing our LinkedIn conversation here.") @db.VarChar(500)
+  samplesAddedAt DateTime? // the two sample templates are added once, the first time the templates are listed
+  updatedByEmail String?   @db.VarChar(191)
+  updatedAt      DateTime  @updatedAt
+
+  @@map("linkedin_assistant_settings")
+}
+
+model LinkedInAssistantTemplate {
+  id             String   @id @default(cuid())
+  name           String   @db.VarChar(120)
+  note           String   @db.VarChar(1000) // the connection note as written; at most 300 characters once filled in
+  followUp1      String?  @db.Text
+  followUp2      String?  @db.Text
+  isSample       Boolean  @default(false)
+  createdByEmail String   @db.VarChar(191)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@map("linkedin_assistant_templates")
+}
+
+model LinkedInAssistantContact {
+  id              String    @id @default(cuid())
+  profileUrl      String    @unique @db.VarChar(255) // normalised https://www.linkedin.com/in/<slug>
+  firstName       String?   @db.VarChar(120)
+  lastName        String?   @db.VarChar(120)
+  company         String?   @db.VarChar(255)
+  role            String?   @db.VarChar(255)
+  notes           String?   @db.VarChar(1000)
+  source          String    @db.VarChar(16) // inbox | connections | csv | xlsx | manual
+  sourceContactId String?   @db.VarChar(191) // the LinkedIn Inbox contact it was copied from (read only, no link)
+  templateId      String?   @db.VarChar(191)
+  status          String    @default("new") @db.VarChar(20) // new | sent | accepted | replied | whatsapp | not_interested | no_response
+  skippedOn       String?   @db.VarChar(10) // YYYY-MM-DD: "Skip" keeps them off that day's list only
+  sentAt          DateTime?
+  acceptedAt      DateTime?
+  repliedAt       DateTime?
+  whatsappAt      DateTime?
+  closedAt        DateTime?
+  followUps       Int       @default(0)
+  lastFollowUpAt  DateTime?
+  addedByEmail    String    @db.VarChar(191)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([status, createdAt])
+  @@index([templateId])
+  @@index([sentAt])
+  @@map("linkedin_assistant_contacts")
+}
+
+model LinkedInAssistantEvent {
+  id          String   @id @default(cuid())
+  contactId   String?  @db.VarChar(191)
+  contactName String?  @db.VarChar(255)
+  action      String   @db.VarChar(32)
+  fromStatus  String?  @db.VarChar(20)
+  toStatus    String?  @db.VarChar(20)
+  detail      String?  @db.VarChar(500)
+  userId      String?  @db.VarChar(191)
+  userEmail   String?  @db.VarChar(191)
+  createdAt   DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([contactId])
+  @@index([action, createdAt])
+  @@map("linkedin_assistant_events")
+}
+
+model LinkedInAssistantDoNotContact {
+  id           String   @id @default(cuid())
+  profileUrl   String   @unique @db.VarChar(255)
+  name         String?  @db.VarChar(255)
+  reason       String   @db.VarChar(200)
+  addedByEmail String   @db.VarChar(191)
+  createdAt    DateTime @default(now())
+
+  @@map("linkedin_assistant_do_not_contact")
+}
