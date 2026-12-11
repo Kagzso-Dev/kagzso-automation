@@ -14,7 +14,7 @@ import { FOLLOWUP_NAV_ITEMS, sourcesForScope, splitList, withFollowUpItems } fro
 //   - menu: "WhatsApp follow-ups" + a disabled "Email follow-ups" (Coming soon) at the end of EVERY Calls section, with
 //     that language's address; nothing new when the feature's API doesn't answer; editors see it too
 //   - the old /interested-leads redirects to /whatsapp-followups; /ta/whatsapp-followups asks for Tamil leads only
-//   - the Leads columns: contact, business, language, call, interest (industry · topic "-"), template, status
+//   - the Leads columns: contact, business, language, call, interest (industry · topic, "-" when none), template copy, status
 //     (New / Sent manually / Sent automatically / Needs review), who sent it and when
 //   - Templates: the Industry → Clients → Listings tree with counts, admin-only add / edit / delete, the copies with
 //     their problems and "Re-check status"
@@ -159,7 +159,7 @@ vi.mock("../src/lib/api", async (importOriginal) => {
         return {
           total: 4,
           items: [
-            lead("Ravi", { businessName: "Ravi Foods" }),
+            lead("Ravi", { businessName: "Ravi Foods", topic: "KOT", copyId: "cp-rest", copyName: "Restaurant intro" }),
             lead("Asha", { status: "sent", sentVia: "manual", sentAt: "2026-12-11T07:00:00.000Z", sentBy: "admin@test", sentByAt: "2026-12-11T07:00:00.000Z", templateName: "Restaurant intro" }),
             lead("Bala", { status: "sent", sentAt: "2026-12-11T08:00:00.000Z", sentBy: "Full auto", sentByAt: "2026-12-11T08:00:00.000Z" }),
             lead("Devi", { status: "needs_review", consent: { lines: [], callId: null, at: null, savedAt: null, source: null, byEmail: null } }),
@@ -299,15 +299,16 @@ describe("pages", () => {
     expect(s.calls.find((c) => c.path.startsWith("/api/interested-leads/leads"))!.path).toMatch(/[?&]language=ta(&|$)/);
   });
 
-  it("the Leads columns: contact, business, language, call, interest (topic '-'), template, status, who sent it", async () => {
+  it("the Leads columns: contact, business, language, call, interest (industry · topic), template copy, status, who sent it", async () => {
     s.languages = [EN_TA[0]!];
     renderAt("/whatsapp-followups", "app");
     const ravi = (await screen.findByText("Ravi")).closest("tr")!;
     const table = ravi.closest("table")!;
     expect(within(table).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Contact", "Business", "Language", "Call", "Interest", "Template", "Status", "Sent by", ""]);
     expect(within(ravi).getByText("Ravi Foods")).toBeTruthy();
-    expect(within(ravi).getByTestId("il-interest").textContent).toBe("Restaurant · -");
-    expect(within(ravi).getByText("Restaurant intro")).toBeTruthy(); // the template set for Restaurant
+    expect(within(ravi).getByTestId("il-interest").textContent).toBe("Restaurant · KOT"); // Phase C: the topic asked
+    expect(within(ravi).getByText("Restaurant intro")).toBeTruthy(); // Phase C: the pre-selected template copy
+    expect(within(screen.getByText("Bala").closest("tr")!).getByTestId("il-interest").textContent).toBe("Restaurant · -"); // no topic heard
     expect(within(ravi).getByText("New")).toBeTruthy();
     const asha = screen.getByText("Asha").closest("tr")!;
     expect(within(asha).getByText("Sent manually")).toBeTruthy();

@@ -138,6 +138,16 @@ export function defaultPlaceholderMap(placeholders: readonly string[]): Record<s
  *   - every source is a known one
  *   - a listing.* source needs a listing on the copy, a client.* source a client, industry.* an industry
  */
+/**
+ * What a copy's placeholders may use. A company copy: only what it has (no industry, client or listing). An industry
+ * copy (Phase C): listing.* and client.* also without a fixed listing or client — the listing a person picks when
+ * sending, and the client matched from the call's AI agent, fill them; an empty one then blocks that send.
+ */
+export function fillScope(c: { kind: string; industryId: string | null; clientId: string | null; listingId: string | null }) {
+  if (c.kind === "industry") return { industry: !!c.industryId, client: true, listing: true };
+  return { industry: !!c.industryId, client: !!c.clientId, listing: !!c.listingId };
+}
+
 export function placeholderMapProblems(
   placeholders: readonly string[],
   map: Record<string, string>,
@@ -164,4 +174,232 @@ export function placeholderMapProblems(
 export function approvalOf(check: { approved: boolean; checked: boolean }): Approval {
   if (!check.checked) return "unchecked";
   return check.approved ? "approved" : "not_approved";
+}
+
+/* ================================================================== Phase C: matching (pure) */
+
+export interface IndustryLite {
+  id: string;
+  name: string;
+  keywords: readonly string[];
+}
+
+/** Lower case, letters and digits only, one space between words, padded: " billing software for kot ". */
+const words = (s: string | null | undefined) => ` ${(s ?? "").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
+
+/** How many of the industry's name and keywords appear as whole words in `text` (already passed through `words`). */
+function hitsIn(text: string, ind: IndustryLite): number {
+  const terms = new Set([ind.name, ...ind.keywords].map((t) => words(t)).filter((t) => t.trim()));
+  let n = 0;
+  for (const t of terms) if (text.includes(t)) n++;
+  return n;
+}
+
+/** The industry with the most hits in `text`; null when none or a tie (never a guess). */
+function bestIn(text: string, industries: readonly IndustryLite[]): { industry: IndustryLite | null; tie: boolean } {
+  if (!text.trim()) return { industry: null, tie: false };
+  const scored = industries.map((i) => ({ i, n: hitsIn(text, i) })).filter((x) => x.n > 0).sort((a, b) => b.n - a.n);
+  if (!scored.length) return { industry: null, tie: false };
+  if (scored.length > 1 && scored[0]!.n === scored[1]!.n) return { industry: null, tie: true };
+  return { industry: scored[0]!.i, tie: false };
+}
+
+export type MatchedBy = "business" | "topic";
+
+/**
+ * The lead's industry, ONLY from the configured list (never invented):
+ *   1. the customer's business name (its words against each industry's name and keywords)
+ *   2. else the topic asked on the call (KOT, HMS, …) and the AI's own pick from the list, against the same
+ *   3. else none: a Company template and Needs review
+ * A tie between industries counts as not found at that step.
+ */
+export function matchIndustry(
+  input: { business?: string | null; topic?: string | null; aiField?: string | null },
+  industries: readonly IndustryLite[],
+): { industry: IndustryLite | null; matchedBy: MatchedBy | null; reason: string } {
+  const b = bestIn(words(input.business), industries);
+  if (b.industry) return { industry: b.industry, matchedBy: "business", reason: `From the business name: ${b.industry.name}` };
+  const t = bestIn(words(`${input.topic ?? ""} ${input.aiField ?? ""}`), industries);
+  if (t.industry) return { industry: t.industry, matchedBy: "topic", reason: `From the topic asked: ${t.industry.name}` };
+  const why = b.tie || t.tie ? "it matches more than one industry" : "neither the business name nor the topic matches an industry";
+  return { industry: null, matchedBy: null, reason: `Industry not found (${why}): a company template was picked` };
+}
+
+/**
+ * An amount in rupees from free text: "95L", "95 lakhs", "1.2 Cr", "1.2 crore", "50k", "₹45,00,000", "4500000".
+ * null when there is no number.
+ */
+export function parseMoney(raw: string | null | undefined): number | null {
+  const s = (raw ?? "").toLowerCase().replace(/(\d),(?=\d)/g, "$1").replace(/₹|\brs\.?|\binr\b/g, " ");
+  const m = /(\d+(?:\.\d+)?)\s*(crores?|cr|lakhs?|lacs?|lac|l|k|thousand)?(?![a-z])/.exec(s);
+  if (!m) return null;
+  const n = Number(m[1]);
+  if (!Number.isFinite(n)) return null;
+  const unit = m[2] ?? "";
+  const mult = /^cr/.test(unit) ? 1e7 : /^(lakh|lac|l$)/.test(unit) ? 1e5 : unit === "k" || unit === "thousand" ? 1e3 : 1;
+  return Math.round(n * mult);
+}
+
+export interface ListingLite {
+  id: string;
+  title: string;
+  area: string | null;
+  location: string | null;
+  price: string | null;
+  active: boolean;
+}
+
+export const MAX_SUGGESTIONS = 3;
+
+/**
+ * Up to 3 active listings that fit the location and budget heard on the call. Location: each word (3+ letters) of the
+ * hint found in the listing's location, area or title. Budget: the price within the budget, or at most 20 % above.
+ * Nothing heard (or nothing fits) → no suggestion; a person can still pick any listing.
+ */
+export function suggestListings(listings: readonly ListingLite[], hint: { location?: string | null; budget?: string | null }, max = MAX_SUGGESTIONS): string[] {
+  const place = words(hint.location)
+    .trim()
+    .split(" ")
+    .filter((w) => w.length >= 3);
+  const budget = parseMoney(hint.budget);
+  if (!place.length && budget === null) return [];
+  const scored = listings
+    .filter((l) => l.active)
+    .map((l) => {
+      const where = words(`${l.location ?? ""} ${l.area ?? ""} ${l.title}`);
+      let score = place.filter((w) => where.includes(` ${w} `)).length * 2;
+      const price = parseMoney(l.price);
+      if (budget !== null && price !== null) score += price <= budget ? 2 : price <= budget * 1.2 ? 1 : -2;
+      return { l, score };
+    })
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score || a.l.title.localeCompare(b.l.title));
+  return scored.slice(0, max).map((x) => x.l.id);
+}
+
+export interface CopyLite {
+  id: string;
+  name: string;
+  kind: string;
+  industryId: string | null;
+  clientId: string | null;
+  listingId: string | null;
+  language: string;
+  approvalStatus: string;
+  /** The copy can be used at all: its source template is unchanged and its header needs no parameter. */
+  usable: boolean;
+}
+
+/**
+ * The template copy to pre-select. Industry known: that industry's copies in the call's language — one made for the
+ * picked listing first, then one for the client, then one for the whole industry. NO fallback to a company copy or the
+ * old map: none → null (Needs review). Industry not known: a company copy. A copy Meta did not approve is never picked.
+ */
+export function pickCopy(copies: readonly CopyLite[], want: { industryId: string | null; clientId: string | null; listingId: string | null; language: string }): CopyLite | null {
+  const ok = copies.filter((c) => c.language === want.language && c.usable && c.approvalStatus !== "not_approved");
+  const rank = (c: CopyLite) => (c.listingId ? 3 : c.clientId ? 2 : 1) * 10 + (c.approvalStatus === "approved" ? 1 : 0);
+  const pool = want.industryId
+    ? ok.filter(
+        (c) =>
+          c.kind === "industry" &&
+          c.industryId === want.industryId &&
+          (!c.clientId || c.clientId === want.clientId) &&
+          (!c.listingId || c.listingId === want.listingId),
+      )
+    : ok.filter((c) => c.kind === "company");
+  return [...pool].sort((a, b) => rank(b) - rank(a) || a.name.localeCompare(b.name))[0] ?? null;
+}
+
+/** What fills the placeholders at send time. */
+export interface FillContext {
+  contact: Record<string, string>;
+  listing: { title: string; area: string | null; location: string | null; price: string | null; details: string | null; photoUrls: readonly string[] } | null;
+  client: { name: string } | null;
+  industry: { name: string } | null;
+}
+
+/** Each placeholder's value from its mapped source (the photo: the listing's FIRST link, as text); `missing` = empty. */
+export function resolvePlaceholders(placeholders: readonly string[], map: Record<string, string>, ctx: FillContext): { values: Record<string, string>; missing: string[] } {
+  const values: Record<string, string> = {};
+  const missing: string[] = [];
+  for (const p of placeholders) {
+    const src = map[p] ?? "";
+    const [scope, key] = src.split(".") as [string, string];
+    let v: string | null | undefined = null;
+    if (scope === "contact") v = ctx.contact[key];
+    else if (scope === "listing" && ctx.listing) v = key === "photo_url" ? ctx.listing.photoUrls[0] : (ctx.listing as unknown as Record<string, string | null>)[key];
+    else if (scope === "client") v = key === "name" ? ctx.client?.name : null;
+    else if (scope === "industry") v = key === "name" ? ctx.industry?.name : null;
+    const value = (v ?? "").trim();
+    values[p] = value;
+    if (!value) missing.push(p);
+  }
+  return { values, missing };
+}
+
+/** {{name}} → value, for the preview and the send log's body. */
+export function renderBody(body: string, values: Record<string, string>): string {
+  return body.replace(/\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}/g, (_m, name: string) => values[name] ?? "");
+}
+
+export type BlockCode =
+  | "mode_off"
+  | "not_sendable"
+  | "no_consent_evidence"
+  | "suppressed"
+  | "no_template"
+  | "duplicate_template"
+  | "template_not_approved"
+  | "template_changed"
+  | "placeholder_missing"
+  | "outside_window"
+  | "cap_reached";
+
+export interface Block {
+  code: BlockCode;
+  reason: string;
+}
+
+export interface BlockInput {
+  modeOff: boolean;
+  /** Why this lead can't be sent now (status, attempts), or null. */
+  notSendable: string | null;
+  /**
+   * Why there is no usable consent evidence (none saved and no customer line ticked, a ticked line not in the
+   * transcript, or the customer said no on the call), or null when there is.
+   */
+  consentProblem: string | null;
+  /** Why the number may not be messaged (this feature's opt-out list, the existing do-not-contact lists, an opted-out contact), or null. */
+  suppressed: string | null;
+  copyName: string | null;
+  /** The number already received (or is being sent) this template, from any feature. */
+  duplicate: boolean;
+  approval: { checked: boolean; approved: boolean; detail: string };
+  /** The source template was changed / deleted, or its header needs a parameter: the copy can't be sent. */
+  copyProblem: string | null;
+  missing: readonly string[];
+  window: { open: boolean; opensAt: Date | null };
+  sentToday: number;
+  dailyCap: number;
+}
+
+/** Every rule a manual WhatsApp follow-up breaks, in order; the first one is the reason it is refused. Empty = send. */
+export function followUpBlocks(i: BlockInput): Block[] {
+  const out: Block[] = [];
+  const add = (code: BlockCode, reason: string) => out.push({ code, reason });
+  if (i.modeOff) add("mode_off", "Interested leads is Off: choose Review first in Settings to send.");
+  if (i.notSendable) add("not_sendable", i.notSendable);
+  if (i.consentProblem) add("no_consent_evidence", i.consentProblem);
+  if (i.suppressed) add("suppressed", `${i.suppressed}.`);
+  if (!i.copyName) add("no_template", "No approved template copy for this industry and language: add one in Templates.");
+  else {
+    if (i.duplicate) add("duplicate_template", "This number already received this template (from this or any other feature).");
+    if (!i.approval.checked) add("template_not_approved", `Meta could not be asked whether “${i.copyName}” is approved right now (${i.approval.detail}). Try again.`);
+    else if (!i.approval.approved) add("template_not_approved", `“${i.copyName}” is not approved in Meta (${i.approval.detail}).`);
+    if (i.copyProblem) add("template_changed", i.copyProblem);
+    if (i.missing.length) add("placeholder_missing", `No value for ${i.missing.map((m) => `{{${m}}}`).join(", ")}: pick a listing, or fill the customer's details.`);
+  }
+  if (!i.window.open) add("outside_window", `Outside the sending hours${i.window.opensAt ? `: next window opens ${i.window.opensAt.toISOString()}` : ""}.`);
+  if (i.sentToday >= i.dailyCap) add("cap_reached", `Today's cap is reached (${i.sentToday} of ${i.dailyCap}).`);
+  return out;
 }

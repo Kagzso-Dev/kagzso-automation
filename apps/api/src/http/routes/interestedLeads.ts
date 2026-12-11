@@ -10,7 +10,8 @@
 //   GET  /templates                   ADMIN   WhatsApp templates + Meta approval
 //   GET  /leads?tab=leads|needs_review|all
 //   GET  /leads/:id/transcript        ADMIN   numbered transcript lines (to tick consent evidence)
-//   POST /leads/:id/send              ADMIN   { templateId?, consentLines? } — "Send template"
+//   POST /leads/:id/send              ADMIN   { copyId?, listingId?, consentLines? } — Phase C: the same as
+//                                             /api/call-followups/leads/:id/send (template copies only; a templateId is ignored)
 //   POST /leads/:id/dismiss           ADMIN
 //   POST /leads/:id/approve           ADMIN   { consentLines? } — Phase 2a: a person confirms the lead (→ WhatsApp Contacts)
 //   POST /leads/:id/opt-out           { reason?: opted_out | do_not_contact, note? } — Phase 2a: the number on the opt-out list
@@ -27,6 +28,7 @@ import { MODES } from "../../config/interestedLeads.js";
 import { SHADOW_DECISIONS, type ShadowDecision } from "../../domain/interestedLeads/rules.js";
 import * as contacts from "../../domain/interestedLeads/contacts.js";
 import * as store from "../../domain/interestedLeads/store.js";
+import { sendFollowUp } from "../../domain/callFollowups/send.js";
 import { authRequired, requireRole } from "../middleware/auth.js";
 import { AppError, badRequest } from "../errors.js";
 
@@ -178,8 +180,16 @@ interestedLeadsRouter.post(
   write,
   admin,
   safe(async (req, res) => {
-    const b = parse(z.object({ templateId: z.string().max(191).nullish(), consentLines: z.array(z.number().int().min(0).max(100_000)).max(20).optional() }), req.body ?? {});
-    res.json(await store.sendManually(req.params.id, b, me(req)));
+    const b = parse(
+      z.object({
+        templateId: z.string().max(191).nullish(), // Phase C: ignored (template copies are the only source)
+        copyId: z.string().max(191).nullish(),
+        listingId: z.string().max(191).nullish(),
+        consentLines: z.array(z.number().int().min(0).max(100_000)).max(20).optional(),
+      }),
+      req.body ?? {},
+    );
+    res.json(await sendFollowUp(req.params.id, { copyId: b.copyId, listingId: b.listingId, consentLines: b.consentLines }, me(req)));
   }),
 );
 

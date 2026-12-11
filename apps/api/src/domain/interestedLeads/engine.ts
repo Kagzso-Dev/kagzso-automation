@@ -13,6 +13,11 @@
 // evidence + confidence ≥ threshold) is moved to WhatsApp Contacts with its "Interested: <field>" tag (contacts.ts);
 // an opt-out after a message puts the number on the opt-out list.
 //
+// CALL FOLLOW-UPS, Phase C: the analysis also reads the topic asked (KOT, HMS, …), the place and the budget; each
+// analysed lead is then matched (callFollowups/matching.ts: industry, the AI agent's client, up to 3 listings, the
+// template copy) BEFORE it is tagged, and Shadow judges the matched template COPY. Settings' old template map is
+// converted once into copies (callFollowups/convert.ts).
+//
 // Phase 2b adds Full auto sending, the auto-pause (opt-out rate and failure rate only: the WhatsApp webhook here has no
 // quality signal) and the auto-retry. Off: only step 4 runs. Never throws for one bad row: it is logged and the tick
 // moves on.
@@ -27,21 +32,11 @@ import { normalizeWhatsAppPhone } from "../whatsappPhone.js";
 import { analyseTranscript, type Analysis } from "./analysis.js";
 import { qualifyLead, suppressedAmong, suppressNumber } from "./contacts.js";
 import { deps } from "./deps.js";
-import { aiQualifies, evidenceTexts, fullAutoGate, hasCustomerEvidence, isOptOutText, OPT_OUT_ERROR_CODES, resultOf, shadowDecisionOf, templateFor, windowState } from "./rules.js";
-import {
-  alreadyReceived,
-  blockedReason,
-  consentLinesOf,
-  effectiveCap,
-  effectiveMode,
-  allowedFields,
-  getSettings,
-  latestSend,
-  messagingLimit,
-  modeOf,
-  templateMapOf,
-  templateProblem,
-} from "./store.js";
+import { aiQualifies, evidenceTexts, fullAutoGate, hasCustomerEvidence, isOptOutText, OPT_OUT_ERROR_CODES, resultOf, shadowDecisionOf } from "./rules.js";
+import { consentLinesOf, effectiveMode, allowedFields, getSettings, latestSend, modeOf } from "./store.js";
+import { convertTemplateMapOnce } from "../callFollowups/convert.js";
+import { matchLead, suggestedOf } from "../callFollowups/matching.js";
+import { evaluate } from "../callFollowups/send.js";
 
 const DECLINED = new Set(["not_interested", "do_not_call", "wrong_person"]);
 
@@ -58,6 +53,7 @@ export async function interestedLeadsTick(now = new Date()): Promise<TickSummary
   const sum: TickSummary = { mode: "off", scanned: 0, created: 0, analysed: 0, shadowDecisions: 0, synced: 0 };
   const s = await getSettings();
   sum.mode = effectiveMode(s);
+  if (!s.templateMapConvertedAt) await convertTemplateMapOnce(); // Phase C, once; never throws
   if (modeOf(s) !== "off") {
     Object.assign(sum, await scanCalls(s, now));
     Object.assign(sum, await analysePending(now));
@@ -163,6 +159,9 @@ async function analysePending(now: Date): Promise<{ analysed: number; shadowDeci
         confidence: a.confidence,
         field: a.field,
         snippet: a.snippet,
+        topic: a.topic,
+        locationHint: a.location,
+        budgetHint: a.budget,
         analysisError: null,
         analysedAt: now,
         ...evidence,
@@ -170,6 +169,8 @@ async function analysePending(now: Date): Promise<{ analysed: number; shadowDeci
         ...(qualified ? { qualifiedAt: now, qualifiedBy: "ai" } : {}),
       };
       const { count } = await prisma.interestedLead.updateMany({ where: { id: lead.id, status: "analysing" }, data });
+      // Phase C: industry, client, listing suggestions and template copy — before the tag, which carries the industry.
+      if (count && next.status !== "not_interested") await matchLead(lead.id, now);
       // Phase 2a: a real interested lead goes to WhatsApp Contacts (tagged). Its failure never stops the analysis.
       if (count && qualified) {
         await qualifyLead(lead.id, "ai", null, now, await doNotCallSet(now)).catch((err) =>
@@ -215,16 +216,16 @@ async function shadowDecide(leadId: string, s: InterestedLeadSettings, now: Date
   const lead = await prisma.interestedLead.findUnique({ where: { id: leadId } });
   if (!lead || lead.status === "not_interested" || lead.status === "analysing") return false;
   if (await prisma.interestedLeadShadow.findUnique({ where: { leadId }, select: { id: true } })) return false;
-  const templateId = templateFor(templateMapOf(s), lead.field, lead.language);
-  const template = templateId ? await prisma.whatsAppTemplate.findUnique({ where: { id: templateId } }) : null;
-  const approved = template
-    ? await deps()
-        .templateStatus(template.id)
-        .then((r) => r.approved)
-        .catch(() => false)
-    : false;
-  const limit = await messagingLimit(now);
+  // Phase C: the matched template COPY (never Settings' old map) and the first suggested listing, through the same
+  // checks as a person's send (Meta's cached answer).
+  const active = await prisma.followUpListing.findMany({ where: { id: { in: suggestedOf(lead) }, active: true }, select: { id: true } });
+  const listingId = suggestedOf(lead).find((id) => active.some((l) => l.id === id)) ?? null;
   const sentToday = await prisma.interestedLeadShadow.count({ where: { decision: "would_send", decidedAt: { gte: startOfTodayIn(s.timezone, now) } } });
+  const e = await evaluate(lead, { listingId }, { s, fresh: false, actor: null, now, sentToday, dnc: await doNotCallSet(now) });
+  const templateProblem =
+    e.copyProblem ??
+    (e.missing.length ? `No value for ${e.missing.map((m) => `{{${m}}}`).join(", ")}` : null) ??
+    (lead.industryId ? null : "Industry not found: a company template needs a person's review");
   const gate = fullAutoGate({
     now,
     fullAutoActive: true,
@@ -232,14 +233,14 @@ async function shadowDecide(leadId: string, s: InterestedLeadSettings, now: Date
     consentEvidence: consentLinesOf(lead).length > 0,
     threshold: s.confidenceThreshold,
     allowedFields: await allowedFields(s),
-    templateId: template?.id ?? null,
-    templateApproved: approved,
-    templateProblem: template ? await templateProblem(lead, template) : null,
-    blockedReason: await blockedReason(lead, await doNotCallSet(now)),
-    alreadyReceived: template ? await alreadyReceived(lead.waPhone, template.id) : false,
-    window: windowState({ startTime: s.startTime, endTime: s.endTime, timezone: s.timezone, startDate: null, endDate: null }, now),
+    templateId: e.copy?.sourceTemplateId ?? null,
+    templateApproved: e.approval.approved,
+    templateProblem,
+    blockedReason: e.suppressed,
+    alreadyReceived: e.duplicate,
+    window: e.window,
     sentToday,
-    dailyCap: effectiveCap(s.dailyCap, limit),
+    dailyCap: e.dailyCap,
     nextSendAt: null,
   });
   const d = shadowDecisionOf(gate);
@@ -254,7 +255,7 @@ async function shadowDecide(leadId: string, s: InterestedLeadSettings, now: Date
         customerName: lead.customerName,
         field: lead.field,
         language: lead.language,
-        templateId: template?.id ?? null,
+        templateId: e.copy?.sourceTemplateId ?? null,
         confidence: lead.confidence,
         threshold: s.confidenceThreshold,
         decidedAt: now,

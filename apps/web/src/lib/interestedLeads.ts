@@ -83,7 +83,9 @@ export interface Settings {
   endTime: string;
   timezone: string;
   fields: string[];
+  /** Read only since Call follow-ups Phase C: converted once into template copies (templateMapConvertedAt). */
   templateMap: Record<string, Record<string, string>>;
+  templateMapConvertedAt?: string | null;
   optOutPausePct: number;
   failurePauseCount: number;
   shadowMinDays: number;
@@ -174,8 +176,18 @@ export interface Lead {
   suppressed: SuppressionReason | null;
   // Call follow-ups Phase A
   businessName?: string | null;
-  /** The topic asked (KOT, HMS, …): null until Phase C. */
+  /** The topic asked (KOT, HMS, …), from Phase C's analysis; null when none was heard. */
   topic?: string | null;
+  // Call follow-ups Phase C: the place and budget heard, the match, the listing suggestions and the template copy.
+  locationHint?: string | null;
+  budgetHint?: string | null;
+  industryId?: string | null;
+  matchedBy?: "business" | "topic" | null;
+  clientId?: string | null;
+  suggestedListingIds?: string[];
+  copyId?: string | null;
+  copyName?: string | null;
+  listingId?: string | null;
   /** "Full auto" or the person's email, for the last send. */
   sentBy?: string | null;
   sentByAt?: string | null;

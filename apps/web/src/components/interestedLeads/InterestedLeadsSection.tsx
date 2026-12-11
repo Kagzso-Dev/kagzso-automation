@@ -2,7 +2,8 @@
 // Full auto shown but not available until Phase 2, with what it will need), "Stop all now", the limits (confidence
 // threshold with the measured false-positive rate beside it, the daily cap with WhatsApp's current messaging limit,
 // gap, sending hours 9:00-21:00 IST by default), the interest fields (= the Call follow-ups industries, edited on
-// WhatsApp follow-ups → Templates; shown read-only here) and their WhatsApp template per language,
+// WhatsApp follow-ups → Templates; shown read-only here) and their old WhatsApp template per language (READ ONLY since
+// Call follow-ups Phase C: converted once into template copies, the only source of templates),
 // the auto-pause thresholds and the Shadow requirement (both used from Phase 2), and the change log.
 
 import { useEffect, useMemo, useState } from "react";
@@ -140,7 +141,6 @@ function Section() {
     setMode.mutate({ mode: m });
   };
   const set = (p: Partial<Form>) => setForm((f) => (f ? { ...f, ...p } : f));
-  const setRow = (i: number, p: Partial<MapRow>) => set({ rows: form!.rows.map((r, j) => (j === i ? { ...r, ...p } : r)) });
   const langs = config.data?.languages ?? [{ code: "en", name: "English" }];
   const langName = (code: string) => langs.find((l) => l.code === code)?.name ?? code;
   const tzOptions = form ? [...new Set(["Asia/Kolkata", "UTC", form.timezone])] : [];
@@ -294,43 +294,27 @@ function Section() {
                   <Link className="font-medium text-accent-ink underline" to={INTERESTED_LEADS_PATH}>
                     WhatsApp follow-ups → Templates
                   </Link>
-                  . Full auto sends only for an industry that has an approved template in the call's language; otherwise “no template” → Needs review.
+                  . Full auto sends only for an industry that has an approved template copy in the call's language; otherwise “no template” → Needs review.
                 </p>
               </div>
-              <div className="space-y-2">
-                {form.rows.map((r, i) => (
-                  <div key={i} className="flex flex-wrap items-center gap-2" data-testid="il-map-row">
-                    <select aria-label="Field" className="input w-auto" value={r.field} onChange={(e) => setRow(i, { field: e.target.value })}>
-                      <option value="">Industry…</option>
-                      {[...new Set([...fields, r.field].filter(Boolean))].map((f) => (
-                        <option key={f} value={f}>
-                          {f}
-                        </option>
-                      ))}
-                    </select>
-                    <select aria-label="Language" className="input w-auto" value={r.language} onChange={(e) => setRow(i, { language: e.target.value })}>
-                      {langs.map((l) => (
-                        <option key={l.code} value={l.code}>
-                          {l.name}
-                        </option>
-                      ))}
-                    </select>
-                    <select aria-label="WhatsApp template" className="input w-auto min-w-[14rem]" value={r.templateId} onChange={(e) => setRow(i, { templateId: e.target.value })}>
-                      <option value="">Template…</option>
-                      {(templates.data?.items ?? []).map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.name} ({t.languageCode}){t.approved ? "" : " — not approved"}
-                        </option>
-                      ))}
-                    </select>
-                    <button type="button" className="btn-ghost" aria-label={`Remove ${r.field || "row"} (${langName(r.language)})`} onClick={() => set({ rows: form.rows.filter((_, j) => j !== i) })}>
-                      Remove
-                    </button>
-                  </div>
-                ))}
-                <button type="button" className="btn-ghost" onClick={() => set({ rows: [...form.rows, { field: fields[0] ?? "", language: "en", templateId: "" }] })}>
-                  Add template for an industry
-                </button>
+              <div className="space-y-1" data-testid="il-map-readonly">
+                <p className="text-xs text-slate-600">
+                  Template per industry (read only):{" "}
+                  {s.templateMapConvertedAt ? `converted into template copies on ${new Date(s.templateMapConvertedAt).toLocaleString()}` : "converted into template copies the next time the worker runs"}. Sends use the template copies only — edit them on{" "}
+                  <Link className="font-medium text-accent-ink underline" to={INTERESTED_LEADS_PATH}>
+                    WhatsApp follow-ups → Templates
+                  </Link>
+                  .
+                </p>
+                {form.rows.length ? (
+                  <ul className="list-disc pl-5 text-xs text-slate-600">
+                    {form.rows.map((r) => (
+                      <li key={`${r.field}/${r.language}`} data-testid="il-map-row">
+                        {r.field} · {langName(r.language)} → {(templates.data?.items ?? []).find((t) => t.id === r.templateId)?.name ?? r.templateId}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
                 {templates.error ? <ErrorNote error={templates.error} /> : null}
               </div>
             </fieldset>

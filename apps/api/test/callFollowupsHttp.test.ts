@@ -13,7 +13,7 @@ import { fake } from "./fakePrismaInterestedLeads.js";
 //     approval when copied); the mapping is checked against the template's placeholders; the text can't be changed;
 //     editing or deleting a copy never writes the WhatsApp template; "Re-check status" asks Meta afresh
 //   - deletes are refused while a copy uses the industry / client / listing
-//   - the Leads list filters by call language and carries business, topic ("-" until Phase C) and who sent it
+//   - the Leads list filters by call language and carries business, topic (Phase C's analysis) and who sent it
 //   - tables missing (0055 not run) → 503 that says what to run
 //   - nothing is ever written to an existing table; no network call
 
@@ -195,9 +195,12 @@ describe("the industries are Interested leads' interest fields", () => {
     await call("POST", `${C}/industries`, "ADMIN", { name: "Website" });
     const crm = await call("POST", `${C}/industries`, "ADMIN", { name: "CRM" });
     fake.seed("interestedLead", { callLogId: "c1", phone: "+919876500009", field: "CRM", status: "new" });
-    const put = await call("PUT", `${IL}/settings`, "ADMIN", { ...SETTINGS, fields: ["Ignored"], templateMap: { CRM: { en: "tpl-hello" } } });
+    // The template map as saved before Phase C (read only since: a templateMap sent with the settings is ignored).
+    fake.seed("interestedLeadSettings", { id: "default", templateMap: { CRM: { en: "tpl-hello" } }, templateMapConvertedAt: new Date() });
+    const put = await call("PUT", `${IL}/settings`, "ADMIN", { ...SETTINGS, fields: ["Ignored"], templateMap: { Website: { en: "tpl-hello" } } });
     expect(put.status, JSON.stringify(put.data)).toBe(200);
     expect(put.data.fields).toEqual(["CRM", "Website"]); // a `fields` sent with the settings is ignored
+    expect(put.data.templateMap).toEqual({ CRM: { en: "tpl-hello" } }); // and so is a templateMap (Phase C)
     const ren = await call("PATCH", `${C}/industries/${crm.data.id}`, "ADMIN", { name: "CRM software" });
     expect(ren.status).toBe(200);
     let s = await call("GET", `${IL}/settings`);

@@ -1851,6 +1851,8 @@ model InterestedLeadSettings {
   scanCursor          DateTime? // the last call end time read
   updatedByEmail      String?   @db.VarChar(191)
   updatedAt           DateTime  @updatedAt
+  // Call follow-ups Phase C (0056): when the template-per-industry map above was turned into template copies (once).
+  templateMapConvertedAt DateTime?
 
   @@map("interested_leads_settings")
 }
@@ -1898,12 +1900,26 @@ model InterestedLead {
   // "Wrong lead": the false-positive flag (the number also goes on the opt-out list as wrong_lead).
   wrongLeadAt      DateTime?
   wrongLeadByEmail String?   @db.VarChar(191)
+  // Call follow-ups Phase C (0056): matching. industryId = followup_industries.id (business name, then topic); null =
+  // not found (a company template + Needs review). clientId from the calling AI agent. Listings suggested from the
+  // location / budget heard on the call; the copy pre-selected; the listing a person picked.
+  topic            String?   @db.VarChar(60)
+  locationHint     String?   @db.VarChar(120)
+  budgetHint       String?   @db.VarChar(60)
+  industryId       String?   @db.VarChar(191)
+  matchedBy        String?   @db.VarChar(16) // business | topic | null
+  agentId          String?   @db.VarChar(191)
+  clientId         String?   @db.VarChar(191)
+  suggestedListingIds Json? // string[], at most 3
+  copyId           String?   @db.VarChar(191)
+  listingId        String?   @db.VarChar(191)
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
   @@index([status, createdAt])
   @@index([waPhone])
   @@index([qualifiedBy, qualifiedAt])
+  @@index([industryId])
   @@map("interested_leads")
 }
 
@@ -1925,6 +1941,8 @@ model InterestedLeadSend {
   repliedAt      DateTime?
   optedOutAt     DateTime?
   createdByEmail String?   @db.VarChar(191)
+  copyId         String?   @db.VarChar(191) // Call follow-ups Phase C (0056): the template copy and listing it was sent with
+  listingId      String?   @db.VarChar(191)
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
@@ -2004,6 +2022,7 @@ model WhatsAppContactTag {
   callLanguage   String?   @db.VarChar(8)
   sourceCallId   String?   @db.VarChar(191) // the call's provider id (Plivo / Twilio), else the voice backend's, else ai_call_logs.id
   leadId         String?   @db.VarChar(191) // interested_leads.id
+  industryId     String?   @db.VarChar(191) // Call follow-ups Phase C (0056): followup_industries.id, so a rename doesn't split the filter
   createdByEmail String?   @db.VarChar(191) // null = added automatically
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
@@ -2012,6 +2031,7 @@ model WhatsAppContactTag {
   @@index([label])
   @@index([phone])
   @@index([leadId])
+  @@index([industryId])
   @@map("whatsapp_contact_tags")
 }
 

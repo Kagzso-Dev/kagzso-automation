@@ -1,4 +1,4 @@
-// In-memory Prisma for Interested leads + Call follow-ups (migrations 0053, 0054, 0055) — enough of Prisma's API for domain/interestedLeads/* and
+// In-memory Prisma for Interested leads + Call follow-ups (migrations 0053, 0054, 0055, 0056) — enough of Prisma's API for domain/interestedLeads/* and
 // routes/interestedLeads.ts. It also holds the existing tables the feature reads (call logs, WhatsApp templates /
 // contacts / inbound messages / sends / batches). Every write is recorded in `fake.writes` ("model.op") so a test can
 // assert the feature never writes a table it must only read. `fake.missing = true` makes the feature's own tables fail
@@ -29,6 +29,7 @@ const DEFAULTS: Record<string, () => Row> = {
     scanFrom: null,
     scanCursor: null,
     updatedByEmail: null,
+    templateMapConvertedAt: null, // 0056
   }),
   interestedLead: () => ({
     waPhone: null,
@@ -65,13 +66,24 @@ const DEFAULTS: Record<string, () => Row> = {
     contactAt: null,
     wrongLeadAt: null,
     wrongLeadByEmail: null,
+    // Call follow-ups, Phase C (0056)
+    topic: null,
+    locationHint: null,
+    budgetHint: null,
+    industryId: null,
+    matchedBy: null,
+    agentId: null,
+    clientId: null,
+    suggestedListingIds: null,
+    copyId: null,
+    listingId: null,
   }),
-  interestedLeadSend: () => ({ batchId: null, whatsappSendId: null, status: "queued", error: null, errorCode: null, sentAt: null, deliveredAt: null, readAt: null, repliedAt: null, optedOutAt: null, createdByEmail: null }),
+  interestedLeadSend: () => ({ batchId: null, whatsappSendId: null, status: "queued", error: null, errorCode: null, sentAt: null, deliveredAt: null, readAt: null, repliedAt: null, optedOutAt: null, createdByEmail: null, copyId: null, listingId: null }),
   interestedLeadShadow: () => ({ code: null, waPhone: null, customerName: null, field: null, templateId: null, confidence: null }),
   interestedLeadEvent: () => ({ leadId: null, oldValue: null, newValue: null, detail: null, userId: null, userEmail: null }),
   // Phase 2a (0054)
   interestedLeadSuppression: () => ({ leadId: null, note: null, addedByEmail: null, addedAt: new Date() }),
-  whatsAppContactTag: () => ({ kind: "interested", field: null, callDate: null, callLanguage: null, sourceCallId: null, leadId: null, createdByEmail: null }),
+  whatsAppContactTag: () => ({ kind: "interested", field: null, callDate: null, callLanguage: null, sourceCallId: null, leadId: null, createdByEmail: null, industryId: null }),
   // Call follow-ups (0055)
   followUpIndustry: () => ({ keywords: null, createdByEmail: null }),
   followUpClient: () => ({ agentIds: null }),

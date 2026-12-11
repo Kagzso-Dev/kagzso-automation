@@ -90,6 +90,46 @@ async function installDeps() {
     },
     rand: () => 0,
   });
+  // Call follow-ups (Phase C): a person's send goes through template COPIES and the separate sender, which writes the
+  // same batch + one QUEUED message on the existing queue; Meta's approval of a copy's template is env.approved.
+  const { setCatalogDeps } = await import("../src/domain/callFollowups/catalog.js");
+  setCatalogDeps({ templateCheck: async (id) => ({ checked: true, approved: env.approved.has(id), detail: env.approved.has(id) ? "APPROVED" : "PENDING", headerType: null }) });
+  const { setFollowUpDeps } = await import("../src/domain/callFollowups/deps.js");
+  setFollowUpDeps({
+    agentForCall: async () => null,
+    createBatch: async (m) => {
+      sendBatches.push({ templateId: m.templateId, phone: m.phone });
+      const batch = fake.seed("whatsAppSendBatch", { templateId: m.templateId, minDelaySec: 0, maxDelaySec: 0, total: 1 });
+      fake.seed("whatsAppSend", { batchId: batch.id, templateId: m.templateId, phone: m.phone, name: m.name, body: m.body, status: "QUEUED" });
+      return batch.id;
+    },
+  });
+}
+
+/**
+ * Phase C: the industry template COPIES that replace Settings' old map (Website → tpl-web in English, tpl-web-ta in
+ * Tamil), as they are after the one-time conversion.
+ */
+function seedCopies() {
+  const web = fake.tables.followUpIndustry.find((i) => i.name === "Website")!;
+  for (const t of fake.tables.whatsAppTemplate.filter((x) => x.id === "tpl-web" || x.id === "tpl-web-ta"))
+    fake.seed("followUpTemplateCopy", {
+      name: t.name,
+      kind: "industry",
+      industryId: web.id,
+      language: t.languageCode,
+      sourceTemplateId: t.id,
+      metaTemplateName: t.providerTemplateName,
+      metaLanguageCode: t.languageCode,
+      body: t.body,
+      placeholders: t.variables,
+      approvalAtCopy: "approved",
+      approvalStatus: "approved",
+      placeholderMap: { first_name: "contact.first_name" },
+    });
+  const st = fake.tables.interestedLeadSettings.find((r) => r.id === "default");
+  if (st) st.templateMapConvertedAt = new Date();
+  else fake.seed("interestedLeadSettings", { id: "default", templateMapConvertedAt: new Date() });
 }
 
 /** The WhatsApp queue worker + Meta webhook, faked: move every waiting message to `to`. */
@@ -183,6 +223,8 @@ afterAll(async () => {
   vi.useRealTimers();
   delete process.env.INTERESTED_LEADS_FULL_AUTO_ENABLED;
   (await import("../src/domain/interestedLeads/deps.js")).setInterestedLeadsDeps();
+  (await import("../src/domain/callFollowups/catalog.js")).setCatalogDeps();
+  (await import("../src/domain/callFollowups/deps.js")).setFollowUpDeps();
 });
 beforeEach(() => {
   testSeq++;
@@ -204,6 +246,7 @@ beforeEach(() => {
   fake.seed("aiCallRunFlow", { runId: "run-ta", flowVersion: { flow: { language: "ta" } } });
   // The interest fields are the Call follow-ups industries (0055): made there, not in the settings body.
   for (const name of SETTINGS.fields) fake.seed("followUpIndustry", { name });
+  seedCopies();
 });
 afterEach(() => {
   // No network. No write to a call log, template or any other existing table — except cancelling a WhatsApp message
@@ -263,16 +306,19 @@ describe("modes and settings", () => {
         ["mode_changed", "off", "review_first", "admin@test"],
         ["mode_changed", "review_first", "shadow", "admin@test"],
         ["setting_changed", "confidenceThreshold: 0.85", "confidenceThreshold: 0.9", "admin@test"],
-        ["setting_changed", "templates", "templates", "admin@test"],
       ]),
     );
+    // Phase C: the template map is read only (converted into template copies), so saving it changes and logs nothing.
+    expect(ev.some((e: any) => e.oldValue === "templates")).toBe(false);
     expect(ev.every((e: any) => e.createdAt)).toBe(true);
   });
 
-  it("settings validation: threshold minimum 0.7, cap maximum 200, unknown template", async () => {
+  it("settings validation: threshold minimum 0.7, cap maximum 200; the template map is read only (Phase C)", async () => {
     expect((await call("PUT", `${B}/settings`, "ADMIN", { ...SETTINGS, confidenceThreshold: 0.6 })).status).toBe(400);
     expect((await call("PUT", `${B}/settings`, "ADMIN", { ...SETTINGS, dailyCap: 201 })).status).toBe(400);
-    expect((await call("PUT", `${B}/settings`, "ADMIN", { ...SETTINGS, templateMap: { Website: { en: "no-such-template" } } })).status).toBe(400);
+    const ignored = await call("PUT", `${B}/settings`, "ADMIN", { ...SETTINGS, templateMap: { Website: { en: "no-such-template" } } });
+    expect(ignored.status).toBe(200);
+    expect((await call("GET", `${B}/settings`)).data.templateMap).toEqual({});
     expect((await call("PUT", `${B}/settings`, "ADMIN", SETTINGS)).status).toBe(200);
   });
 
@@ -360,7 +406,7 @@ describe("Review first and consent evidence", () => {
     expect(sendBatches).toEqual([]);
 
     const list = await call("GET", `${B}/leads?tab=leads`, "EDITOR");
-    expect(list.data.items[0]).toMatchObject({ customerName: "Ravi Kumar", status: "new", mappedTemplateName: "Website details", consent: { callId: log.providerCallId, source: "ai" } });
+    expect(list.data.items[0]).toMatchObject({ customerName: "Ravi Kumar", status: "new", copyName: "Website details", consent: { callId: log.providerCallId, source: "ai" } });
     expect(list.data.items[0].consent.lines).toHaveLength(2);
     expect((await call("POST", `${B}/leads/${lead.id}/send`, "EDITOR", {})).status).toBe(403);
 
@@ -384,7 +430,8 @@ describe("Review first and consent evidence", () => {
     expect(lead.reason).toMatch(/No consent evidence/);
 
     const noLines = await call("POST", `${B}/leads/${lead.id}/send`, "ADMIN", {});
-    expect(noLines.status).toBe(400);
+    expect(noLines.status).toBe(409); // Phase C: a blocked send, with the rule's code
+    expect(noLines.data.details.code).toBe("no_consent_evidence");
     expect(noLines.data.error).toMatch(/No consent evidence/);
 
     expect((await call("GET", `${B}/leads/${lead.id}/transcript`, "EDITOR")).status).toBe(403);
@@ -392,7 +439,7 @@ describe("Review first and consent evidence", () => {
     expect(t.map((l: any) => [l.index, l.speaker])).toEqual([[0, "agent"], [1, "customer"], [2, "agent"], [3, "customer"]]);
     // Only the agent's question is not enough; a line number that is not in the call is refused.
     expect((await call("POST", `${B}/leads/${lead.id}/send`, "ADMIN", { consentLines: [2] })).data.error).toMatch(/CUSTOMER agreed/);
-    expect((await call("POST", `${B}/leads/${lead.id}/send`, "ADMIN", { consentLines: [99] })).status).toBe(400);
+    expect((await call("POST", `${B}/leads/${lead.id}/send`, "ADMIN", { consentLines: [99] })).data.details.code).toBe("no_consent_evidence");
     expect(sendBatches).toEqual([]);
 
     const ok = await call("POST", `${B}/leads/${lead.id}/send`, "ADMIN", { consentLines: [2, 3] });
@@ -410,7 +457,8 @@ describe("Review first and consent evidence", () => {
     const no = leadOf("+919876500001");
     expect(no).toMatchObject({ status: "needs_review", reason: "No clear WhatsApp consent on the call" });
     const r1 = await call("POST", `${B}/leads/${no.id}/send`, "ADMIN", { consentLines: [3] });
-    expect(r1.status).toBe(400);
+    expect(r1.status).toBe(409);
+    expect(r1.data.details.code).toBe("no_consent_evidence");
     expect(r1.data.error).toMatch(/can't be overridden/);
     // An invalid AI answer: Needs review, "analysis failed", never sent by itself.
     expect(leadOf("+919876500002")).toMatchObject({ status: "needs_review", whatsappConsent: null });

@@ -157,6 +157,8 @@ async function writeTag(contactId: string, lead: InterestedLead, actor: Actor | 
     callLanguage: lead.language,
     sourceCallId: lead.consentCallId ?? lead.callLogId,
     leadId: lead.id,
+    // Phase C: the industry's id, so a later rename doesn't split the filter (the label keeps the name it had).
+    industryId: lead.industryId ?? null,
     createdByEmail: actor?.email ?? null,
   };
   const existing = await prisma.whatsAppContactTag.findFirst({ where: { contactId, label }, select: { id: true, callDate: true } });
@@ -248,18 +250,35 @@ export async function tagsForContacts(contactIds: string[]): Promise<Map<string,
 export async function contactTagWhere(tag: unknown): Promise<{ id?: { in: string[] } }> {
   if (typeof tag !== "string" || !tag.trim()) return {};
   try {
-    const rows = await prisma.whatsAppContactTag.findMany({ where: { label: tag.trim().slice(0, 80) }, select: { contactId: true } });
+    const label = tag.trim().slice(0, 80);
+    // Phase C: also the tags of the industry that has this name NOW (written under its old name before a rename).
+    const ids = await industryIdsLabelled(label);
+    const rows = await prisma.whatsAppContactTag.findMany({ where: ids.length ? { OR: [{ label }, { industryId: { in: ids } }] } : { label }, select: { contactId: true } });
     return { id: { in: [...new Set(rows.map((r) => r.contactId))] } };
   } catch {
     return { id: { in: [] } };
   }
 }
 
-/** The tag labels in use, with how many contacts carry each (for the filter). */
+/** The industries whose CURRENT name gives this tag label (none when the 0055 tables can't be read). */
+async function industryIdsLabelled(label: string): Promise<string[]> {
+  const all = await prisma.followUpIndustry.findMany({ select: { id: true, name: true } }).catch(() => [] as { id: string; name: string }[]);
+  return all.filter((i) => interestTagLabel(i.name) === label).map((i) => i.id);
+}
+
+/**
+ * The tag labels in use, with how many contacts carry each (for the filter). Phase C: a tag with an industry id is
+ * counted under that industry's CURRENT name, so a renamed industry is one entry.
+ */
 export async function tagLabels(): Promise<{ label: string; count: number }[]> {
-  const rows = await prisma.whatsAppContactTag.findMany({ select: { label: true } });
+  const rows = await prisma.whatsAppContactTag.findMany({ select: { label: true, industryId: true } });
+  const industries = await prisma.followUpIndustry.findMany({ select: { id: true, name: true } }).catch(() => [] as { id: string; name: string }[]);
+  const nameOf = new Map(industries.map((i) => [i.id, i.name]));
   const counts = new Map<string, number>();
-  for (const r of rows) counts.set(r.label, (counts.get(r.label) ?? 0) + 1);
+  for (const r of rows) {
+    const label = r.industryId && nameOf.has(r.industryId) ? interestTagLabel(nameOf.get(r.industryId)) : r.label;
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
   return [...counts].map(([label, count]) => ({ label, count })).sort((a, b) => a.label.localeCompare(b.label));
 }
 

@@ -13,8 +13,8 @@ import { ContactTagBadges, ContactTagFilter } from "../src/components/interested
 //   - Settings: Off by default; Off / Review first / Shadow; Full auto shown but disabled (Phase 2) with what it will
 //     need; Shadow asks first; "Stop all now" asks first; the FP rate beside the threshold (not measured yet); the
 //     WhatsApp messaging limit beside the cap; the change log; an editor sees no Settings section
-//   - the page: consent evidence per lead; Send template with saved evidence sends at once, without evidence needs a
-//     customer line ticked from the transcript; Shadow decisions with counters and the person's action
+//   - the page: consent evidence per lead; "WhatsApp" (Call follow-ups Phase C's send modal) with saved evidence sends
+//     at once, without evidence needs a customer line ticked from the transcript; Shadow decisions with counters and the person's action
 //   - (the menu: Call follow-ups Phase A moved it under each Calls section — test/callFollowups.test.tsx)
 //   - Phase 2a: the measured false-positive and opt-out rates; whether a lead went to WhatsApp Contacts; Approve
 //     (admins), Add to opt-out and Wrong lead (admins and editors); the WhatsApp Contacts tag badges and filter
@@ -125,6 +125,31 @@ vi.mock("../src/lib/api", async (importOriginal) => ({
     const method = opts.method ?? "GET";
     s.calls.push({ path, method, json: opts.json });
     const B = "/api/interested-leads";
+    // Call follow-ups Phase C: the "WhatsApp" send modal's options, preview and send.
+    const cf = path.match(/^\/api\/call-followups\/leads\/([^/]+)\/(send-options|preview|send)$/);
+    if (cf) {
+      const [, id, what] = cf;
+      if (what === "send-options")
+        return {
+          leadId: id,
+          language: "en",
+          topic: "website",
+          location: null,
+          budget: null,
+          matchedBy: "topic",
+          industry: { id: "i-web", name: "Website" },
+          client: null,
+          hasConsentEvidence: id !== "NoEvidence",
+          copies: [{ id: "cp-web", name: "Website details", kind: "industry", usable: true, listingId: null }],
+          listings: [],
+          copyId: "cp-web",
+          listingId: null,
+        };
+      const ticked: number[] = opts.json?.consentLines ?? [];
+      const blocks = id === "NoEvidence" && !ticked.includes(1) ? [{ code: "no_consent_evidence", reason: "No consent evidence: tick the transcript line(s)." }] : [];
+      if (what === "preview") return { copyId: "cp-web", listingId: null, body: `Hi ${id}`, values: {}, missing: [], clientName: null, industryName: "Website", blocks, canSend: !blocks.length };
+      return lead(id, { status: "sending" });
+    }
     if (!path.startsWith(B)) throw new Error(`unexpected API call: ${path}`);
     const p = path.slice(B.length).split("?")[0];
     if (p === "/config") return CONFIG();
@@ -221,7 +246,7 @@ const wrap = (ui: React.ReactNode) =>
       </MemoryRouter>
     </QueryClientProvider>,
   );
-const writes = () => s.calls.filter((c) => c.method !== "GET");
+const writes = () => s.calls.filter((c) => c.method !== "GET" && !c.path.endsWith("/preview"));
 
 describe("Settings → Interested leads", () => {
   it("is Off by default; Full auto is shown disabled (Phase 2); an editor sees nothing", async () => {
@@ -276,7 +301,7 @@ describe("Settings → Interested leads", () => {
 });
 
 describe("Interested leads page", () => {
-  it("shows each lead's consent evidence; with it, Send template sends at once", async () => {
+  it("shows each lead's consent evidence; with it, WhatsApp sends at once (the matched copy, previewed)", async () => {
     s.mode = "review_first";
     wrap(<InterestedLeadsPage />);
     const row = (await screen.findByText("Ravi")).closest("tr")!;
@@ -285,12 +310,14 @@ describe("Interested leads page", () => {
     expect(within(row).getByText(/Call plivo-1/)).toBeTruthy();
     // The lead the AI said no for has no Send button at all.
     const no = screen.getByText("SaidNo").closest("tr")!;
-    expect(within(no).queryByRole("button", { name: "Send template" })).toBeNull();
-    fireEvent.click(within(row).getByRole("button", { name: "Send template" }));
-    const send = screen.getAllByRole("button", { name: "Send template" }).at(-1) as HTMLButtonElement;
-    expect(send.disabled).toBe(false);
+    expect(within(no).queryByRole("button", { name: "WhatsApp" })).toBeNull();
+    fireEvent.click(within(row).getByRole("button", { name: "WhatsApp" }));
+    const modal = await screen.findByTestId("cf-send-modal");
+    expect((await within(modal).findByTestId("cf-send-preview")).textContent).toBe("Hi Ravi");
+    const send = within(modal).getByRole("button", { name: "Send" }) as HTMLButtonElement;
+    await waitFor(() => expect(send.disabled).toBe(false));
     fireEvent.click(send);
-    await waitFor(() => expect(writes()).toEqual([{ path: "/api/interested-leads/leads/Ravi/send", method: "POST", json: { templateId: "tpl-web" } }]));
+    await waitFor(() => expect(writes()).toEqual([{ path: "/api/call-followups/leads/Ravi/send", method: "POST", json: { copyId: "cp-web", listingId: null } }]));
   });
 
   it("without evidence, a customer line must be ticked from the transcript", async () => {
@@ -298,16 +325,18 @@ describe("Interested leads page", () => {
     wrap(<InterestedLeadsPage />);
     const row = (await screen.findByText("NoEvidence")).closest("tr")!;
     expect(within(row).getByText("No consent evidence", { selector: "span" })).toBeTruthy();
-    fireEvent.click(within(row).getByRole("button", { name: "Send template" }));
-    const agentLine = await screen.findByText("Agent: May I send the details on WhatsApp?");
-    const send = screen.getAllByRole("button", { name: "Send template" }).at(-1) as HTMLButtonElement;
+    fireEvent.click(within(row).getByRole("button", { name: "WhatsApp" }));
+    const modal = await screen.findByTestId("cf-send-modal");
+    const agentLine = await within(modal).findByText("Agent: May I send the details on WhatsApp?");
+    const send = within(modal).getByRole("button", { name: "Send" }) as HTMLButtonElement;
     expect(send.disabled).toBe(true);
+    expect((await within(modal).findByTestId("cf-send-blocks")).textContent).toMatch(/No consent evidence/);
     fireEvent.click(agentLine.closest("label")!.querySelector("input")!);
     expect(send.disabled).toBe(true); // the agent's question alone is not consent
-    fireEvent.click(screen.getByText("Customer: Sure, send it").closest("label")!.querySelector("input")!);
-    expect(send.disabled).toBe(false);
+    fireEvent.click(within(modal).getByText("Customer: Sure, send it").closest("label")!.querySelector("input")!);
+    await waitFor(() => expect(send.disabled).toBe(false));
     fireEvent.click(send);
-    await waitFor(() => expect(writes()).toEqual([{ path: "/api/interested-leads/leads/NoEvidence/send", method: "POST", json: { templateId: "tpl-web", consentLines: [0, 1] } }]));
+    await waitFor(() => expect(writes()).toEqual([{ path: "/api/call-followups/leads/NoEvidence/send", method: "POST", json: { copyId: "cp-web", listingId: null, consentLines: [0, 1] } }]));
   });
 
   it("Shadow decisions: counters, the decision and reason, and what a person did; editors can view", async () => {
@@ -379,7 +408,7 @@ describe("Phase 2a", () => {
     s.canEdit = false;
     wrap(<InterestedLeadsPage />);
     const ravi = (await screen.findByText("Ravi")).closest("tr")!;
-    expect(within(ravi).queryByRole("button", { name: "Send template" })).toBeNull();
+    expect(within(ravi).queryByRole("button", { name: "WhatsApp" })).toBeNull();
     expect(within(screen.getByText("Low").closest("tr")!).queryByRole("button", { name: "Approve" })).toBeNull();
 
     fireEvent.click(within(ravi).getByRole("button", { name: "Add to opt-out" }));
@@ -402,7 +431,7 @@ describe("Phase 2a", () => {
     s.canFlag = false;
     wrap(<InterestedLeadsPage />);
     await screen.findByText("Ravi");
-    expect(screen.queryByRole("button", { name: /Add to opt-out|Wrong lead|Approve|Send template/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Add to opt-out|Wrong lead|Approve|^WhatsApp$/ })).toBeNull();
   });
 
   it("WhatsApp Contacts: a badge per tag, nothing without tags; the filter only once tags exist", async () => {

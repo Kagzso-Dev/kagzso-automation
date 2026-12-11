@@ -24,6 +24,7 @@ import {
   cleanKeywords,
   COPY_KINDS,
   defaultPlaceholderMap,
+  fillScope,
   industryNameProblem,
   LIMITS,
   photoUrlProblem,
@@ -72,6 +73,8 @@ const defaults: CatalogDeps = {
   },
 };
 let deps: CatalogDeps = defaults;
+/** Meta's verdict on a copy's source template (Phase C's send checks use the same, swappable in tests). */
+export const templateCheck = (templateId: string, refresh: boolean) => deps.templateCheck(templateId, refresh);
 /** Tests only. */
 export function setCatalogDeps(over?: Partial<CatalogDeps>) {
   deps = over ? { ...defaults, ...over } : defaults;
@@ -346,7 +349,7 @@ export async function createCopy(body: CopyInput & { sourceTemplateId: string },
   await scopeChecked(kind, industryId, clientId, listingId);
   const language = languageChecked(body.language ?? callLanguageOf(t.languageCode));
   const placeholders = stringList(t.variables);
-  const has = { industry: !!industryId, client: !!clientId, listing: !!listingId };
+  const has = fillScope({ kind, industryId, clientId, listingId });
   // Picked values win; a placeholder left out gets the default by its name ("first_name" → contact.first_name).
   const placeholderMap = { ...defaultPlaceholderMap(placeholders), ...(body.placeholderMap ? mapChecked(placeholders, body.placeholderMap, has) : {}) };
   const check = await deps.templateCheck(t.id, false);
@@ -395,7 +398,7 @@ export async function updateCopy(id: string, body: CopyInput, actor: Actor) {
     data.name = name;
   }
   if (body.language !== undefined) data.language = languageChecked(body.language);
-  const has = { industry: !!industryId, client: !!clientId, listing: !!listingId };
+  const has = fillScope({ kind, industryId, clientId, listingId });
   const map = body.placeholderMap ?? (before.placeholderMap as Record<string, string> | null) ?? {};
   data.placeholderMap = mapChecked(stringList(before.placeholders), map, has);
   const row = await prisma.followUpTemplateCopy.update({ where: { id }, data });
@@ -426,28 +429,49 @@ export async function recheckCopy(id: string, actor: Actor) {
 
 /* ================================================================== views */
 
-type Source = { id: string; name: string; body: string; variables: unknown; providerTemplateName: string | null; languageCode: string };
-async function sourcesById(ids: string[]): Promise<Map<string, Source>> {
+export type Source = { id: string; name: string; body: string; variables: unknown; providerTemplateName: string | null; languageCode: string };
+export async function sourcesById(ids: string[]): Promise<Map<string, Source>> {
   const unique = [...new Set(ids)];
   if (!unique.length) return new Map();
   const rows = await prisma.whatsAppTemplate.findMany({ where: { id: { in: unique } }, select: { id: true, name: true, body: true, variables: true, providerTemplateName: true, languageCode: true } });
   return new Map(rows.map((r) => [r.id, r]));
 }
 
+/** "same" | "changed" | "deleted": the WhatsApp template the copy was taken from, compared with the copy. */
+export function sourceStateOf(c: FollowUpTemplateCopy, sources: Map<string, Source>): "same" | "changed" | "deleted" {
+  const src = sources.get(c.sourceTemplateId);
+  if (!src) return "deleted";
+  const same =
+    src.body === c.body &&
+    JSON.stringify(stringList(src.variables)) === JSON.stringify(stringList(c.placeholders)) &&
+    src.providerTemplateName === c.metaTemplateName &&
+    src.languageCode === c.metaLanguageCode;
+  return same ? "same" : "changed";
+}
+
+/**
+ * Why this copy can't be sent at all, whatever the lead (Phase C), or null: its WhatsApp template was deleted or changed
+ * since it was copied (the queue sends the template as it is NOW), or its header needs a parameter the send path can't
+ * fill. Approval and the placeholders are checked per send.
+ */
+export function copyUnusable(c: FollowUpTemplateCopy, sources: Map<string, Source>): string | null {
+  const state = sourceStateOf(c, sources);
+  if (state === "deleted") return `The WhatsApp template “${c.name}” was copied from was deleted.`;
+  if (state === "changed") return `The WhatsApp template changed since “${c.name}” was copied: copy it again.`;
+  if (c.headerType) return `“${c.name}” has a ${c.headerType === "TEXT" ? "header variable" : `${c.headerType} header`}, which the WhatsApp send path can't fill.`;
+  return null;
+}
+
 /** A copy for the page: plus whether it is ready to use, and whether the WhatsApp template changed since it was copied. */
 export function copyView(c: FollowUpTemplateCopy, sources: Map<string, Source>) {
   const placeholders = stringList(c.placeholders);
   const map = (c.placeholderMap && typeof c.placeholderMap === "object" ? c.placeholderMap : {}) as Record<string, string>;
-  const problems = placeholderMapProblems(placeholders, map, { industry: !!c.industryId, client: !!c.clientId, listing: !!c.listingId });
+  const problems = placeholderMapProblems(placeholders, map, fillScope(c));
   if (c.headerType && c.headerType !== "TEXT") problems.push(`The template has a ${c.headerType} header, which the WhatsApp send path can't fill: it can't be sent.`);
   else if (c.headerType === "TEXT") problems.push("The template's header has a variable, which the WhatsApp send path can't fill: it can't be sent.");
   if (c.approvalStatus !== "approved") problems.push(c.approvalStatus === "unchecked" ? "Approval not checked yet: use Re-check status." : "Not approved in Meta.");
   const src = sources.get(c.sourceTemplateId);
-  const sourceState = !src
-    ? "deleted"
-    : src.body !== c.body || JSON.stringify(stringList(src.variables)) !== JSON.stringify(placeholders) || src.providerTemplateName !== c.metaTemplateName || src.languageCode !== c.metaLanguageCode
-      ? "changed"
-      : "same";
+  const sourceState = sourceStateOf(c, sources);
   if (sourceState === "deleted") problems.push("The WhatsApp template it was copied from was deleted.");
   if (sourceState === "changed") problems.push("The WhatsApp template changed since it was copied: copy it again.");
   return {

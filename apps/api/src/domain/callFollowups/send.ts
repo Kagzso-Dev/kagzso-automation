@@ -1,0 +1,316 @@
+// Call follow-ups (Phase C) — the manual "WhatsApp" send of one interested lead: a person picks a template COPY (the
+// matched one is pre-selected) and ONE listing (the suggestions first), sees the message as it will be sent, and sends.
+//
+// Every rule is checked again on the server right before sending (rules.followUpBlocks), with a clear reason for each:
+// consent evidence, the opt-out / do-not-contact lists, a template copy, the same template already sent to this number
+// by ANY feature, Meta's approval asked FRESH (not the 5-minute cache), a changed / deleted source template, every
+// placeholder filled, the sending hours and today's cap. The message then goes through the separate sender (sender.ts)
+// into the EXISTING WhatsApp queue and send log. Who sent it and when is saved on interested_leads_sends.
+//
+// Copies are the only source of templates: Settings' old template-per-industry map is never used to send.
+
+import { startOfTodayIn } from "@dispatch/shared";
+import type { FollowUpClient, FollowUpIndustry, FollowUpListing, FollowUpTemplateCopy, InterestedLead, InterestedLeadSettings } from "@prisma/client";
+import { MAX_SEND_ATTEMPTS } from "../../config/interestedLeads.js";
+import { logger } from "../../logger.js";
+import { prisma } from "../../prisma.js";
+import { buildWhatsAppVars } from "../whatsappSend.js";
+import { qualifyLead } from "../interestedLeads/contacts.js";
+import { windowState } from "../interestedLeads/rules.js";
+import {
+  alreadyReceived,
+  blockedReason,
+  consentFromPerson,
+  effectiveCap,
+  getSettings,
+  InterestedLeadsError,
+  leadView,
+  logEvent,
+  messagingLimit,
+  modeOf,
+  recipientFor,
+  type Actor,
+} from "../interestedLeads/store.js";
+import { copyUnusable, copyView, sourcesById, templateCheck } from "./catalog.js";
+import { followUpDeps } from "./deps.js";
+import { copiesFor, copyLite, listingsFor, suggestedOf } from "./matching.js";
+import { approvalOf, followUpBlocks, pickCopy, renderBody, resolvePlaceholders, stringList, type Block } from "./rules.js";
+
+/** The statuses a person may send from (a failed lead: its one retry). */
+export const SENDABLE = ["new", "needs_review", "failed"];
+
+export interface SendInput {
+  copyId?: string | null;
+  listingId?: string | null;
+  /** Transcript line positions a person ticks as the consent evidence (when none is saved). */
+  consentLines?: number[];
+}
+
+const notFound = (what: string) => new InterestedLeadsError(404, `${what} not found`);
+const bad = (m: string) => new InterestedLeadsError(400, m);
+
+async function leadOrThrow(leadId: string) {
+  const lead = await prisma.interestedLead.findUnique({ where: { id: leadId } });
+  if (!lead) throw notFound("Lead");
+  return lead;
+}
+
+const listingFill = (l: FollowUpListing | null) =>
+  l ? { title: l.title, area: l.area, location: l.location, price: l.price, details: l.details, photoUrls: stringList(l.photoUrls) } : null;
+
+export interface Evaluation {
+  copy: FollowUpTemplateCopy | null;
+  listing: FollowUpListing | null;
+  client: FollowUpClient | null;
+  industry: FollowUpIndustry | null;
+  values: Record<string, string>;
+  missing: string[];
+  body: string | null;
+  approval: { checked: boolean; approved: boolean; detail: string };
+  copyProblem: string | null;
+  suppressed: string | null;
+  duplicate: boolean;
+  window: ReturnType<typeof windowState>;
+  consent: Awaited<ReturnType<typeof consentFromPerson>> | null;
+  consentProblem: string | null;
+  recipient: Awaited<ReturnType<typeof recipientFor>>;
+  /** Today's cap, already lowered to Meta's messaging limit when that is smaller. */
+  dailyCap: number;
+  blocks: Block[];
+}
+
+/**
+ * Check one lead + copy + listing against every rule. `fresh`: ask Meta now (the send); otherwise the cached answer
+ * (the preview, Shadow). `sentToday` is counted by the caller's own measure (sends, or Shadow's would-sends).
+ */
+export async function evaluate(
+  lead: InterestedLead,
+  input: SendInput,
+  o: { s: InterestedLeadSettings; fresh: boolean; actor: Actor | null; now: Date; sentToday: number; dnc?: Set<string> },
+): Promise<Evaluation> {
+  const copyId = input.copyId || lead.copyId;
+  const copy = copyId ? await prisma.followUpTemplateCopy.findUnique({ where: { id: copyId } }) : null;
+  if (input.copyId && !copy) throw notFound("Template copy");
+
+  // One listing per message: the copy's own listing when it has one, else the one picked.
+  let listing: FollowUpListing | null = null;
+  const listingId = copy?.listingId || input.listingId || null;
+  if (listingId) {
+    listing = await prisma.followUpListing.findUnique({ where: { id: listingId } });
+    if (!listing) throw notFound("Listing");
+    if (!listing.active && !copy?.listingId) throw bad(`The listing “${listing.title}” is not active: pick another one.`);
+  }
+  const clientId = copy?.clientId || listing?.clientId || lead.clientId;
+  const client = clientId ? await prisma.followUpClient.findUnique({ where: { id: clientId } }) : null;
+  const industryId = copy?.industryId || lead.industryId;
+  const industry = industryId ? await prisma.followUpIndustry.findUnique({ where: { id: industryId } }) : null;
+
+  // Consent: the saved evidence, or the customer's lines ticked now. The AI's "no" can't be overridden.
+  let consent: Evaluation["consent"] = null;
+  let consentProblem: string | null = null;
+  try {
+    consent = await consentFromPerson(lead, input.consentLines, o.actor ?? { id: "", email: "" });
+  } catch (err) {
+    if (!(err instanceof InterestedLeadsError)) throw err;
+    consentProblem = err.message;
+  }
+
+  const recipient = await recipientFor(lead);
+  const contact = buildWhatsAppVars({ ...recipient, phone: lead.waPhone });
+  const placeholders = copy ? stringList(copy.placeholders) : [];
+  const map = (copy?.placeholderMap && typeof copy.placeholderMap === "object" ? copy.placeholderMap : {}) as Record<string, string>;
+  const { values, missing } = resolvePlaceholders(placeholders, map, { contact, listing: listingFill(listing), client, industry });
+
+  let approval = { checked: false, approved: false, detail: "no template copy" };
+  let copyProblem: string | null = null;
+  let duplicate = false;
+  if (copy) {
+    const check = await templateCheck(copy.sourceTemplateId, o.fresh);
+    approval = { checked: check.checked, approved: check.approved, detail: check.detail };
+    const verdict = approvalOf(check);
+    if (o.fresh && verdict !== copy.approvalStatus) {
+      // Meta's fresh answer is saved on the copy (as "Re-check status" would).
+      await prisma.followUpTemplateCopy.update({
+        where: { id: copy.id },
+        data: { approvalStatus: verdict, approvalDetail: check.detail.slice(0, 300) || null, approvalCheckedAt: o.now, headerType: check.headerType },
+      });
+      copy.headerType = check.headerType;
+    }
+    copyProblem = copyUnusable(copy, await sourcesById([copy.sourceTemplateId]));
+    if (!copyProblem && copy.language !== lead.language) copyProblem = `“${copy.name}” is for ${copy.language} calls; this call was in ${lead.language}.`;
+    duplicate = await alreadyReceived(lead.waPhone, copy.sourceTemplateId);
+  }
+
+  const suppressed = await blockedReason(lead, o.dnc);
+  const window = windowState({ startTime: o.s.startTime, endTime: o.s.endTime, timezone: o.s.timezone, startDate: null, endDate: null }, o.now);
+  const limit = await messagingLimit(o.now);
+  const notSendable = !SENDABLE.includes(lead.status)
+    ? `This lead is ${lead.status.replace("_", " ")}: it can't be sent now.`
+    : lead.sendAttempts >= MAX_SEND_ATTEMPTS
+      ? `Already tried ${lead.sendAttempts} times: not sent again.`
+      : null;
+
+  const dailyCap = effectiveCap(o.s.dailyCap, limit);
+  const blocks = followUpBlocks({
+    modeOff: modeOf(o.s) === "off",
+    notSendable,
+    consentProblem,
+    suppressed,
+    copyName: copy?.name ?? null,
+    duplicate,
+    approval,
+    copyProblem,
+    missing,
+    window: window.open ? { open: true, opensAt: null } : { open: false, opensAt: window.opensAt },
+    sentToday: o.sentToday,
+    dailyCap,
+  });
+  return {
+    copy,
+    listing,
+    client,
+    industry,
+    values,
+    missing,
+    body: copy ? renderBody(copy.body, values) : null,
+    approval,
+    copyProblem,
+    suppressed,
+    duplicate,
+    window,
+    consent,
+    consentProblem,
+    recipient,
+    dailyCap,
+    blocks,
+  };
+}
+
+/** Messages this feature queued today (in the settings' time zone), cancelled ones not counted. */
+export async function sentTodayCount(s: InterestedLeadSettings, now: Date): Promise<number> {
+  return prisma.interestedLeadSend.count({ where: { createdAt: { gte: startOfTodayIn(s.timezone, now) }, status: { not: "cancelled" } } });
+}
+
+/** What the send modal opens with: the copies for the call's language, the listings (suggested first), the pre-selection. */
+export async function sendOptions(leadId: string) {
+  const lead = await leadOrThrow(leadId);
+  const copies = await copiesFor(lead.language);
+  const sources = await sourcesById(copies.map((c) => c.row.sourceTemplateId));
+  const listings = await listingsFor(lead.industryId, lead.clientId);
+  const suggested = suggestedOf(lead).filter((id) => listings.some((l) => l.id === id && l.active));
+  const listingId = suggested[0] ?? null;
+  const current = lead.copyId ? copies.find((c) => c.row.id === lead.copyId) : undefined;
+  const pre =
+    current && !current.unusable && current.row.approvalStatus !== "not_approved"
+      ? current.row.id
+      : (pickCopy(
+          copies.map((c) => copyLite(c.row, c.unusable)),
+          { industryId: lead.industryId, clientId: lead.clientId, listingId, language: lead.language },
+        )?.id ?? null);
+  const [industry, client] = await Promise.all([
+    lead.industryId ? prisma.followUpIndustry.findUnique({ where: { id: lead.industryId }, select: { id: true, name: true } }) : null,
+    lead.clientId ? prisma.followUpClient.findUnique({ where: { id: lead.clientId }, select: { id: true, name: true } }) : null,
+  ]);
+  const rank = new Map(suggested.map((id, i) => [id, i]));
+  return {
+    leadId: lead.id,
+    language: lead.language,
+    topic: lead.topic,
+    location: lead.locationHint,
+    budget: lead.budgetHint,
+    matchedBy: lead.matchedBy,
+    industry,
+    client,
+    hasConsentEvidence: stringList(lead.consentLines).length > 0,
+    copies: copies.map((c) => ({ ...copyView(c.row, sources), usable: !c.unusable && c.row.approvalStatus !== "not_approved" })),
+    listings: [...listings]
+      .sort((a, b) => (rank.get(a.id) ?? 99) - (rank.get(b.id) ?? 99))
+      .map((l) => ({ id: l.id, title: l.title, area: l.area, location: l.location, price: l.price, active: l.active, photoUrls: stringList(l.photoUrls), suggested: rank.has(l.id) })),
+    copyId: pre,
+    listingId,
+  };
+}
+
+/** The message as it will be sent, and every rule it breaks now (Meta's cached answer). Nothing is written. */
+export async function previewSend(leadId: string, input: SendInput, actor: Actor) {
+  const lead = await leadOrThrow(leadId);
+  const s = await getSettings();
+  const now = new Date();
+  const e = await evaluate(lead, input, { s, fresh: false, actor, now, sentToday: await sentTodayCount(s, now) });
+  return {
+    copyId: e.copy?.id ?? null,
+    listingId: e.listing?.id ?? null,
+    body: e.body,
+    values: e.values,
+    missing: e.missing,
+    clientName: e.client?.name ?? null,
+    industryName: e.industry?.name ?? null,
+    blocks: e.blocks,
+    canSend: e.blocks.length === 0,
+  };
+}
+
+/**
+ * Send ONE follow-up message (admin, route). Refused with 409 and the first rule's reason (all of them in `details`)
+ * when anything blocks it. The lead is claimed first, so a second click can never send it twice.
+ */
+export async function sendFollowUp(leadId: string, input: SendInput, actor: Actor) {
+  const lead = await leadOrThrow(leadId);
+  const s = await getSettings();
+  const now = new Date();
+  const e = await evaluate(lead, input, { s, fresh: true, actor, now, sentToday: await sentTodayCount(s, now) });
+  if (e.blocks.length) throw new InterestedLeadsError(409, `Not sent: ${e.blocks[0]!.reason}`, { code: e.blocks[0]!.code, blocks: e.blocks });
+  const copy = e.copy!;
+  const attempt = lead.sendAttempts + 1;
+  const { count } = await prisma.interestedLead.updateMany({
+    where: { id: lead.id, status: { in: SENDABLE } },
+    data: {
+      ...(e.consent?.extra ?? {}),
+      status: "sending",
+      templateId: copy.sourceTemplateId,
+      copyId: copy.id,
+      listingId: e.listing?.id ?? null,
+      sentVia: "manual",
+      sendAttempts: attempt,
+      reason: null,
+      result: "queued",
+    },
+  });
+  if (!count) throw new InterestedLeadsError(409, "This lead changed meanwhile: reload and try again.");
+  const send = await prisma.interestedLeadSend.create({
+    data: { leadId: lead.id, attempt, via: "manual", templateId: copy.sourceTemplateId, copyId: copy.id, listingId: e.listing?.id ?? null, status: "queued", createdByEmail: actor.email },
+  });
+  try {
+    const name = [e.recipient.firstName, e.recipient.lastName].filter(Boolean).join(" ") || null;
+    const batchId = await followUpDeps().createBatch({
+      templateId: copy.sourceTemplateId,
+      phone: lead.waPhone!,
+      whatsappContactId: e.recipient.whatsappContactId,
+      name,
+      businessName: e.recipient.businessName,
+      body: e.body ?? "",
+      placeholders: stringList(copy.placeholders),
+      values: e.values,
+    });
+    const item = await prisma.whatsAppSend.findFirst({ where: { batchId }, select: { id: true } });
+    await prisma.interestedLeadSend.update({ where: { id: send.id }, data: { batchId, whatsappSendId: item?.id ?? null } });
+    await prisma.interestedLead.update({ where: { id: lead.id }, data: { whatsappSendId: item?.id ?? null } });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    await prisma.interestedLeadSend.update({ where: { id: send.id }, data: { status: "failed", error: msg.slice(0, 500) } });
+    await prisma.interestedLead.update({ where: { id: lead.id }, data: { status: "failed", reason: `Could not queue the message: ${msg}`.slice(0, 300), result: "failed" } });
+    logger.warn({ leadId: lead.id, err: msg }, "call follow-ups: the WhatsApp queue refused the message");
+    throw new InterestedLeadsError(502, `Could not queue the message: ${msg}`.slice(0, 300));
+  }
+  if (e.consent?.picked.length) await logEvent({ type: "consent_evidence", leadId, newValue: "person", detail: `${e.consent.picked.length} transcript line(s) ticked`, actor });
+  await logEvent({
+    type: "manual_sent",
+    leadId,
+    newValue: copy.name.slice(0, 64),
+    detail: `${lead.customerName ?? lead.phone} — attempt ${attempt}${e.listing ? `; listing ${e.listing.title}` : ""}`.slice(0, 500),
+    actor,
+  });
+  // A person sending it is a person approving it: qualified (by a person) and moved to WhatsApp Contacts, tagged.
+  await qualifyLead(leadId, "person", actor).catch((err) => logger.warn({ leadId, err: err instanceof Error ? err.message : String(err) }, "call follow-ups: move to WhatsApp Contacts failed"));
+  return leadView((await prisma.interestedLead.findUnique({ where: { id: leadId } }))!, new Map(), null, null, { copyName: copy.name });
+}

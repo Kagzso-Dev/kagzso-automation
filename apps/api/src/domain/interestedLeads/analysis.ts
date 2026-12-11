@@ -31,7 +31,15 @@ export interface Analysis {
   snippet: string;
   /** Consent evidence: the transcript lines the AI quoted that really are in the transcript (in transcript order). */
   evidence: TranscriptLine[];
+  /** Call follow-ups (Phase C): the product or topic the customer asked about, short ("KOT", "HMS"), or null. */
+  topic: string | null;
+  /** Call follow-ups (Phase C): the place and the budget the customer mentioned, as said, or null. */
+  location: string | null;
+  budget: string | null;
 }
+
+/** Longest topic / location / budget kept (the lead's columns are 60 / 120 / 60). */
+export const HINT_MAX = { topic: 40, location: 120, budget: 60 } as const;
 
 /** The last TRANSCRIPT_MAX_CHARS characters (interest and consent are said near the end of a call). */
 export function clipTranscript(t: string): string {
@@ -55,6 +63,10 @@ export function buildPrompt(transcript: string, fields: readonly string[], langu
     `  "evidence": the customer's own words that show the interest (at most ${SNIPPET_MAX} characters).`,
     '  "consent_lines": the transcript lines that show the WhatsApp consent, copied EXACTLY as written, one string each',
     "      (the agent's question and the customer's yes), at most 3. An empty list when there is no consent.",
+    `  "topic": the product or topic the customer asked about, in at most ${HINT_MAX.topic} characters, as they named it`,
+    '      (for example "KOT", "HMS", "billing software", "2BHK flat"), or null if none.',
+    '  "location": the place the customer mentioned for it (area, city), as said, or null.',
+    '  "budget": the budget the customer mentioned, as said (for example "50 lakhs", "1.2 Cr"), or null.',
     "",
     "If unsure, answer false. Never guess consent. Never write a consent line that is not in the transcript.",
     "",
@@ -72,7 +84,17 @@ const answerSchema = z.object({
   field: z.string().max(200).nullable(),
   evidence: z.string(),
   consent_lines: z.array(z.string().max(2000)).max(10).default([]),
+  // Phase C: optional, so an answer without them (an older prompt) is still valid.
+  topic: z.string().max(500).nullable().optional(),
+  location: z.string().max(500).nullable().optional(),
+  budget: z.string().max(500).nullable().optional(),
 });
+
+/** One line, trimmed, cut to `max`; empty → null. */
+const hint = (v: string | null | undefined, max: number): string | null => {
+  const t = (v ?? "").replace(/\s+/g, " ").trim().slice(0, max).trim();
+  return t || null;
+};
 
 /**
  * Check the AI's answer. Throws AnalysisError for anything that isn't exactly the expected shape. The consent lines are
@@ -95,6 +117,9 @@ export function parseAnalysis(raw: unknown, fields: readonly string[], transcrip
     field: allowedField(fields, d.field),
     snippet,
     evidence: whatsappConsent ? verifyEvidence(transcript, d.consent_lines) : [],
+    topic: hint(d.topic, HINT_MAX.topic),
+    location: hint(d.location, HINT_MAX.location),
+    budget: hint(d.budget, HINT_MAX.budget),
   };
 }
 

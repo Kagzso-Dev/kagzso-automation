@@ -1,0 +1,157 @@
+// Call follow-ups, Phase C — the "WhatsApp" modal on a lead row (admins). The matched template COPY and the first
+// suggested listing are pre-selected; a person can pick another copy of the call's language and ONE listing (the
+// suggestions first — one listing per message, no carousel). The preview shows the message exactly as it will be
+// sent (the listing's photo as a link in the text) and every rule that blocks it now, with the reason. The server
+// checks every rule again when Send is clicked (Meta's approval asked fresh) and queues the message on the existing
+// WhatsApp queue.
+//
+// The consent tick-boxes (when the lead has no saved evidence) come from the page, as `consent`.
+
+import { useEffect, useState, type ReactNode } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "../../lib/api";
+import { CALL_FOLLOWUPS_API, CALL_FOLLOWUPS_KEY, listingLine, type SendOptions, type SendPreview } from "../../lib/callFollowups";
+import { INTERESTED_LEADS_KEY, type Lead } from "../../lib/interestedLeads";
+import { useToast } from "../toast";
+import { ErrorNote, Modal, Spinner } from "../ui";
+
+export function FollowUpSendModal({
+  lead,
+  onClose,
+  consent,
+  consentLines,
+  consentReady,
+}: {
+  lead: Lead;
+  onClose: () => void;
+  /** The saved evidence, or the transcript tick-boxes when there is none. */
+  consent: ReactNode;
+  /** The ticked transcript lines (only when the lead has no saved evidence). */
+  consentLines?: number[];
+  /** Saved evidence, or at least one customer line ticked. */
+  consentReady: boolean;
+}) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const options = useQuery({
+    queryKey: [...CALL_FOLLOWUPS_KEY, "send-options", lead.id],
+    queryFn: () => api<SendOptions>(`${CALL_FOLLOWUPS_API}/leads/${lead.id}/send-options`),
+    retry: false,
+  });
+  const [copyId, setCopyId] = useState<string>("");
+  const [listingId, setListingId] = useState<string>("");
+  useEffect(() => {
+    if (!options.data) return;
+    setCopyId(options.data.copyId ?? "");
+    setListingId(options.data.listingId ?? "");
+  }, [options.data]);
+
+  const body = { copyId: copyId || null, listingId: listingId || null, ...(consentLines ? { consentLines } : {}) };
+  const preview = useQuery({
+    queryKey: [...CALL_FOLLOWUPS_KEY, "preview", lead.id, body],
+    queryFn: () => api<SendPreview>(`${CALL_FOLLOWUPS_API}/leads/${lead.id}/preview`, { method: "POST", json: body, notify: false }),
+    enabled: !!options.data,
+    retry: false,
+  });
+  const send = useMutation({
+    mutationFn: () => api<Lead>(`${CALL_FOLLOWUPS_API}/leads/${lead.id}/send`, { method: "POST", json: body, notify: false }),
+    onSuccess: () => {
+      toast.success(`Queued for ${lead.customerName ?? lead.phone}`);
+      onClose();
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: INTERESTED_LEADS_KEY });
+      void qc.invalidateQueries({ queryKey: CALL_FOLLOWUPS_KEY });
+    },
+  });
+
+  const o = options.data;
+  const copy = o?.copies.find((c) => c.id === copyId) ?? null;
+  // A copy made for one listing always sends that listing.
+  const fixedListing = copy?.listingId ?? null;
+  const p = preview.data;
+  const blocks = p?.blocks ?? [];
+  return (
+    <Modal open onClose={onClose} title={`WhatsApp follow-up to ${lead.customerName ?? lead.phone}`} wide>
+      <div className="space-y-3 text-sm" data-testid="cf-send-modal">
+        {options.isLoading ? <Spinner /> : options.error ? <ErrorNote error={options.error} /> : null}
+        {o ? (
+          <>
+            <p className="text-xs text-slate-600" data-testid="cf-send-match">
+              {o.industry ? `Industry: ${o.industry.name} (from the ${o.matchedBy === "business" ? "business name" : "topic asked"})` : "Industry not found: a company template is pre-selected"}
+              {" · "}Client: {o.client?.name ?? "none for this call's AI agent"}
+              {o.topic ? ` · Topic: ${o.topic}` : ""}
+              {o.location ? ` · Place: ${o.location}` : ""}
+              {o.budget ? ` · Budget: ${o.budget}` : ""}
+            </p>
+            {consent}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="label" htmlFor="cf-send-copy">
+                  Template
+                </label>
+                <select id="cf-send-copy" className="input" value={copyId} onChange={(e) => setCopyId(e.target.value)}>
+                  <option value="">Choose…</option>
+                  {o.copies.map((c) => (
+                    <option key={c.id} value={c.id} disabled={!c.usable}>
+                      {c.name} ({c.kind === "company" ? "company" : "industry"}){c.usable ? "" : " — can't be sent"}
+                    </option>
+                  ))}
+                </select>
+                {!o.copies.length ? <p className="mt-1 text-xs text-slate-550">No template copies for this language yet: add one in the Templates tab.</p> : null}
+              </div>
+              <div>
+                <label className="label" htmlFor="cf-send-listing">
+                  Listing (one per message)
+                </label>
+                <select id="cf-send-listing" className="input" value={fixedListing ?? listingId} disabled={!!fixedListing} onChange={(e) => setListingId(e.target.value)}>
+                  <option value="">No listing</option>
+                  {o.listings.map((l) => (
+                    <option key={l.id} value={l.id} disabled={!l.active}>
+                      {l.suggested ? "★ " : ""}
+                      {listingLine(l)}
+                      {l.active ? "" : " (inactive)"}
+                    </option>
+                  ))}
+                </select>
+                {o.listings.some((l) => l.suggested) ? <p className="mt-1 text-xs text-slate-550">★ suggested from the place and budget heard on the call</p> : null}
+              </div>
+            </div>
+            <div>
+              <div className="label">Preview</div>
+              {preview.isLoading ? (
+                <Spinner />
+              ) : preview.error ? (
+                <ErrorNote error={preview.error} />
+              ) : p?.body ? (
+                <p className="whitespace-pre-wrap rounded-md bg-surface-muted px-3 py-2" data-testid="cf-send-preview">
+                  {p.body}
+                </p>
+              ) : (
+                <p className="text-xs text-slate-550">Pick a template to see the message.</p>
+              )}
+            </div>
+            {blocks.length ? (
+              <ul className="space-y-1 rounded-md border border-crit/40 bg-crit-soft px-3 py-2 text-xs text-crit" data-testid="cf-send-blocks">
+                {blocks.map((b) => (
+                  <li key={b.code + b.reason} data-code={b.code}>
+                    {b.reason}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </>
+        ) : null}
+        {send.error ? <ErrorNote error={send.error} /> : null}
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="button" className="btn-primary" disabled={!copyId || !consentReady || !p?.canSend || send.isPending} onClick={() => send.mutate()}>
+            Send
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}

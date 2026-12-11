@@ -194,7 +194,8 @@ export async function settingsView(s: InterestedLeadSettings) {
     endTime: s.endTime,
     timezone: s.timezone,
     fields, // the industries (read only here: edited in WhatsApp follow-ups → Templates)
-    templateMap: templateMapOf(s),
+    templateMap: templateMapOf(s), // read only since Phase C
+    templateMapConvertedAt: s.templateMapConvertedAt ?? null,
     optOutPausePct: s.optOutPausePct,
     failurePauseCount: s.failurePauseCount,
     shadowMinDays: s.shadowMinDays,
@@ -235,21 +236,14 @@ export async function saveSettings(input: Omit<SettingsInput, "fields"> & { fiel
     ...input,
     // The industries are the fields (edited in WhatsApp follow-ups → Templates); a `fields` sent here is ignored.
     fields: await allowedFields(before),
-    templateMap: Object.fromEntries(
-      Object.entries(input.templateMap)
-        .map(([f, byLang]) => [f.trim(), Object.fromEntries(Object.entries(byLang).filter(([, id]) => typeof id === "string" && id.trim()))] as const)
-        .filter(([, byLang]) => Object.keys(byLang).length > 0),
-    ),
+    // Phase C: the template-per-industry map is READ ONLY (it was converted once into template copies, which are the
+    // only source of templates now); a templateMap sent here is ignored.
+    templateMap: templateMapOf(before),
   };
   // F: the cap may never be above WhatsApp's messaging limit (read fresh, so a just-lowered limit counts).
   const limit = await messagingLimit(new Date(), true);
   const problems = settingsProblems(clean, limit.perDay);
   if (Object.keys(problems).length) throw bad(Object.values(problems)[0], problems);
-  const ids = [...new Set(Object.values(clean.templateMap).flatMap((m) => Object.values(m)))];
-  if (ids.length) {
-    const found = await prisma.whatsAppTemplate.findMany({ where: { id: { in: ids } }, select: { id: true } });
-    if (found.length !== ids.length) throw bad("A chosen WhatsApp template no longer exists. Pick it again.", { templateMap: "unknown template" });
-  }
   const after = await prisma.interestedLeadSettings.update({
     where: { id: SETTINGS_ID },
     data: {
@@ -260,7 +254,6 @@ export async function saveSettings(input: Omit<SettingsInput, "fields"> & { fiel
       startTime: clean.startTime,
       endTime: clean.endTime,
       timezone: clean.timezone,
-      templateMap: clean.templateMap,
       optOutPausePct: clean.optOutPausePct,
       failurePauseCount: clean.failurePauseCount,
       shadowMinDays: clean.shadowMinDays,
@@ -272,8 +265,6 @@ export async function saveSettings(input: Omit<SettingsInput, "fields"> & { fiel
   for (const k of SETTING_KEYS) {
     if (before[k] !== after[k]) await logEvent({ type: "setting_changed", oldValue: `${k}: ${before[k]}`, newValue: `${k}: ${after[k]}`, actor });
   }
-  if (JSON.stringify(templateMapOf(before)) !== JSON.stringify(templateMapOf(after)))
-    await logEvent({ type: "setting_changed", oldValue: "templates", newValue: "templates", detail: `${JSON.stringify(templateMapOf(before))} → ${JSON.stringify(templateMapOf(after))}`, actor });
   return after;
 }
 
@@ -410,7 +401,7 @@ export async function alreadyReceived(waPhone: string | null, templateId: string
   return n > 0;
 }
 
-async function recipientFor(lead: InterestedLead) {
+export async function recipientFor(lead: InterestedLead) {
   const { firstName, lastName } = splitName(lead.customerName);
   const businessName = await deps()
     .businessFor(lead.callLogId, lead.phone, lead.language)
@@ -430,36 +421,10 @@ export async function templateProblem(lead: InterestedLead, template: Pick<Whats
 export const consentLinesOf = (l: Pick<InterestedLead, "consentLines">): string[] =>
   Array.isArray(l.consentLines) ? (l.consentLines as unknown[]).filter((x): x is string => typeof x === "string") : [];
 
-/* ================================================================== sending ("Send template", a person's click) */
+/* ================================================================== sending (a person's click) */
 
-/**
- * Hand one message to the existing WhatsApp queue. The lead is claimed first (only from `from` statuses), so a kill
- * switch or a second click can never send it twice. On a queue error the lead is marked failed (never retried here).
- */
-async function dispatchSend(lead: InterestedLead, template: WhatsAppTemplate, from: string[], actor: Actor, extra: Prisma.InterestedLeadUpdateManyMutationInput = {}): Promise<boolean> {
-  const attempt = lead.sendAttempts + 1;
-  const { count } = await prisma.interestedLead.updateMany({
-    where: { id: lead.id, status: { in: from } },
-    data: { ...extra, status: "sending", templateId: template.id, sentVia: "manual", sendAttempts: attempt, reason: null, result: "queued" },
-  });
-  if (!count) return false;
-  const send = await prisma.interestedLeadSend.create({ data: { leadId: lead.id, attempt, via: "manual", templateId: template.id, status: "queued", createdByEmail: actor.email } });
-  try {
-    const recipient = await recipientFor(lead);
-    const batchId = await deps().createSendBatch(template.id, recipient);
-    const item = await prisma.whatsAppSend.findFirst({ where: { batchId }, select: { id: true } });
-    await prisma.interestedLeadSend.update({ where: { id: send.id }, data: { batchId, whatsappSendId: item?.id ?? null } });
-    await prisma.interestedLead.update({ where: { id: lead.id }, data: { whatsappSendId: item?.id ?? null } });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    await prisma.interestedLeadSend.update({ where: { id: send.id }, data: { status: "failed", error: msg.slice(0, 500) } });
-    await prisma.interestedLead.update({ where: { id: lead.id }, data: { status: "failed", reason: `Could not queue the message: ${msg}`.slice(0, 300), result: "failed" } });
-    logger.warn({ leadId: lead.id, err: msg }, "interested leads: WhatsApp queue refused the message");
-    return false;
-  }
-  await logEvent({ type: "manual_sent", leadId: lead.id, newValue: template.name.slice(0, 64), detail: `${lead.customerName ?? lead.phone} — attempt ${attempt}`, actor });
-  return true;
-}
+// Phase C: a person's send is callFollowups/send.ts (sendFollowUp): template COPIES only, through the separate sender.
+// The old Settings template-per-industry map is never used to send.
 
 /** The call's transcript as numbered lines, for ticking the consent evidence by hand. Admin only (route). */
 export async function leadTranscript(leadId: string) {
@@ -470,52 +435,11 @@ export async function leadTranscript(leadId: string) {
 }
 
 /**
- * "Send template" (Review first and Shadow: new / needs review, or a failed lead's one retry). Admin only (route).
- * Consent needs EVIDENCE: the lead's saved lines, or transcript lines the admin ticks now (`consentLines`, positions
- * from leadTranscript; at least one of them the customer's). Those are saved with the lead (source person, who, when).
- */
-export async function sendManually(leadId: string, body: { templateId?: string | null; consentLines?: number[] }, actor: Actor) {
-  const s = await getSettings();
-  if (modeOf(s) === "off") throw conflict("Interested leads is Off. Choose Review first in Settings to send.");
-  const lead = await prisma.interestedLead.findUnique({ where: { id: leadId } });
-  if (!lead) throw notFound();
-  const from = ["new", "needs_review", "failed"];
-  if (!from.includes(lead.status)) throw conflict(`This lead is ${lead.status.replace("_", " ")} — it can't be sent now.`);
-  if (lead.sendAttempts >= MAX_SEND_ATTEMPTS) throw conflict(`Already tried ${lead.sendAttempts} times — not sent again.`);
-
-  const { picked, extra } = await consentFromPerson(lead, body.consentLines, actor);
-
-  const templateId = body.templateId || lead.templateId || templateFor(templateMapOf(s), lead.field, lead.language);
-  if (!templateId) throw bad("Pick a WhatsApp template (no template is set for this field and language).", { templateId: "required" });
-  const template = await prisma.whatsAppTemplate.findUnique({ where: { id: templateId } });
-  if (!template) throw bad("That WhatsApp template no longer exists.");
-  const blocked = await blockedReason(lead);
-  if (blocked) throw conflict(`Not sent: ${blocked}.`);
-  const status = await deps().templateStatus(template.id);
-  if (!status.approved) throw conflict(`Not sent: the template is not approved in Meta (${status.detail}).`);
-  const problem = await templateProblem(lead, template);
-  if (problem) throw bad(`Not sent: ${problem}.`);
-  if (await alreadyReceived(lead.waPhone, template.id)) throw conflict("Not sent: this number already received this template.");
-
-  const ok = await dispatchSend(lead, template, from, actor, extra);
-  if (!ok) {
-    const fresh = await prisma.interestedLead.findUnique({ where: { id: leadId } });
-    if (fresh?.status === "failed") throw new InterestedLeadsError(502, fresh.reason ?? "The WhatsApp queue refused the message.");
-    throw conflict("This lead changed meanwhile — reload and try again.");
-  }
-  if (picked.length) await logEvent({ type: "consent_evidence", leadId, newValue: "person", detail: `${picked.length} transcript line(s) ticked`, actor });
-  // Phase 2a: a person sending it is a person approving it — counted as qualified (by a person) and moved to WhatsApp
-  // Contacts. Never fails the send that already happened.
-  await qualifyLead(leadId, "person", actor).catch((err) => logger.warn({ leadId, err: err instanceof Error ? err.message : String(err) }, "interested leads: move to WhatsApp Contacts failed"));
-  return leadView((await prisma.interestedLead.findUnique({ where: { id: leadId } }))!, new Map([[template.id, template]]));
-}
-
-/**
  * The consent a person confirms: the lead's saved evidence, or transcript lines ticked now (`consentLines`, positions
  * from leadTranscript; at least one of them the customer's), returned as the columns to save (source person).
  * The AI's NO can't be overridden; no evidence → refused.
  */
-async function consentFromPerson(lead: InterestedLead, consentLines: number[] | undefined, actor: Actor) {
+export async function consentFromPerson(lead: InterestedLead, consentLines: number[] | undefined, actor: Actor) {
   const saved = consentLinesOf(lead).length > 0;
   let picked: ReturnType<typeof transcriptLines> = [];
   if (!saved && consentLines?.length) {
@@ -586,7 +510,7 @@ export function leadView(
   templates: Map<string, TemplateLite>,
   mapped: string | null = null,
   suppressed: string | null = null,
-  extra: { businessName?: string | null; sentBy?: string | null; sentByAt?: Date | null } = {},
+  extra: { businessName?: string | null; sentBy?: string | null; sentByAt?: Date | null; copyName?: string | null } = {},
 ) {
   return {
     id: l.id,
@@ -630,7 +554,19 @@ export function leadView(
     suppressed,
     // Call follow-ups (Phase A): the customer's business, and who or what sent it and when.
     businessName: extra.businessName ?? null,
-    topic: null as string | null, // the topic asked (KOT, HMS, …): from Phase C's analysis
+    // Call follow-ups (Phase C): the topic asked (KOT, HMS, …), place and budget heard; the match (industry id, how,
+    // the call's AI agent and its client), the listing suggestions, and the template copy (pre-selected, then sent).
+    topic: l.topic,
+    locationHint: l.locationHint,
+    budgetHint: l.budgetHint,
+    industryId: l.industryId,
+    matchedBy: l.matchedBy,
+    agentId: l.agentId,
+    clientId: l.clientId,
+    suggestedListingIds: Array.isArray(l.suggestedListingIds) ? (l.suggestedListingIds as unknown[]).filter((x): x is string => typeof x === "string") : [],
+    copyId: l.copyId,
+    copyName: extra.copyName ?? null,
+    listingId: l.listingId,
     sentBy: extra.sentBy ?? null,
     sentByAt: extra.sentByAt ?? null,
     createdAt: l.createdAt,
@@ -670,12 +606,21 @@ export async function listLeads(q: { tab: LeadTab; search?: string; language?: s
   for (const s of sends) if (!lastSend.has(s.leadId)) lastSend.set(s.leadId, s);
   // The customer's business as saved on their Voicecall contact (never throws; null when unknown).
   const business = await Promise.all(rows.map((l) => deps().businessFor(l.callLogId, l.phone, l.language).catch(() => null)));
+  const copyIds = [...new Set(rows.map((l) => l.copyId).filter((x): x is string => !!x))];
+  const copyNames = new Map(
+    copyIds.length ? (await prisma.followUpTemplateCopy.findMany({ where: { id: { in: copyIds } }, select: { id: true, name: true } })).map((c) => [c.id, c.name]) : [],
+  );
   return {
     total,
     items: rows.map((l, i) => {
       const s = lastSend.get(l.id);
       const sentBy = s ? (s.via === "auto" ? "Full auto" : (s.createdByEmail ?? "a person")) : null;
-      return leadView(l, templates, mappedOf(l), (l.waPhone && suppressed.get(l.waPhone)) || null, { businessName: business[i], sentBy, sentByAt: s ? (s.sentAt ?? s.createdAt) : null });
+      return leadView(l, templates, mappedOf(l), (l.waPhone && suppressed.get(l.waPhone)) || null, {
+        businessName: business[i],
+        sentBy,
+        sentByAt: s ? (s.sentAt ?? s.createdAt) : null,
+        copyName: (l.copyId && copyNames.get(l.copyId)) || null,
+      });
     }),
   };
 }

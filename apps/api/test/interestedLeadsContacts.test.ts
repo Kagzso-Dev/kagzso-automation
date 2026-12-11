@@ -74,6 +74,44 @@ async function installDeps() {
     },
     rand: () => 0,
   });
+  // Call follow-ups (Phase C): sends go through template COPIES and the separate sender (same batch + QUEUED message).
+  const { setCatalogDeps } = await import("../src/domain/callFollowups/catalog.js");
+  setCatalogDeps({ templateCheck: async (id) => ({ checked: true, approved: env.approved.has(id), detail: env.approved.has(id) ? "APPROVED" : "PENDING", headerType: null }) });
+  const { setFollowUpDeps } = await import("../src/domain/callFollowups/deps.js");
+  setFollowUpDeps({
+    agentForCall: async () => null,
+    createBatch: async (m) => {
+      sendBatches.push({ templateId: m.templateId, phone: m.phone });
+      const batch = fake.seed("whatsAppSendBatch", { templateId: m.templateId, minDelaySec: 0, maxDelaySec: 0, total: 1 });
+      fake.seed("whatsAppSend", { batchId: batch.id, templateId: m.templateId, phone: m.phone, status: "QUEUED" });
+      return batch.id;
+    },
+  });
+}
+
+/** Phase C: the industry template COPIES that replace Settings' old map (as after the one-time conversion). */
+function seedCopies(map: Record<string, string>) {
+  for (const [industry, templateId] of Object.entries(map)) {
+    const ind = fake.tables.followUpIndustry.find((i) => i.name === industry)!;
+    const t = fake.tables.whatsAppTemplate.find((x) => x.id === templateId)!;
+    fake.seed("followUpTemplateCopy", {
+      name: t.name,
+      kind: "industry",
+      industryId: ind.id,
+      language: "en",
+      sourceTemplateId: t.id,
+      metaTemplateName: t.providerTemplateName,
+      metaLanguageCode: t.languageCode,
+      body: t.body,
+      placeholders: t.variables,
+      approvalAtCopy: "approved",
+      approvalStatus: "approved",
+      placeholderMap: { first_name: "contact.first_name" },
+    });
+  }
+  const st = fake.tables.interestedLeadSettings.find((r) => r.id === "default");
+  if (st) st.templateMapConvertedAt = new Date();
+  else fake.seed("interestedLeadSettings", { id: "default", templateMapConvertedAt: new Date() });
 }
 
 function worker(to: "SENT" | "READ") {
@@ -139,6 +177,7 @@ const SETTINGS = {
 };
 async function setup(mode: "review_first" | "shadow" = "review_first") {
   for (const name of SETTINGS.fields) fake.seed("followUpIndustry", { name }); // the industries are the fields (0055)
+  seedCopies({ Restaurant: "tpl-rest", Hospital: "tpl-hosp" });
   expect((await call("PUT", `${B}/settings`, "ADMIN", SETTINGS)).status).toBe(200);
   expect((await call("PUT", `${B}/mode`, "ADMIN", { mode })).status).toBe(200);
 }
@@ -167,6 +206,8 @@ afterAll(async () => {
   server?.close();
   vi.useRealTimers();
   (await import("../src/domain/interestedLeads/deps.js")).setInterestedLeadsDeps();
+  (await import("../src/domain/callFollowups/catalog.js")).setCatalogDeps();
+  (await import("../src/domain/callFollowups/deps.js")).setFollowUpDeps();
 });
 beforeEach(() => {
   testSeq++;

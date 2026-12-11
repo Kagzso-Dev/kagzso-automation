@@ -1,4 +1,4 @@
-# Interested leads (Interested customer → WhatsApp) — Phase 1 + 2a, Call follow-ups Phase A
+# Interested leads (Interested customer → WhatsApp) — Phase 1 + 2a, Call follow-ups Phase A + C
 
 Customers who showed interest on an AI call, and agreed on the call to receive WhatsApp messages, get a WhatsApp
 template after a person clicks **Send template**. **Shadow** mode also runs the Full auto rules on every lead and logs
@@ -128,6 +128,10 @@ for word, after the customer shows interest. In English it is "May I send the de
 language has its own fixed line in `apps/api/src/domain/interestedLeads/consentQuestion.ts`. It defaults to empty,
 which means no agent changes at all: the same compiled flow and the same "unpublished changes" hash.
 
+The question is also added only while the Interested leads **mode is not Off**. An unreadable mode (no settings
+table or row, a database error) counts as Off. Changing the mode between Off and any other mode shows "unpublished
+changes" on the listed languages' agents; the question is added or removed on their next publish.
+
 - A listed language's agents show "unpublished changes" and get the question on their next publish.
 - Guided Call Flows are never changed.
 - Every line except English was written for this feature. Have a native speaker check it before listing the language.
@@ -242,3 +246,79 @@ deleted, a placeholder not mapped). A listing photo goes in as a link in a body 
    Copy an approved template as an industry copy for that listing and map `{{photo}}` to "Listing: photo link".
    WhatsApp Templates shows the original unchanged. Re-check status updates the approval. As an editor the tree
    and copies show without any buttons.
+
+## Call follow-ups Phase C: topic, matching, the WhatsApp send modal
+
+Migration **0056_call_followups_matching** adds nullable columns only, on this feature's own tables:
+`interested_leads` (topic, place and budget heard; industry id, how it matched, the call's AI agent and its client,
+the listing suggestions, the template copy and listing), `interested_leads_sends` (copy and listing),
+`whatsapp_contact_tags` (industry id) and `interested_leads_settings` (when the old template map was converted).
+`down.sql` drops exactly those; run it before 0055's down. There are no new environment variables.
+
+**Analysis.** The call analysis also reads the **topic** the customer asked about (KOT, HMS, "2BHK flat", …), the
+**place** and the **budget**, as said. They are optional, so an older answer without them still parses. The Leads
+table's Interest column shows "industry · topic".
+
+**Matching** (`apps/api/src/domain/callFollowups/matching.ts`, right after the analysis, before the contact is tagged;
+it never throws):
+
+1. Industry from the customer's **business name** (whole words against each industry's name and keywords). Else from
+   the **topic** and the AI's pick from the industry list. Else **none**: a company template is pre-selected and the
+   lead goes to **Needs review**. A tie between industries counts as no match. An industry outside the list is never
+   created.
+2. **Client** = the client linked to the AI agent that made the call (in the matched industry).
+3. Up to **3 listings** suggested from the place and budget (budget: within it, or at most 20 % above).
+4. The **template copy**: one made for the suggested listing, then one for the client, then one for the whole
+   industry, in the call's language. Copies are the **only** source. No usable copy for the industry and language →
+   Needs review; there is no fallback to the old map.
+
+**Settings' template map** is now read only. On the first worker tick (or the first time the Templates tab loads) it
+is converted **once** into industry copies named "<template> (from Settings)". Entries whose industry or template no
+longer exists are skipped and logged.
+
+**The WhatsApp button** (admins; it replaces "Send template") opens the send modal:
+
+- the match (industry and how, client, topic / place / budget);
+- the template copy and **one** listing (the suggestions first, marked ★);
+- the message exactly as it will be sent, with the listing's first photo as a link in the text.
+
+Industry copies may now map listing and client values without a fixed listing or client. The listing picked here and
+the matched client fill them.
+
+**Block rules.** Each is checked again on Send, and Meta's approval is asked fresh, not from the 5-minute cache. A
+blocked send answers 409 with `code`, a clear reason, and every block in `details.blocks`:
+
+| Code | When |
+| --- | --- |
+| `no_consent_evidence` | no saved evidence and no customer line ticked, or the customer said no on the call |
+| `suppressed` | this feature's opt-out list, the existing do-not-contact lists, an opted-out contact |
+| `no_template` | no template copy |
+| `duplicate_template` | the number already received (or is being sent) this template, from any feature |
+| `template_not_approved` | Meta does not approve it now, or could not be asked (the answer is saved on the copy) |
+| `template_changed` | the WhatsApp template changed or was deleted since it was copied, or has a header to fill |
+| `placeholder_missing` | a placeholder has no value (for example no listing picked, or the listing has no photo) |
+| `outside_window` | outside the sending hours |
+| `cap_reached` | today's messages from this feature reached the daily cap (lowered to Meta's messaging limit) |
+| `mode_off` / `not_sendable` | the mode is Off; the lead was already sent or tried twice |
+
+**Sending** goes through a **separate sender** (`callFollowups/sender.ts`). It writes the same rows the existing
+WhatsApp send path writes (one `whatsapp_send_batches` row, one QUEUED `whatsapp_sends` row in the send log) and hands
+the batch to the **same queue**. The existing worker sends the stored values through the same Meta sender, with Hard
+stop, the 131049 cooldown and delivery tracking. The existing send path and the low-level sender are unchanged.
+`interested_leads_sends` records who sent it, when, the copy and the listing. The old
+`POST /api/interested-leads/leads/:id/send` runs the same checks (a `templateId` sent to it is ignored).
+
+**Tags** now carry the industry id. After a rename, the contact-tag filter lists the industry once, under its new name,
+and finds the old tags too; old tags keep the name they were written with.
+
+**Shadow** judges the matched copy with the same checks (no send).
+
+### Verifying Phase C
+
+1. Run 0056 on a copy of the database; then run `down.sql` and 0056 again. Only the columns above appear and go.
+2. With Review first and a test number, make an AI call that names a business or topic of a configured industry, a
+   place and a budget. The lead shows the topic, the industry and the client of the call's agent. "WhatsApp" opens
+   the modal with the copy and the first suggestion pre-selected, and the preview shows the photo link.
+3. Try each block: no ticked line, a number on the opt-out list, the same template sent before, a not-approved
+   template, no listing, outside hours, cap 1. Each shows its reason and nothing is queued.
+4. Send one: WhatsApp's send log shows the message with the filled text; the lead shows the copy and who sent it.

@@ -1,8 +1,9 @@
 // WhatsApp follow-ups (/whatsapp-followups, /ta/whatsapp-followups, …; the old /interested-leads redirects here) —
 // admins and editors, one AI call language per page. PHASE 1 + 2a + Call follow-ups Phase A. Tabs:
 //   Leads             interested customers from that language's AI calls: contact, business, call date, interest
-//                     (industry + the topic asked, "-" until Phase C), template, status (New / Sent manually /
-//                     Sent automatically / Needs review), who sent it and when; consent evidence; "Send template" (admins);
+//                     (industry + the topic asked, from Phase C's analysis), template copy, status (New / Sent manually /
+//                     Sent automatically / Needs review), who sent it and when; consent evidence; "WhatsApp" (admins:
+//                     Phase C's send modal — template copy, one listing, preview, every block rule with its reason);
 //                     whether the lead was moved to WhatsApp Contacts (tagged "Interested: <field>"); "Approve"
 //                     (admins), "Add to opt-out" and "Wrong lead" (admins and editors)
 //   Needs review      no consent evidence, the analysis failed or could not tell (with the reason)
@@ -32,9 +33,9 @@ import {
   type ShadowFilters,
   type ShadowRow,
   type ShadowSummary,
-  type TemplateOption,
   type TranscriptLine,
 } from "../../lib/interestedLeads";
+import { FollowUpSendModal } from "../callFollowups/SendModal";
 import { TemplatesTab } from "../callFollowups/TemplatesTab";
 import { useConfirm } from "../confirm";
 import { PageHeader } from "../PageHeader";
@@ -171,7 +172,7 @@ function LeadsTab({ tab, config, language }: { tab: Exclude<Tab, "shadow" | "tem
                 {l.whatsappConsent === false ? <span className="text-crit">Said no to WhatsApp</span> : <Evidence consent={l.consent} />}
                 <div className="text-slate-550">Confidence: {l.confidence == null ? "—" : l.confidence.toFixed(2)}</div>
               </td>
-              <td className="px-4 py-2 text-xs">{l.templateName ?? l.mappedTemplateName ?? "—"}</td>
+              <td className="px-4 py-2 text-xs">{l.copyName ?? l.templateName ?? "—"}</td>
               <td className="px-4 py-2 text-xs">
                 <Badge tone={STATUS_TONE[l.status] ?? "neutral"}>{followUpStatus(l)}</Badge>
                 {l.result && l.status === "sent" ? <div className="mt-1 text-slate-550">{RESULT_LABEL[l.result]}</div> : null}
@@ -191,7 +192,7 @@ function LeadsTab({ tab, config, language }: { tab: Exclude<Tab, "shadow" | "tem
               <td className="whitespace-nowrap px-4 py-2 text-right">
                 {config.canEdit && ["new", "needs_review", "failed"].includes(l.status) && l.canRetry && config.mode !== "off" && l.whatsappConsent !== false ? (
                   <button type="button" className="btn-primary" onClick={() => setSending(l)}>
-                    Send template
+                    WhatsApp
                   </button>
                 ) : null}
                 {config.canEdit && ["new", "needs_review"].includes(l.status) && !l.qualifiedAt && !l.wrongLead && !l.suppressed && config.mode !== "off" && l.whatsappConsent !== false ? (
@@ -397,27 +398,19 @@ function FlagModal({ lead, kind, onClose }: { lead: Lead; kind: "opt-out" | "wro
   );
 }
 
+/** Phase C: the "WhatsApp" modal (components/callFollowups/SendModal), with this page's consent evidence / tick-boxes. */
 function SendModal({ lead, onClose }: { lead: Lead; onClose: () => void }) {
-  const qc = useQueryClient();
-  const toast = useToast();
   const needsLines = lead.consent.lines.length === 0;
-  const templates = useQuery({ queryKey: [...INTERESTED_LEADS_KEY, "templates"], queryFn: () => api<{ items: TemplateOption[] }>(`${INTERESTED_LEADS_API}/templates`), retry: false });
-  const [templateId, setTemplateId] = useState(lead.mappedTemplateId ?? lead.templateId ?? "");
   const [ticked, setTicked] = useState<number[]>([]);
   const [customerTicked, setCustomerTicked] = useState(false);
-  const send = useMutation({
-    mutationFn: () => api<Lead>(`${INTERESTED_LEADS_API}/leads/${lead.id}/send`, { method: "POST", json: { templateId: templateId || null, ...(needsLines ? { consentLines: ticked } : {}) }, notify: false }),
-    onSuccess: () => {
-      toast.success(`Queued for ${lead.customerName ?? lead.phone}`);
-      onClose();
-    },
-    onSettled: () => void qc.invalidateQueries({ queryKey: INTERESTED_LEADS_KEY }),
-  });
   return (
-    <Modal open onClose={onClose} title={`Send a WhatsApp template to ${lead.customerName ?? lead.phone}`}>
-      <div className="space-y-3 text-sm">
-        {lead.snippet ? <p className="rounded-md bg-surface-muted px-3 py-2 italic text-slate-600">“{lead.snippet}”</p> : null}
-        {needsLines ? (
+    <FollowUpSendModal
+      lead={lead}
+      onClose={onClose}
+      consentLines={needsLines ? ticked : undefined}
+      consentReady={!needsLines || customerTicked}
+      consent={
+        needsLines ? (
           <ConsentPicker
             leadId={lead.id}
             ticked={ticked}
@@ -430,31 +423,9 @@ function SendModal({ lead, onClose }: { lead: Lead; onClose: () => void }) {
           <div className="text-xs">
             <Evidence consent={lead.consent} />
           </div>
-        )}
-        <div>
-          <label className="label" htmlFor="il-send-template">
-            WhatsApp template
-          </label>
-          <select id="il-send-template" className="input" value={templateId} onChange={(e) => setTemplateId(e.target.value)}>
-            <option value="">Choose…</option>
-            {(templates.data?.items ?? []).map((t) => (
-              <option key={t.id} value={t.id} disabled={!t.approved}>
-                {t.name} ({t.languageCode}){t.approved ? "" : " — not approved in Meta"}
-              </option>
-            ))}
-          </select>
-        </div>
-        {send.error ? <ErrorNote error={send.error} /> : null}
-        <div className="flex justify-end gap-2">
-          <button type="button" className="btn-ghost" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="button" className="btn-primary" disabled={!templateId || (needsLines && !customerTicked) || send.isPending} onClick={() => send.mutate()}>
-            Send template
-          </button>
-        </div>
-      </div>
-    </Modal>
+        )
+      }
+    />
   );
 }
 

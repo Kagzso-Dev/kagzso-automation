@@ -136,3 +136,55 @@ export const splitList = (s: string) =>
 export function sourcesForScope(all: PlaceholderSource[], has: { industry: boolean; client: boolean; listing: boolean }) {
   return all.filter((s) => (s.value.startsWith("listing.") ? has.listing : s.value.startsWith("client.") ? has.client : s.value.startsWith("industry.") ? has.industry : true));
 }
+
+/* ------------------------------------------------------------------ Phase C: the manual WhatsApp send of one lead */
+
+export type BlockCode =
+  | "mode_off"
+  | "not_sendable"
+  | "no_consent_evidence"
+  | "suppressed"
+  | "no_template"
+  | "duplicate_template"
+  | "template_not_approved"
+  | "template_changed"
+  | "placeholder_missing"
+  | "outside_window"
+  | "cap_reached";
+
+export interface SendBlock {
+  code: BlockCode;
+  reason: string;
+}
+
+export interface SendOptions {
+  leadId: string;
+  language: string;
+  topic: string | null;
+  location: string | null;
+  budget: string | null;
+  matchedBy: "business" | "topic" | null;
+  industry: { id: string; name: string } | null;
+  client: { id: string; name: string } | null;
+  hasConsentEvidence: boolean;
+  copies: (TemplateCopy & { usable: boolean })[];
+  listings: { id: string; title: string; area: string | null; location: string | null; price: string | null; active: boolean; photoUrls: string[]; suggested: boolean }[];
+  /** The pre-selected copy and listing (the match and the first suggestion). */
+  copyId: string | null;
+  listingId: string | null;
+}
+
+export interface SendPreview {
+  copyId: string | null;
+  listingId: string | null;
+  body: string | null;
+  values: Record<string, string>;
+  missing: string[];
+  clientName: string | null;
+  industryName: string | null;
+  blocks: SendBlock[];
+  canSend: boolean;
+}
+
+/** A listing as one line in the picker: "2BHK Adyar — Adyar, Chennai — ₹95L". */
+export const listingLine = (l: { title: string; location: string | null; price: string | null }) => [l.title, l.location, l.price].filter(Boolean).join(" — ");

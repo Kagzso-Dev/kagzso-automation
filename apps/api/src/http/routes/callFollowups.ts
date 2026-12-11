@@ -15,12 +15,23 @@
 //   PATCH  /templates/:id                   ADMIN  (never the text: that is Meta's approved template)
 //   DELETE /templates/:id                   ADMIN  (the WhatsApp template is unchanged)
 //   POST   /templates/:id/recheck           ADMIN  ask Meta again for its approval and header
+//
+// Phase C (migration 0056) — the manual WhatsApp send of one interested lead:
+//   GET    /leads/:id/send-options          ADMIN  the copies for the call's language, the listings (suggested first),
+//                                                  the pre-selected copy and listing, the match
+//   POST   /leads/:id/preview               ADMIN  { copyId?, listingId?, consentLines? } the message as it will be sent
+//                                                  and every rule it breaks now (nothing is written)
+//   POST   /leads/:id/send                  ADMIN  { copyId?, listingId?, consentLines? } checks every rule again (Meta's
+//                                                  approval asked fresh) and queues ONE message; 409 + { code, blocks }
 
 import { Router, type NextFunction, type Request, type Response } from "express";
 import { rateLimit } from "express-rate-limit";
 import { z } from "zod";
 import { AI_CALL_LANGUAGES } from "@dispatch/shared";
 import * as catalog from "../../domain/callFollowups/catalog.js";
+import { convertTemplateMapOnce } from "../../domain/callFollowups/convert.js";
+import * as followUpSend from "../../domain/callFollowups/send.js";
+import { InterestedLeadsError } from "../../domain/interestedLeads/store.js";
 import { COPY_KINDS, PLACEHOLDER_SOURCES, SOURCE_LABEL } from "../../domain/callFollowups/rules.js";
 import { authRequired, requireRole } from "../middleware/auth.js";
 import { AppError, badRequest } from "../errors.js";
@@ -47,7 +58,10 @@ const safe =
     fn(req, res).catch((err) => {
       if (err instanceof catalog.CatalogError)
         return next(new AppError(err.status, err.message, err.status === 404 ? "not_found" : err.status === 409 ? "conflict" : "bad_request"));
+      if (err instanceof InterestedLeadsError)
+        return next(new AppError(err.status, err.message, err.status === 404 ? "not_found" : err.status === 409 ? "conflict" : err.status === 502 ? "queue_error" : "bad_request", err.details));
       if ((err as { code?: string })?.code === "P2021") return next(new AppError(503, "Call follow-ups tables are missing: run the database migration 0055_call_followups.", "migration_missing"));
+      if ((err as { code?: string })?.code === "P2022") return next(new AppError(503, "Call follow-ups columns are missing: run the database migration 0056_call_followups_matching.", "migration_missing"));
       next(err);
     });
 const parse = <S extends z.ZodTypeAny>(schema: S, body: unknown): z.output<S> => {
@@ -168,6 +182,7 @@ callFollowupsRouter.get(
   safe(async (req, res) => {
     const language = typeof req.query.language === "string" && req.query.language ? req.query.language : undefined;
     if (language && !(AI_CALL_LANGUAGES as readonly string[]).includes(language)) throw badRequest("Unknown language");
+    await convertTemplateMapOnce(); // Phase C: Settings' old map becomes copies, once (never throws)
     res.json({ items: await catalog.listCopies(language), sources });
   }),
 );
@@ -223,5 +238,38 @@ callFollowupsRouter.post(
   admin,
   safe(async (req, res) => {
     res.json(await catalog.recheckCopy(req.params.id, me(req)));
+  }),
+);
+
+/* ================================================================== Phase C: the manual WhatsApp send */
+
+const sendBody = z.object({
+  copyId: id.nullish(),
+  listingId: id.nullish(),
+  consentLines: z.array(z.number().int().min(0).max(100_000)).max(20).optional(),
+});
+
+callFollowupsRouter.get(
+  "/leads/:id/send-options",
+  read,
+  admin,
+  safe(async (req, res) => {
+    res.json(await followUpSend.sendOptions(req.params.id));
+  }),
+);
+callFollowupsRouter.post(
+  "/leads/:id/preview",
+  read,
+  admin,
+  safe(async (req, res) => {
+    res.json(await followUpSend.previewSend(req.params.id, parse(sendBody, req.body ?? {}), me(req)));
+  }),
+);
+callFollowupsRouter.post(
+  "/leads/:id/send",
+  write,
+  admin,
+  safe(async (req, res) => {
+    res.json(await followUpSend.sendFollowUp(req.params.id, parse(sendBody, req.body ?? {}), me(req)));
   }),
 );

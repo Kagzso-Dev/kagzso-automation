@@ -516,7 +516,9 @@ function CopyModal({ copy, language, catalog, sources, onClose }: { copy: Templa
   const industry = catalog.industries.find((i) => i.id === industryId);
   const client = industry?.clients.find((c) => c.id === clientId);
   const scoped = kind === "industry";
-  const options = sourcesForScope(sources, { industry: scoped && !!industryId, client: scoped && !!clientId, listing: scoped && !!listingId });
+  // Phase C: an industry copy may use listing / client values without a fixed one — the listing picked when sending and
+  // the client matched from the call's AI agent fill them (an empty one blocks that send).
+  const options = sourcesForScope(sources, { industry: scoped && !!industryId, client: scoped, listing: scoped });
   const unmapped = placeholders.filter((ph) => map[ph] && !options.some((o) => o.value === map[ph]));
   const scope = scoped ? { kind, industryId: industryId || null, clientId: clientId || null, listingId: listingId || null } : { kind, industryId: null, clientId: null, listingId: null };
   // Placeholders left on "automatic" get the API's default mapping (first_name, business_name, … by name).
