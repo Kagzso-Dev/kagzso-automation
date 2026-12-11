@@ -1,11 +1,15 @@
-// /interested-leads — admins and editors. PHASE 1 + 2a. Tabs:
-//   Leads             interested customers from AI calls with their consent evidence; "Send template" (admins);
+// WhatsApp follow-ups (/whatsapp-followups, /ta/whatsapp-followups, …; the old /interested-leads redirects here) —
+// admins and editors, one AI call language per page. PHASE 1 + 2a + Call follow-ups Phase A. Tabs:
+//   Leads             interested customers from that language's AI calls: contact, business, call date, interest
+//                     (industry + the topic asked, "-" until Phase C), template, status (New / Sent manually /
+//                     Sent automatically / Needs review), who sent it and when; consent evidence; "Send template" (admins);
 //                     whether the lead was moved to WhatsApp Contacts (tagged "Interested: <field>"); "Approve"
 //                     (admins), "Add to opt-out" and "Wrong lead" (admins and editors)
 //   Needs review      no consent evidence, the analysis failed or could not tell (with the reason)
 //   Shadow decisions  what Full auto WOULD have done with each lead (nothing was sent by it), next to what a person
 //                     did: counters, agreement, filters
 //   All
+//   Templates         Industry → Clients → Listings and the template copies (components/callFollowups/TemplatesTab)
 
 import { useState, type ReactNode } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -31,32 +35,43 @@ import {
   type TemplateOption,
   type TranscriptLine,
 } from "../../lib/interestedLeads";
+import { TemplatesTab } from "../callFollowups/TemplatesTab";
 import { useConfirm } from "../confirm";
 import { PageHeader } from "../PageHeader";
 import { useToast } from "../toast";
 import { Badge, EmptyState, ErrorNote, Modal, Spinner, Table, Tabs, type BadgeTone } from "../ui";
 
-type Tab = "leads" | "needs_review" | "shadow" | "all";
+type Tab = "leads" | "needs_review" | "shadow" | "all" | "templates";
 const TABS: { value: Tab; label: string }[] = [
   { value: "leads", label: "Leads" },
   { value: "needs_review", label: "Needs review" },
+  { value: "templates", label: "Templates" },
   { value: "shadow", label: "Shadow decisions" },
   { value: "all", label: "All" },
 ];
+
+/** The follow-up status shown in the Leads table (New / Sent manually / Sent automatically / Needs review, else the lead's own). */
+export function followUpStatus(l: Pick<Lead, "status" | "sentBy">): string {
+  if (l.status === "new") return "New";
+  if (l.status === "needs_review") return "Needs review";
+  if (l.status === "sent") return l.sentBy === "Full auto" ? "Sent automatically" : "Sent manually";
+  return STATUS_LABEL[l.status] ?? l.status;
+}
 
 const STATUS_TONE: Record<string, BadgeTone> = { new: "accent", needs_review: "warn", sending: "accent", sent: "ok", failed: "crit", not_interested: "neutral", dismissed: "neutral", analysing: "neutral" };
 const DECISION_TONE: Record<ShadowDecision, BadgeTone> = { would_send: "ok", would_queue: "accent", would_review: "warn" };
 const when = (d: string | null | undefined) => (d ? new Date(d).toLocaleString() : "—");
 
-export function InterestedLeadsPage() {
+export function InterestedLeadsPage({ language = "en" }: { language?: string }) {
   const config = useInterestedLeadsConfig();
   const [tab, setTab] = useState<Tab>("leads");
   if (config.isLoading) return <Spinner />;
   if (config.error) return <ErrorNote error={config.error} />;
   const c = config.data!;
+  const languageName = c.languages.find((l) => l.code === language)?.name ?? language;
   return (
     <div>
-      <PageHeader title="Interested leads" subtitle={`Customers who showed interest on an AI call. Mode: ${MODE_LABEL[c.effectiveMode]}.`} />
+      <PageHeader title={`WhatsApp follow-ups · ${languageName}`} subtitle={`Customers who showed interest on a ${languageName} AI call. Mode: ${MODE_LABEL[c.effectiveMode]}.`} />
       {c.mode === "off" ? (
         <p role="note" className="mb-4 rounded-lg border border-line bg-surface-muted px-3 py-2 text-sm text-slate-600">
           Interested leads is Off: no call is read and nothing is sent. {c.canEdit ? "Turn it on in Settings → Interested leads." : "An admin can turn it on in Settings."}
@@ -69,7 +84,13 @@ export function InterestedLeadsPage() {
       ) : null}
       <Tabs tabs={TABS} value={tab} onChange={setTab} idPrefix="il" ariaLabel="Interested leads" />
       <div id="il-panel" role="tabpanel" className="mt-4">
-        {tab === "shadow" ? <ShadowTab config={c} /> : <LeadsTab tab={tab} config={c} />}
+        {tab === "templates" ? (
+          <TemplatesTab language={language} languageName={languageName} canEdit={c.canEdit} />
+        ) : tab === "shadow" ? (
+          <ShadowTab config={c} language={language} />
+        ) : (
+          <LeadsTab key={language} tab={tab} config={c} language={language} />
+        )}
       </div>
     </div>
   );
@@ -97,7 +118,7 @@ function Evidence({ consent }: { consent: ConsentEvidence }) {
 
 /* ================================================================== leads */
 
-function LeadsTab({ tab, config }: { tab: Exclude<Tab, "shadow">; config: InterestedLeadsConfig }) {
+function LeadsTab({ tab, config, language }: { tab: Exclude<Tab, "shadow" | "templates">; config: InterestedLeadsConfig; language: string }) {
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
   const [sending, setSending] = useState<Lead | null>(null);
@@ -108,8 +129,11 @@ function LeadsTab({ tab, config }: { tab: Exclude<Tab, "shadow">; config: Intere
   const confirm = useConfirm();
   const pageSize = 25;
   const q = useQuery({
-    queryKey: [...INTERESTED_LEADS_KEY, "leads", tab, page, search],
-    queryFn: () => api<{ total: number; items: Lead[] }>(`${INTERESTED_LEADS_API}/leads?tab=${tab}&page=${page}&pageSize=${pageSize}${search ? `&search=${encodeURIComponent(search)}` : ""}`),
+    queryKey: [...INTERESTED_LEADS_KEY, "leads", tab, language, page, search],
+    queryFn: () =>
+      api<{ total: number; items: Lead[] }>(
+        `${INTERESTED_LEADS_API}/leads?tab=${tab}&language=${encodeURIComponent(language)}&page=${page}&pageSize=${pageSize}${search ? `&search=${encodeURIComponent(search)}` : ""}`,
+      ),
     placeholderData: keepPreviousData,
   });
   const dismiss = useMutation({
@@ -129,28 +153,40 @@ function LeadsTab({ tab, config }: { tab: Exclude<Tab, "shadow">; config: Intere
           {tab === "needs_review" ? "Leads without consent evidence, and failed analyses, show up here with the reason." : "Interested customers from AI calls show up here a few minutes after the call ends."}
         </EmptyState>
       ) : (
-        <Table head={["Customer", "Call", "Field / language", "Consent · confidence", "What showed interest", "Status", ""]}>
+        <Table head={["Contact", "Business", "Language", "Call", "Interest", "Template", "Status", "Sent by", ""]}>
           {d.items.map((l) => (
-            <tr key={l.id} className="border-b border-line/60 align-top">
+            <tr key={l.id} className="border-b border-line/60 align-top" data-testid="il-lead-row">
               <td className="px-4 py-2">
                 <div className="font-medium text-ink">{l.customerName ?? "—"}</div>
                 <div className="text-xs text-slate-550">{l.phone}</div>
               </td>
+              <td className="px-4 py-2 text-xs">{l.businessName ?? "—"}</td>
+              <td className="px-4 py-2 text-xs">{config.languages.find((x) => x.code === l.language)?.name ?? l.language}</td>
               <td className="whitespace-nowrap px-4 py-2 text-xs text-slate-600">{when(l.callDate)}</td>
-              <td className="px-4 py-2 text-xs">
-                <div>{l.field ?? "—"}</div>
-                <div className="text-slate-550">{config.languages.find((x) => x.code === l.language)?.name ?? l.language}</div>
-              </td>
               <td className="max-w-xs px-4 py-2 text-xs">
+                <div data-testid="il-interest">
+                  {l.field ?? "—"} · {l.topic ?? "-"}
+                </div>
+                {l.snippet ? <div className="italic text-slate-600">“{l.snippet}”</div> : null}
                 {l.whatsappConsent === false ? <span className="text-crit">Said no to WhatsApp</span> : <Evidence consent={l.consent} />}
                 <div className="text-slate-550">Confidence: {l.confidence == null ? "—" : l.confidence.toFixed(2)}</div>
               </td>
-              <td className="max-w-xs px-4 py-2 text-xs italic text-slate-600">{l.snippet ? `“${l.snippet}”` : "—"}</td>
+              <td className="px-4 py-2 text-xs">{l.templateName ?? l.mappedTemplateName ?? "—"}</td>
               <td className="px-4 py-2 text-xs">
-                <Badge tone={STATUS_TONE[l.status] ?? "neutral"}>{STATUS_LABEL[l.status] ?? l.status}</Badge>
+                <Badge tone={STATUS_TONE[l.status] ?? "neutral"}>{followUpStatus(l)}</Badge>
                 {l.result && l.status === "sent" ? <div className="mt-1 text-slate-550">{RESULT_LABEL[l.result]}</div> : null}
                 {l.reason ? <div className="mt-1 max-w-[16rem] text-slate-550">{l.reason}</div> : null}
                 <ContactState lead={l} />
+              </td>
+              <td className="px-4 py-2 text-xs">
+                {l.sentBy ? (
+                  <>
+                    <div>{l.sentBy}</div>
+                    <div className="text-slate-550">{when(l.sentByAt)}</div>
+                  </>
+                ) : (
+                  "—"
+                )}
               </td>
               <td className="whitespace-nowrap px-4 py-2 text-right">
                 {config.canEdit && ["new", "needs_review", "failed"].includes(l.status) && l.canRetry && config.mode !== "off" && l.whatsappConsent !== false ? (
@@ -426,8 +462,8 @@ function SendModal({ lead, onClose }: { lead: Lead; onClose: () => void }) {
 
 const EMPTY: ShadowFilters = { from: "", to: "", decision: "", field: "", language: "" };
 
-function ShadowTab({ config }: { config: InterestedLeadsConfig }) {
-  const [filters, setFilters] = useState<ShadowFilters>(EMPTY);
+function ShadowTab({ config, language }: { config: InterestedLeadsConfig; language: string }) {
+  const [filters, setFilters] = useState<ShadowFilters>({ ...EMPTY, language });
   const [page, setPage] = useState(1);
   const pageSize = 25;
   const q = useQuery({

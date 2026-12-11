@@ -34,7 +34,7 @@ import {
   consentLinesOf,
   effectiveCap,
   effectiveMode,
-  fieldsOf,
+  allowedFields,
   getSettings,
   latestSend,
   messagingLimit,
@@ -95,10 +95,12 @@ async function scanCalls(s: InterestedLeadSettings, now: Date): Promise<{ scanne
   let created = 0;
   const waOf = (phone: string) => normalizeWhatsAppPhone(phone, whatsappConfig.defaultCountryCode);
   const suppressed = await suppressedAmong(logs.map((l) => waOf(l.phone)));
+  const dnc = logs.length ? await doNotCallSet(now) : new Set<string>();
   for (const log of logs) {
     if (!looksInterested(log.outcome, log.insights)) continue;
     const wa = waOf(log.phone);
     if (wa && suppressed.has(wa)) continue; // on the opt-out list: never a lead
+    if (dnc.has(log.phone) || (wa && dnc.has(`+${wa}`))) continue; // on the do-not-contact / unsubscribe lists: never a lead
     try {
       const exists = await prisma.interestedLead.findUnique({ where: { callLogId: log.id }, select: { id: true } });
       if (exists) continue;
@@ -140,7 +142,7 @@ async function analysePending(now: Date): Promise<{ analysed: number; shadowDeci
   let shadowDecisions = 0;
   for (const lead of pending) {
     const s = await getSettings(); // fresh: a mode change or Stop all now applies to the next lead at once
-    const fields = fieldsOf(s);
+    const fields = await allowedFields(s);
     try {
       const log = await prisma.aiCallLog.findUnique({ where: { id: lead.callLogId }, select: { transcript: true, providerCallId: true, voiceCallId: true, endedAt: true } });
       const a = await analyseTranscript((p) => deps().generate(p), log?.transcript ?? null, fields, lead.language);
@@ -229,7 +231,7 @@ async function shadowDecide(leadId: string, s: InterestedLeadSettings, now: Date
     lead,
     consentEvidence: consentLinesOf(lead).length > 0,
     threshold: s.confidenceThreshold,
-    allowedFields: fieldsOf(s),
+    allowedFields: await allowedFields(s),
     templateId: template?.id ?? null,
     templateApproved: approved,
     templateProblem: template ? await templateProblem(lead, template) : null,

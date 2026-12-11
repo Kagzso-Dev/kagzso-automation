@@ -2014,3 +2014,79 @@ model WhatsAppContactTag {
   @@index([leadId])
   @@map("whatsapp_contact_tags")
 }
+
+// ---------------------------------------------------------------- call follow-ups (migration 0055)
+// "WhatsApp follow-ups" after AI calls. Its own catalogue: industries (the one list of interest fields, with keywords),
+// clients per industry (linked to AI agents), listings per client, and COPIES of WhatsApp templates. A copy only holds
+// the industry, client, listing and placeholder mapping: the message text is the Meta-approved template's, and editing
+// or deleting a copy never changes the WhatsApp template it came from (no foreign keys to whatsapp_templates).
+
+model FollowUpIndustry {
+  id             String   @id @default(cuid())
+  name           String   @unique @db.VarChar(60) // the tag reads "Interested: <name>"
+  keywords       Json? // string[]: words in the call that point to it (KOT, billing → Restaurant); unique across industries
+  createdByEmail String?  @db.VarChar(191)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@map("followup_industries")
+}
+
+model FollowUpClient {
+  id         String   @id @default(cuid())
+  industryId String   @db.VarChar(191)
+  name       String   @db.VarChar(160)
+  agentIds   Json? // string[]: ai_agents.id that call for this client
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([industryId, name])
+  @@index([industryId])
+  @@map("followup_clients")
+}
+
+model FollowUpListing {
+  id        String   @id @default(cuid())
+  clientId  String   @db.VarChar(191)
+  title     String   @db.VarChar(160)
+  area      String?  @db.VarChar(80)
+  location  String?  @db.VarChar(160)
+  price     String?  @db.VarChar(60)
+  details   String?  @db.VarChar(1000)
+  photoUrls Json? // string[] (https): the first goes into a body placeholder, never an image header
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([clientId, active])
+  @@map("followup_listings")
+}
+
+model FollowUpTemplateCopy {
+  id                String    @id @default(cuid())
+  name              String    @db.VarChar(120) // the label shown here
+  kind              String    @db.VarChar(16) // company (any business) | industry
+  industryId        String?   @db.VarChar(191) // required for kind industry
+  clientId          String?   @db.VarChar(191)
+  listingId         String?   @db.VarChar(191)
+  language          String    @db.VarChar(8) // the call language it is for (en, ta, …)
+  // Copied from the WhatsApp template (read only here):
+  sourceTemplateId  String    @db.VarChar(191) // whatsapp_templates.id (no foreign key)
+  metaTemplateName  String    @db.VarChar(512)
+  metaLanguageCode  String    @db.VarChar(16)
+  body              String    @db.Text // the approved text, for the preview; never editable
+  placeholders      Json // string[]: the template's variables, in order
+  headerType        String?   @db.VarChar(16) // IMAGE | VIDEO | DOCUMENT | LOCATION | TEXT (with a variable) | null
+  approvalAtCopy    String    @db.VarChar(16) // approved | not_approved | unchecked, when copied
+  approvalStatus    String    @db.VarChar(16) // the latest "re-check status"
+  approvalDetail    String?   @db.VarChar(300)
+  approvalCheckedAt DateTime?
+  placeholderMap    Json? // { placeholder: source }, sources in domain/callFollowups/rules.ts PLACEHOLDER_SOURCES
+  createdByEmail    String?   @db.VarChar(191)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([kind, industryId, language])
+  @@index([sourceTemplateId])
+  @@map("followup_template_copies")
+}

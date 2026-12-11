@@ -202,6 +202,8 @@ beforeEach(() => {
   fake.seed("whatsAppTemplate", { id: "tpl-web-ta", name: "Website details (Tamil)", providerTemplateName: "website_details_ta", languageCode: "ta" });
   fake.seed("whatsAppTemplate", { id: "tpl-crm", name: "CRM details", providerTemplateName: "crm_details", languageCode: "en" });
   fake.seed("aiCallRunFlow", { runId: "run-ta", flowVersion: { flow: { language: "ta" } } });
+  // The interest fields are the Call follow-ups industries (0055): made there, not in the settings body.
+  for (const name of SETTINGS.fields) fake.seed("followUpIndustry", { name });
 });
 afterEach(() => {
   // No network. No write to a call log, template or any other existing table — except cancelling a WhatsApp message
@@ -261,7 +263,7 @@ describe("modes and settings", () => {
         ["mode_changed", "off", "review_first", "admin@test"],
         ["mode_changed", "review_first", "shadow", "admin@test"],
         ["setting_changed", "confidenceThreshold: 0.85", "confidenceThreshold: 0.9", "admin@test"],
-        ["setting_changed", "interest fields", "interest fields", "admin@test"],
+        ["setting_changed", "templates", "templates", "admin@test"],
       ]),
     );
     expect(ev.every((e: any) => e.createdAt)).toBe(true);
@@ -494,7 +496,6 @@ describe("Shadow mode", () => {
   // One case per rule. Each: one interested call in Shadow; the decision and its reason; never sent.
   const ruleCases: [string, string, (phone: string) => void | Promise<void>, "would_review" | "would_queue", string, RegExp][] = [
     ["no consent evidence", "TX-FAKE", () => {}, "would_review", "no_consent_evidence", /No consent evidence/],
-    ["opt-out (do-not-contact list)", "TX-YES", (p) => void env.dnc.add(p), "would_review", "opted_out", /do-not-contact/],
     ["opt-out (WhatsApp contact unsubscribed)", "TX-YES", (p) => void fake.seed("whatsAppContact", { phone: p.slice(1), status: "UNSUBSCRIBED" }), "would_review", "opted_out", /unsubscribed/],
     ["duplicate template", "TX-YES", (p) => void fake.seed("whatsAppSend", { phone: p.slice(1), templateId: "tpl-web", status: "DELIVERED" }), "would_review", "duplicate_template", /Already received this template/],
     ["missing template", "TX-CRM", () => {}, "would_review", "no_template", /^no template$/],

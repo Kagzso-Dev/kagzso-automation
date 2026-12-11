@@ -31,7 +31,7 @@ import { InstagramAutomationPage } from "./pages/InstagramAutomation";
 import { MetaAdsAutomationPage } from "./pages/MetaAdsAutomation";
 import { GoogleAdsAutomationPage } from "./pages/GoogleAdsAutomation";
 import { LinkedInAssistantPage } from "./pages/LinkedInAssistant";
-import { InterestedLeadsPage } from "./pages/InterestedLeads";
+import { WhatsAppFollowUpsPage } from "./pages/WhatsAppFollowUps";
 import { MetaInsightsAutomationPage } from "./pages/MetaInsightsAutomation";
 import { canSeePath } from "./lib/navAccess";
 import type { ReactNode } from "react";
@@ -88,7 +88,9 @@ export function App() {
         <Route path="/whatsapp-contacts" element={<WhatsAppContactsPage />} />
         <Route path="/whatsapp-templates" element={<RoleRoute path="/whatsapp-templates"><WhatsAppTemplatesPage /></RoleRoute>} />
         <Route path="/whatsapp-inbox" element={<WhatsAppInboxPage />} />
-        <Route path="/interested-leads" element={<InterestedLeadsPage />} /> {/* Interested leads (migration 0053): admins + editors */}
+        <Route path="/interested-leads" element={<Navigate to="/whatsapp-followups" replace />} /> {/* the old Interested leads page: now WhatsApp follow-ups */}
+        <Route path="/whatsapp-followups" element={<WhatsAppFollowUpsPage />} /> {/* Call follow-ups (migrations 0053-0055): admins + editors */}
+        <Route path="/:lang/whatsapp-followups" element={<LanguageRoute><WhatsAppFollowUpsPage /></LanguageRoute>} />
         <Route path="/lists" element={<ListsPage />} />
         <Route path="/lists/:id" element={<ListDetailPage />} />
         <Route path="/templates" element={<RoleRoute path="/templates"><TemplatesPage /></RoleRoute>} />

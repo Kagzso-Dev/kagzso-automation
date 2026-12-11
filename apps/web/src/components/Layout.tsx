@@ -11,7 +11,8 @@ import { AUTOMATION_NAV_GROUP, useAutomationState, withAutomationGroup } from ".
 import { useMetaAdsPage, withMetaAdsItem } from "../lib/metaAdsPage";
 import { useGoogleAds, withGoogleAdsItem } from "../lib/googleAds";
 import { useLinkedInAssistant, withLinkedInAssistantItem } from "../lib/linkedinAssistant";
-import { interestedLeadsVisible, useInterestedLeadsConfig, withInterestedLeadsItem } from "../lib/interestedLeads";
+import { withFollowUpItems } from "../lib/callFollowups";
+import { useInterestedLeadsConfig } from "../lib/interestedLeads";
 import { BrandIcon, type Brand } from "./automation/BrandIcons";
 import { aiCallLanguagePath, splitAiCallLanguagePath, type AiCallLanguageInfo, type HideableNavItem } from "@dispatch/shared";
 import { Icon, type IconName } from "./icons";
@@ -27,6 +28,9 @@ type NavEntry = {
   hideKey?: HideableNavItem;
   /** Automation items only (ENABLE_AUTOMATION): the LinkedIn / Instagram mark instead of `icon`. */
   brand?: Brand;
+  /** Shown but not a link (Call follow-ups: "Email follow-ups"), with a short note such as "Coming soon". */
+  disabled?: boolean;
+  note?: string;
 };
 
 type NavGroup = {
@@ -257,8 +261,10 @@ export function Layout({ children }: { children: ReactNode }) {
   // "Google Ads" in that section: admins only, while ENABLE_GOOGLE_ADS is on (its own config endpoint).
   const showGoogleAds = useGoogleAds(showAutomation && user?.role === "ADMIN").enabled;
   const showLiAssistant = useLinkedInAssistant(showAutomation && user?.role === "ADMIN").enabled;
-  // "Interested leads" at the end of the WhatsApp section: once its mode (Settings) is not Off, or it has leads.
-  const showInterestedLeads = interestedLeadsVisible(useInterestedLeadsConfig(!!user).data);
+  // Call follow-ups: "WhatsApp follow-ups" and "Email follow-ups" (Coming soon) at the end of every Calls section, while
+  // AI calls are on and the API has the feature (its config answers; the mode itself is set in Settings).
+  const followUpsConfig = useInterestedLeadsConfig(!!user && !!aiCalls.data?.enabled).data;
+  const showFollowUps = !!aiCalls.data?.enabled && !!followUpsConfig;
   // Optional items an admin hid in Settings → Sidebar menu (workspace-wide).
   const hidden = new Set<string>(useSidebarHiddenItems());
   // Unread customer messages on the "WhatsApp Inbox" item (admins only; polls while the tab is
@@ -269,7 +275,7 @@ export function Layout({ children }: { children: ReactNode }) {
   useDocumentTitle(appName);
   const groups = navForRole(
     withAutomationGroup(
-      withLanguageGroups(withInterestedLeadsItem(withUploadHistory(NAV_GROUPS, showUploadHistory), showInterestedLeads), aiCalls.data?.languages ?? []),
+      withLanguageGroups(withFollowUpItems(withUploadHistory(NAV_GROUPS, showUploadHistory), showFollowUps), aiCalls.data?.languages ?? []),
       showAutomation,
       withLinkedInAssistantItem(withGoogleAdsItem(withMetaAdsItem(AUTOMATION_NAV_GROUP, showMetaAds), showGoogleAds), showLiAssistant),
     ).map((g) => ({
@@ -428,6 +434,20 @@ export function Layout({ children }: { children: ReactNode }) {
               <ul className="flex flex-col gap-0.5">
                 {g.items.map((n) => {
                   const SidebarIcon = sidebarIcons[n.label];
+                  if (n.disabled)
+                    return (
+                      <li key={n.to}>
+                        <span
+                          aria-disabled="true"
+                          title={collapsed ? `${n.label} (${n.note ?? "not available"})` : n.note}
+                          className={cx("nav-link cursor-not-allowed opacity-60", collapsed && "md:justify-center md:px-0")}
+                        >
+                          <Icon name={n.icon} size={18} className="shrink-0" />
+                          <span className={cx("nav-label truncate", collapsed && "md:hidden")}>{n.label}</span>
+                          {n.note ? <span className={cx("ml-auto text-[10px] uppercase tracking-wide text-slate-550", collapsed && "md:hidden")}>{n.note}</span> : null}
+                        </span>
+                      </li>
+                    );
                   return (
                   <li key={n.to}>
                     <NavLink

@@ -104,7 +104,7 @@ const settingsBody = z.object({
   startTime: z.string().max(5),
   endTime: z.string().max(5),
   timezone: z.string().min(1).max(64),
-  fields: z.array(z.string().max(200)).max(50),
+  fields: z.array(z.string().max(200)).max(50).optional(), // ignored: the industries are the fields (Call follow-ups)
   templateMap: z.record(z.string().max(200), z.record(z.string().max(8), z.string().max(191))),
   optOutPausePct: z.number(),
   failurePauseCount: z.number(),
@@ -158,7 +158,9 @@ interestedLeadsRouter.get(
   safe(async (req, res) => {
     const tab = String(req.query.tab ?? "leads");
     if (!(tab in store.LEAD_TABS)) throw badRequest("tab must be leads, needs_review or all");
-    res.json(await store.listLeads({ tab: tab as store.LeadTab, search: str(req.query.search), ...paging(req.query) }));
+    const language = str(req.query.language, 8);
+    if (language && !languages.some((l) => l.code === language)) throw badRequest("Unknown language");
+    res.json(await store.listLeads({ tab: tab as store.LeadTab, search: str(req.query.search), language, ...paging(req.query) }));
   }),
 );
 

@@ -1,4 +1,4 @@
-# Interested leads (Interested customer → WhatsApp) — Phase 1 + 2a
+# Interested leads (Interested customer → WhatsApp) — Phase 1 + 2a, Call follow-ups Phase A
 
 Customers who showed interest on an AI call, and agreed on the call to receive WhatsApp messages, get a WhatsApp
 template after a person clicks **Send template**. **Shadow** mode also runs the Full auto rules on every lead and logs
@@ -192,3 +192,53 @@ Calls, agents (unless `INTERESTED_LEADS_CONSENT_QUESTION` is set), voices, Whats
 behave as before in every mode. WhatsApp Contacts changes only by new contacts for qualified leads' new numbers, the tag
 badges and the tag filter; existing contacts, imports and sending are unchanged. This feature sends only through the
 existing WhatsApp queue after a person's click.
+
+## Call follow-ups Phase A: WhatsApp follow-ups, industries, clients, listings, template copies
+
+Migration **0055_call_followups** (four new tables; `down.sql` drops them — run it before 0054's / 0053's down). No new
+environment variables. Nothing in Phase A sends anything or touches a call.
+
+**Menu.** "Interested leads" under WhatsApp is gone. Every Calls section (Calls · English, Calls · Tamil, …) ends with
+**WhatsApp follow-ups** (`/whatsapp-followups`, `/ta/whatsapp-followups`, …: that language's leads only) and a disabled
+**Email follow-ups — Coming soon**. They show while AI calls are on and the API has the feature. The old
+`/interested-leads` address redirects to `/whatsapp-followups`. Admins and editors (editors view only).
+
+**WhatsApp follow-ups page.** Tabs Leads / Needs review / **Templates** / Shadow decisions / All. Leads columns:
+contact, business name (from the Voicecall contact), language, call date and time, interest (industry · topic — the
+topic shows "-" until Phase C), template, status (**New / Sent manually / Sent automatically / Needs review**, else the
+lead's own status), who or what sent it and when. Consent evidence, Approve, Send template, Add to opt-out and Wrong
+lead work as in Phase 1 / 2a.
+
+**Industries replace "Interest fields".** The Industry list is the only list: the AI picks one, the tag reads
+"Interested: Restaurant", and Settings → Interested leads shows it read-only with a link to the Templates tab. 0055
+copies the existing interest fields into industries (trimmed; duplicates in another case and blanks dropped); the old
+`fields` column is kept untouched for rollback (and used if 0055 has not run). Renaming an industry moves its entry in
+the template-per-industry map; deleting removes it. Existing leads and "Interested: …" tags keep the old name.
+Each industry has its own keywords (one keyword belongs to one industry).
+
+**Templates tab (admins edit).** An expandable tree **Industry → Clients → Listings** with counts and add / edit /
+delete. A client has a name and its AI agent(s); a listing has title, area, location, price, details, photo links
+(https only) and Active. Deleting an industry takes its clients and listings; anything a template copy uses can't be
+deleted until that copy changes.
+
+**Template copies.** "Copy a WhatsApp template" (only templates with a Meta name) makes a **company** or **industry**
+copy that stores the source template id, Meta name and language, the body and placeholders, the header type and the
+approval at copy time. It adds the industry / client / listing and the **placeholder mapping** (contact first / last /
+full name, business, phone; listing title, area, location, price, details, photo link; client name; industry name),
+checked against the template's placeholders. The message text can't be edited: new wording needs a new Meta-approved
+template. Editing or deleting a copy never writes the WhatsApp template. **Re-check status** asks Meta again. A copy
+lists why it can't be sent yet (not approved / not checked, a header that needs a parameter, the original changed or
+deleted, a placeholder not mapped). A listing photo goes in as a link in a body placeholder, never an image header.
+
+**Do-not-contact numbers** (the existing DNC lists) no longer even get a lead.
+
+### Verifying Phase A
+
+1. Run 0055 on a copy of the database first: `followup_industries` has one row per old interest field;
+   `interested_leads`, `whatsapp_contact_tags` and `interested_leads_settings` are unchanged.
+2. Sidebar: each Calls section ends with WhatsApp follow-ups and a greyed Email follow-ups (Coming soon); WhatsApp's
+   section is as before; `/interested-leads` lands on `/whatsapp-followups`.
+3. Templates tab as admin: add an industry with keywords, a client linked to an agent, a listing with one https photo.
+   Copy an approved template as an industry copy for that listing and map `{{photo}}` to "Listing: photo link".
+   WhatsApp Templates shows the original unchanged. Re-check status updates the approval. As an editor the tree
+   and copies show without any buttons.

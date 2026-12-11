@@ -138,6 +138,7 @@ const SETTINGS = {
   shadowMinDecisions: 50,
 };
 async function setup(mode: "review_first" | "shadow" = "review_first") {
+  for (const name of SETTINGS.fields) fake.seed("followUpIndustry", { name }); // the industries are the fields (0055)
   expect((await call("PUT", `${B}/settings`, "ADMIN", SETTINGS)).status).toBe(200);
   expect((await call("PUT", `${B}/mode`, "ADMIN", { mode })).status).toBe(200);
 }
@@ -280,7 +281,7 @@ describe("move to WhatsApp Contacts", () => {
     expect(leadOf("+919876500006")).toMatchObject({ status: "sending", qualifiedBy: "person", contactResult: "created" });
   });
 
-  it("never adds anyone on the do-not-contact lists or already opted out", async () => {
+  it("never adds anyone on the do-not-contact lists (no lead at all) or already opted out", async () => {
     await setup();
     env.dnc = new Set(["+919876500007"]);
     fake.seed("whatsAppContact", { phone: "919876500008", firstName: "Gone", status: "UNSUBSCRIBED" });
@@ -288,7 +289,7 @@ describe("move to WhatsApp Contacts", () => {
     await calls({ phone: "+919876500007", tx: "TX-YES" }, { phone: "+919876500008", tx: "TX-YES" }, { phone: "+919876500009", tx: "TX-YES" });
     expect(contactsOf("919876500007")).toEqual([]);
     expect(fake.tables.whatsAppContactTag).toEqual([]);
-    expect(leadOf("+919876500007")).toMatchObject({ contactResult: "skipped", contactNote: "On a do-not-contact / unsubscribe list" });
+    expect(leadsOf("+919876500007")).toEqual([]); // the do-not-contact lists: never even a lead (Phase A)
     expect(leadOf("+919876500008")).toMatchObject({ contactResult: "skipped", contactNote: "WhatsApp contact is unsubscribed (opted out)" });
     expect(leadOf("+919876500009")).toMatchObject({ contactResult: "skipped", contactNote: "WhatsApp contact is blocked (opted out)" });
     expect(fake.tables.whatsAppContact.find((c) => c.phone === "919876500008")).toMatchObject({ status: "UNSUBSCRIBED", firstName: "Gone" });

@@ -58,6 +58,7 @@ import { metaInsightsRouter } from "./routes/metaInsights.js";
 import { linkedinInboxRouter } from "./routes/linkedinInbox.js";
 import { linkedinAssistantRouter } from "./routes/linkedinAssistant.js";
 import { interestedLeadsRouter } from "./routes/interestedLeads.js";
+import { callFollowupsRouter } from "./routes/callFollowups.js";
 import { linkedinInboxTabRouter } from "./routes/linkedinInboxTab.js";
 
 export function createApp() {
@@ -147,6 +148,7 @@ export function createApp() {
   app.use("/api/automation/linkedin-assistant", linkedinAssistantRouter); // 404 unless ENABLE_AUTOMATION + LINKEDIN_OUTREACH_ASSISTANT_ENABLED
   app.use("/api/automation/linkedin-inbox-tab", linkedinInboxTabRouter); // UI-only: LINKEDIN_INBOX_TAB_VISIBLE (default true)
   app.use("/api/interested-leads", interestedLeadsRouter); // Interested leads (migration 0053): Off by default (Settings); Full auto only with INTERESTED_LEADS_FULL_AUTO_ENABLED
+  app.use("/api/call-followups", callFollowupsRouter); // Call follow-ups catalogue (migration 0055): industries, clients, listings, template copies
   app.use("/api/automation", automationRouter); // LinkedIn + Instagram Automation (migration 0041); every endpoint 404 unless ENABLE_AUTOMATION
   app.use("/api", callCostByFlowRouter);
   app.use("/api", statsRouter);

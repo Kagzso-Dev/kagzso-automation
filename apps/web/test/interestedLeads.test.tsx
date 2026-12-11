@@ -8,7 +8,6 @@ import { ToastProvider } from "../src/components/toast";
 import { InterestedLeadsSection } from "../src/components/interestedLeads/InterestedLeadsSection";
 import { InterestedLeadsPage } from "../src/components/interestedLeads/InterestedLeadsPage";
 import { ContactTagBadges, ContactTagFilter } from "../src/components/interestedLeads/ContactTags";
-import { INTERESTED_LEADS_NAV_ITEM, interestedLeadsVisible, withInterestedLeadsItem } from "../src/lib/interestedLeads";
 
 // Interested leads UI, PHASE 1 + 2a. lib/api is mocked (only /api/interested-leads/* answers):
 //   - Settings: Off by default; Off / Review first / Shadow; Full auto shown but disabled (Phase 2) with what it will
@@ -16,7 +15,7 @@ import { INTERESTED_LEADS_NAV_ITEM, interestedLeadsVisible, withInterestedLeadsI
 //     WhatsApp messaging limit beside the cap; the change log; an editor sees no Settings section
 //   - the page: consent evidence per lead; Send template with saved evidence sends at once, without evidence needs a
 //     customer line ticked from the transcript; Shadow decisions with counters and the person's action
-//   - the menu item only once the mode is not Off (or there are leads)
+//   - (the menu: Call follow-ups Phase A moved it under each Calls section — test/callFollowups.test.tsx)
 //   - Phase 2a: the measured false-positive and opt-out rates; whether a lead went to WhatsApp Contacts; Approve
 //     (admins), Add to opt-out and Wrong lead (admins and editors); the WhatsApp Contacts tag badges and filter
 
@@ -324,19 +323,6 @@ describe("Interested leads page", () => {
     expect(within(row).getByText("Disagrees")).toBeTruthy();
     expect(screen.getByTestId("il-shadow-progress").textContent).toMatch(/2\.5 of 7 days, 1 of 50 decisions/);
     expect(writes()).toEqual([]);
-  });
-});
-
-describe("menu item", () => {
-  const groups = [{ label: "WhatsApp", items: [{ to: "/whatsapp-contacts" }] }, { label: "Calls", items: [] }];
-  it("only once the mode is not Off, or there are leads", () => {
-    expect(interestedLeadsVisible({ mode: "off", hasLeads: false })).toBe(false);
-    expect(interestedLeadsVisible({ mode: "review_first", hasLeads: false })).toBe(true);
-    expect(interestedLeadsVisible({ mode: "shadow", hasLeads: false })).toBe(true);
-    expect(interestedLeadsVisible({ mode: "off", hasLeads: true })).toBe(true);
-    expect(interestedLeadsVisible({} as never)).toBe(false);
-    expect(withInterestedLeadsItem(groups, false)).toBe(groups);
-    expect(withInterestedLeadsItem(groups, true)[0].items.at(-1)).toEqual(INTERESTED_LEADS_NAV_ITEM);
   });
 });
 

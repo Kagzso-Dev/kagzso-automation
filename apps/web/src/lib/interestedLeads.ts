@@ -1,13 +1,15 @@
 // Interested leads (Interested customer → WhatsApp; migrations 0053 + 0054). PHASE 1 + 2a. Settings → Interested leads
 // (admins): Off (default) / Review first / Shadow / Full auto (shown, not available until Phase 2b), the kill switch,
-// the change log, the measured false-positive and opt-out rates. The page /interested-leads (admins and editors): Leads,
+// the change log, the measured false-positive and opt-out rates. The page WhatsApp follow-ups (/whatsapp-followups and
+// /<lang>/whatsapp-followups, lib/callFollowups; the old /interested-leads redirects there; admins and editors): Leads,
 // Needs review, Shadow decisions, All; Approve (admins), Add to opt-out and Wrong lead (admins and editors). WhatsApp
 // Contacts: "Interested: <field>" tag badges and a tag filter (components/interestedLeads/ContactTags.tsx).
 
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 
-export const INTERESTED_LEADS_PATH = "/interested-leads";
+/** The page (Call follow-ups Phase A: "WhatsApp follow-ups"; /interested-leads redirects here). */
+export const INTERESTED_LEADS_PATH = "/whatsapp-followups";
 export const INTERESTED_LEADS_API = "/api/interested-leads";
 export const INTERESTED_LEADS_KEY = ["interested-leads"] as const;
 
@@ -54,17 +56,6 @@ export function useInterestedLeadsConfig(enabled = true) {
   });
 }
 
-/** The page is in the menu once the feature is on (or has leads to look at). */
-export const interestedLeadsVisible = (c: Pick<InterestedLeadsConfig, "mode" | "hasLeads"> | null | undefined) =>
-  !!c && (c.mode === "review_first" || c.mode === "shadow" || c.mode === "full_auto" || c.hasLeads === true);
-
-export const INTERESTED_LEADS_NAV_ITEM = { to: INTERESTED_LEADS_PATH, label: "Interested leads", icon: "whatsapp" as const };
-
-/** On: "Interested leads" goes at the end of the WhatsApp section. Off: the groups untouched. */
-export function withInterestedLeadsItem<G extends { label: string; items: readonly object[] }>(groups: G[], on: boolean): G[] {
-  if (!on) return groups;
-  return groups.map((g) => (g.label === "WhatsApp" ? ({ ...g, items: [...g.items, INTERESTED_LEADS_NAV_ITEM] } as G) : g));
-}
 
 export interface ShadowProgress {
   ready: boolean;
@@ -181,6 +172,13 @@ export interface Lead {
   wrongLead: { at: string; byEmail: string | null } | null;
   /** On the opt-out list, and why (null = not listed). */
   suppressed: SuppressionReason | null;
+  // Call follow-ups Phase A
+  businessName?: string | null;
+  /** The topic asked (KOT, HMS, …): null until Phase C. */
+  topic?: string | null;
+  /** "Full auto" or the person's email, for the last send. */
+  sentBy?: string | null;
+  sentByAt?: string | null;
   createdAt: string;
 }
 

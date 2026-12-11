@@ -1,4 +1,4 @@
-// In-memory Prisma for Interested leads (migrations 0053 + 0054, Phase 1 + 2a) — enough of Prisma's API for domain/interestedLeads/* and
+// In-memory Prisma for Interested leads + Call follow-ups (migrations 0053, 0054, 0055) — enough of Prisma's API for domain/interestedLeads/* and
 // routes/interestedLeads.ts. It also holds the existing tables the feature reads (call logs, WhatsApp templates /
 // contacts / inbound messages / sends / batches). Every write is recorded in `fake.writes` ("model.op") so a test can
 // assert the feature never writes a table it must only read. `fake.missing = true` makes the feature's own tables fail
@@ -72,6 +72,12 @@ const DEFAULTS: Record<string, () => Row> = {
   // Phase 2a (0054)
   interestedLeadSuppression: () => ({ leadId: null, note: null, addedByEmail: null, addedAt: new Date() }),
   whatsAppContactTag: () => ({ kind: "interested", field: null, callDate: null, callLanguage: null, sourceCallId: null, leadId: null, createdByEmail: null }),
+  // Call follow-ups (0055)
+  followUpIndustry: () => ({ keywords: null, createdByEmail: null }),
+  followUpClient: () => ({ agentIds: null }),
+  followUpListing: () => ({ area: null, location: null, price: null, details: null, photoUrls: null, active: true }),
+  followUpTemplateCopy: () => ({ industryId: null, clientId: null, listingId: null, headerType: null, approvalDetail: null, approvalCheckedAt: null, placeholderMap: null, createdByEmail: null }),
+  aiAgent: () => ({ language: "en", name: "Agent" }),
   // Existing tables (read by the feature; only the WhatsApp send path — the fake createSendBatch — writes them).
   aiCallLog: () => ({ customerName: null, outcome: null, insights: null, transcript: null, providerCallId: null, voiceCallId: null, startedAt: null, endedAt: null, status: "COMPLETED" }),
   aiCallRunFlow: () => ({}),
@@ -82,15 +88,42 @@ const DEFAULTS: Record<string, () => Row> = {
   whatsAppSendBatch: () => ({ status: "RUNNING", nextItemAt: null }),
   whatsAppSend: () => ({ batchId: null, whatsappContactId: null, templateId: null, name: null, businessName: null, body: "", status: "QUEUED", error: null, errorCode: null, sentAt: null, deliveredAt: null, readAt: null, failedAt: null }),
 };
-const OWN = new Set(["interestedLeadSettings", "interestedLead", "interestedLeadSend", "interestedLeadShadow", "interestedLeadEvent", "interestedLeadSuppression", "whatsAppContactTag"]);
+const OWN = new Set([
+  "interestedLeadSettings",
+  "interestedLead",
+  "interestedLeadSend",
+  "interestedLeadShadow",
+  "interestedLeadEvent",
+  "interestedLeadSuppression",
+  "whatsAppContactTag",
+  "followUpIndustry",
+  "followUpClient",
+  "followUpListing",
+  "followUpTemplateCopy",
+]);
 const UNIQUE: Record<string, string[]> = {
   interestedLead: ["callLogId"],
   interestedLeadShadow: ["leadId"],
   interestedLeadSuppression: ["phone"],
   whatsAppContactTag: ["contactId", "label"],
   whatsAppContact: ["phone"],
+  followUpIndustry: ["name"],
+  followUpClient: ["industryId", "name"],
 };
-const HAS_UPDATED_AT = new Set(["interestedLeadSettings", "interestedLead", "interestedLeadSend", "whatsAppSend", "whatsAppSendBatch", "aiCallLog", "whatsAppContactTag", "whatsAppContact"]);
+const HAS_UPDATED_AT = new Set([
+  "interestedLeadSettings",
+  "interestedLead",
+  "interestedLeadSend",
+  "whatsAppSend",
+  "whatsAppSendBatch",
+  "aiCallLog",
+  "whatsAppContactTag",
+  "whatsAppContact",
+  "followUpIndustry",
+  "followUpClient",
+  "followUpListing",
+  "followUpTemplateCopy",
+]);
 
 export const fake = {
   tables: Object.fromEntries(Object.keys(DEFAULTS).map((k) => [k, [] as Row[]])) as Record<string, Row[]>,

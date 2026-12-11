@@ -1,0 +1,138 @@
+// Call follow-ups, Phase A (migration 0055). "WhatsApp follow-ups" under every Calls section (/whatsapp-followups,
+// /ta/whatsapp-followups, …): the Interested leads of that language's calls, plus the Templates tab — the catalogue
+// Industry → Clients → Listings and the template COPIES (company or industry). A copy never changes the WhatsApp
+// template it came from, and its message text can't be edited. "Email follow-ups" is a disabled "Coming soon" item.
+
+import { useQuery } from "@tanstack/react-query";
+import { api } from "./api";
+
+export const FOLLOWUPS_PATH = "/whatsapp-followups";
+export const EMAIL_FOLLOWUPS_PATH = "/email-followups"; // no page yet: the menu item is disabled ("Coming soon")
+export const CALL_FOLLOWUPS_API = "/api/call-followups";
+export const CALL_FOLLOWUPS_KEY = ["call-followups"] as const;
+
+/** Added to the Calls items, after "AI Agents" (each language section gets its own copy, with its language's path). */
+export const FOLLOWUP_NAV_ITEMS = [
+  { to: FOLLOWUPS_PATH, label: "WhatsApp follow-ups", icon: "whatsapp" as const },
+  { to: EMAIL_FOLLOWUPS_PATH, label: "Email follow-ups", icon: "mail" as const, disabled: true, note: "Coming soon" },
+];
+
+/** Puts the follow-up items at the end of the "Calls" section. Every other section and item is unchanged. */
+export function withFollowUpItems<G extends { label: string; items: readonly object[] }>(groups: G[], on: boolean): G[] {
+  if (!on) return groups;
+  return groups.map((g) => (g.label === "Calls" ? ({ ...g, items: [...g.items, ...FOLLOWUP_NAV_ITEMS] } as G) : g));
+}
+
+export type CopyKind = "company" | "industry";
+export type Approval = "approved" | "not_approved" | "unchecked";
+export const APPROVAL_LABEL: Record<Approval, string> = { approved: "Approved", not_approved: "Not approved", unchecked: "Not checked" };
+
+export interface Listing {
+  id: string;
+  clientId: string;
+  title: string;
+  area: string | null;
+  location: string | null;
+  price: string | null;
+  details: string | null;
+  photoUrls: string[];
+  active: boolean;
+}
+
+export interface Client {
+  id: string;
+  industryId: string;
+  name: string;
+  agentIds: string[];
+  agents: { id: string; name: string; language: string }[];
+  counts: { listings: number; activeListings: number };
+  listings: Listing[];
+}
+
+export interface Industry {
+  id: string;
+  name: string;
+  keywords: string[];
+  counts: { clients: number; listings: number; templates: number };
+  clients: Client[];
+}
+
+export interface Catalog {
+  industries: Industry[];
+  companyTemplates: number;
+  agents: { id: string; name: string; language: string }[];
+}
+
+export interface TemplateCopy {
+  id: string;
+  name: string;
+  kind: CopyKind;
+  industryId: string | null;
+  clientId: string | null;
+  listingId: string | null;
+  language: string;
+  sourceTemplateId: string;
+  sourceTemplateName: string | null;
+  sourceState: "same" | "changed" | "deleted";
+  metaTemplateName: string;
+  metaLanguageCode: string;
+  body: string;
+  placeholders: string[];
+  placeholderMap: Record<string, string>;
+  headerType: string | null;
+  approvalAtCopy: Approval;
+  approvalStatus: Approval;
+  approvalDetail: string | null;
+  approvalCheckedAt: string | null;
+  ready: boolean;
+  problems: string[];
+  createdByEmail: string | null;
+  updatedAt: string;
+}
+
+export interface SourceTemplate {
+  id: string;
+  name: string;
+  languageCode: string;
+  providerTemplateName: string | null;
+  variables: string[];
+  callLanguage: string | null;
+}
+
+export interface PlaceholderSource {
+  value: string;
+  label: string;
+}
+
+export function useCatalog() {
+  return useQuery({ queryKey: [...CALL_FOLLOWUPS_KEY, "catalog"], queryFn: () => api<Catalog>(`${CALL_FOLLOWUPS_API}/catalog`), retry: false });
+}
+
+export function useTemplateCopies(language: string) {
+  return useQuery({
+    queryKey: [...CALL_FOLLOWUPS_KEY, "templates", language],
+    queryFn: () => api<{ items: TemplateCopy[]; sources: PlaceholderSource[] }>(`${CALL_FOLLOWUPS_API}/templates?language=${encodeURIComponent(language)}`),
+    retry: false,
+  });
+}
+
+export function useSourceTemplates(enabled: boolean) {
+  return useQuery({
+    queryKey: [...CALL_FOLLOWUPS_KEY, "sources"],
+    queryFn: () => api<{ items: SourceTemplate[] }>(`${CALL_FOLLOWUPS_API}/templates/sources`),
+    enabled,
+    retry: false,
+  });
+}
+
+/** Lines → a clean list (one per line or comma separated), blanks dropped. */
+export const splitList = (s: string) =>
+  s
+    .split(/[\n,]/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+
+/** The placeholder sources that make sense for a copy's scope (listing / client / industry need one picked). */
+export function sourcesForScope(all: PlaceholderSource[], has: { industry: boolean; client: boolean; listing: boolean }) {
+  return all.filter((s) => (s.value.startsWith("listing.") ? has.listing : s.value.startsWith("client.") ? has.client : s.value.startsWith("industry.") ? has.industry : true));
+}

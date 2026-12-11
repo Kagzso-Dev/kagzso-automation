@@ -62,7 +62,7 @@ export const LIMITS = {
   failurePauseCount: { min: 1, max: 20 },
   shadowMinDays: { min: 1, max: 90 },
   shadowMinDecisions: { min: 1, max: 1000 },
-  fields: { max: 20, nameMax: 60 },
+  fields: { max: 30, nameMax: 60 }, // the industries (Call follow-ups, 0055) — the same limits
 } as const;
 
 /** A finished call is read this long after it ended, so its transcript and insights have settled. */

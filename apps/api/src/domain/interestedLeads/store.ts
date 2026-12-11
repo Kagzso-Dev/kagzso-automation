@@ -28,6 +28,7 @@ import {
 import { logger } from "../../logger.js";
 import { prisma } from "../../prisma.js";
 import { buildWhatsAppVars, missingTemplateVariables } from "../whatsappSend.js";
+import { industryNames } from "../callFollowups/catalog.js";
 import { measurement, qualifyLead, suppressedAmong, suppressionOf, suppressionText } from "./contacts.js";
 import { deps } from "./deps.js";
 import {
@@ -94,8 +95,22 @@ export function effectiveMode(s: Pick<InterestedLeadSettings, "mode">): Interest
   return m === "full_auto" && !fullAutoAvailable() ? "review_first" : m;
 }
 
+/** The interest fields saved before migration 0055 (now only a fallback: see allowedFields). */
 export const fieldsOf = (s: Pick<InterestedLeadSettings, "fields">): string[] =>
   Array.isArray(s.fields) ? (s.fields as unknown[]).filter((f): f is string => typeof f === "string") : [];
+
+/**
+ * The allowed interest fields = the Call follow-ups INDUSTRIES (migration 0055 copied the old fields into them; the
+ * industry list is the only list since). Without the 0055 tables: the old fields, as before.
+ */
+export async function allowedFields(s: Pick<InterestedLeadSettings, "fields">): Promise<string[]> {
+  try {
+    return await industryNames();
+  } catch (err) {
+    if ((err as { code?: string })?.code === "P2021") return fieldsOf(s);
+    throw err;
+  }
+}
 
 export function templateMapOf(s: Pick<InterestedLeadSettings, "templateMap">): TemplateMap {
   const raw = s.templateMap;
@@ -155,13 +170,14 @@ export async function shadowProgress(s: InterestedLeadSettings, now = new Date()
 }
 
 export async function settingsView(s: InterestedLeadSettings) {
-  const [needsReview, waiting, limit, shadow, comparison, measured] = await Promise.all([
+  const [needsReview, waiting, limit, shadow, comparison, measured, fields] = await Promise.all([
     prisma.interestedLead.count({ where: { status: "needs_review" } }),
     prisma.interestedLead.count({ where: { status: "new" } }),
     messagingLimit(),
     shadowProgress(s),
     shadowComparison({}),
     measurement(),
+    allowedFields(s),
   ]);
   return {
     mode: modeOf(s),
@@ -177,7 +193,7 @@ export async function settingsView(s: InterestedLeadSettings) {
     startTime: s.startTime,
     endTime: s.endTime,
     timezone: s.timezone,
-    fields: fieldsOf(s),
+    fields, // the industries (read only here: edited in WhatsApp follow-ups → Templates)
     templateMap: templateMapOf(s),
     optOutPausePct: s.optOutPausePct,
     failurePauseCount: s.failurePauseCount,
@@ -213,10 +229,12 @@ const SETTING_KEYS = [
   "shadowMinDecisions",
 ] as const;
 
-export async function saveSettings(input: SettingsInput, actor: Actor): Promise<InterestedLeadSettings> {
+export async function saveSettings(input: Omit<SettingsInput, "fields"> & { fields?: string[] }, actor: Actor): Promise<InterestedLeadSettings> {
+  const before = await getSettings();
   const clean: SettingsInput = {
     ...input,
-    fields: input.fields.map((f) => f.trim()).filter(Boolean),
+    // The industries are the fields (edited in WhatsApp follow-ups → Templates); a `fields` sent here is ignored.
+    fields: await allowedFields(before),
     templateMap: Object.fromEntries(
       Object.entries(input.templateMap)
         .map(([f, byLang]) => [f.trim(), Object.fromEntries(Object.entries(byLang).filter(([, id]) => typeof id === "string" && id.trim()))] as const)
@@ -232,7 +250,6 @@ export async function saveSettings(input: SettingsInput, actor: Actor): Promise<
     const found = await prisma.whatsAppTemplate.findMany({ where: { id: { in: ids } }, select: { id: true } });
     if (found.length !== ids.length) throw bad("A chosen WhatsApp template no longer exists. Pick it again.", { templateMap: "unknown template" });
   }
-  const before = await getSettings();
   const after = await prisma.interestedLeadSettings.update({
     where: { id: SETTINGS_ID },
     data: {
@@ -243,7 +260,6 @@ export async function saveSettings(input: SettingsInput, actor: Actor): Promise<
       startTime: clean.startTime,
       endTime: clean.endTime,
       timezone: clean.timezone,
-      fields: clean.fields,
       templateMap: clean.templateMap,
       optOutPausePct: clean.optOutPausePct,
       failurePauseCount: clean.failurePauseCount,
@@ -256,9 +272,6 @@ export async function saveSettings(input: SettingsInput, actor: Actor): Promise<
   for (const k of SETTING_KEYS) {
     if (before[k] !== after[k]) await logEvent({ type: "setting_changed", oldValue: `${k}: ${before[k]}`, newValue: `${k}: ${after[k]}`, actor });
   }
-  const fieldsBefore = fieldsOf(before).join(", ");
-  const fieldsAfter = fieldsOf(after).join(", ");
-  if (fieldsBefore !== fieldsAfter) await logEvent({ type: "setting_changed", oldValue: "interest fields", newValue: "interest fields", detail: `${fieldsBefore || "(none)"} → ${fieldsAfter || "(none)"}`, actor });
   if (JSON.stringify(templateMapOf(before)) !== JSON.stringify(templateMapOf(after)))
     await logEvent({ type: "setting_changed", oldValue: "templates", newValue: "templates", detail: `${JSON.stringify(templateMapOf(before))} → ${JSON.stringify(templateMapOf(after))}`, actor });
   return after;
@@ -361,7 +374,7 @@ export async function logEvent(e: { type: string; leadId?: string | null; oldVal
 }
 
 export async function listEvents(page: number, pageSize: number, settingsOnly = false) {
-  const where: Prisma.InterestedLeadEventWhereInput = settingsOnly ? { type: { in: ["mode_changed", "setting_changed", "kill_switch", "shadow_overridden"] } } : {};
+  const where: Prisma.InterestedLeadEventWhereInput = settingsOnly ? { type: { in: ["mode_changed", "setting_changed", "kill_switch", "shadow_overridden", "industry_changed"] } } : {};
   const [total, items] = await Promise.all([
     prisma.interestedLeadEvent.count({ where }),
     prisma.interestedLeadEvent.findMany({ where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], skip: (page - 1) * pageSize, take: pageSize }),
@@ -568,7 +581,13 @@ export async function dismissLead(leadId: string, actor: Actor) {
 
 type TemplateLite = Pick<WhatsAppTemplate, "id" | "name" | "languageCode">;
 
-export function leadView(l: InterestedLead, templates: Map<string, TemplateLite>, mapped: string | null = null, suppressed: string | null = null) {
+export function leadView(
+  l: InterestedLead,
+  templates: Map<string, TemplateLite>,
+  mapped: string | null = null,
+  suppressed: string | null = null,
+  extra: { businessName?: string | null; sentBy?: string | null; sentByAt?: Date | null } = {},
+) {
   return {
     id: l.id,
     callLogId: l.callLogId,
@@ -609,6 +628,11 @@ export function leadView(l: InterestedLead, templates: Map<string, TemplateLite>
     contact: { id: l.contactId, result: l.contactResult, note: l.contactNote, at: l.contactAt },
     wrongLead: l.wrongLeadAt ? { at: l.wrongLeadAt, byEmail: l.wrongLeadByEmail } : null,
     suppressed,
+    // Call follow-ups (Phase A): the customer's business, and who or what sent it and when.
+    businessName: extra.businessName ?? null,
+    topic: null as string | null, // the topic asked (KOT, HMS, …): from Phase C's analysis
+    sentBy: extra.sentBy ?? null,
+    sentByAt: extra.sentByAt ?? null,
     createdAt: l.createdAt,
   };
 }
@@ -623,10 +647,11 @@ async function templatesById(ids: (string | null | undefined)[]): Promise<Map<st
 export const LEAD_TABS = { leads: ["new", "sending", "sent", "failed"], needs_review: ["needs_review"], all: null } as const;
 export type LeadTab = keyof typeof LEAD_TABS;
 
-export async function listLeads(q: { tab: LeadTab; search?: string; page: number; pageSize: number }) {
+export async function listLeads(q: { tab: LeadTab; search?: string; language?: string; page: number; pageSize: number }) {
   const statuses = LEAD_TABS[q.tab];
   const where: Prisma.InterestedLeadWhereInput = {
     ...(statuses ? { status: { in: [...statuses] } } : {}),
+    ...(q.language ? { language: q.language } : {}),
     ...(q.search ? { OR: [{ customerName: { contains: q.search } }, { phone: { contains: q.search } }] } : {}),
   };
   const [total, rows, s] = await Promise.all([
@@ -638,7 +663,21 @@ export async function listLeads(q: { tab: LeadTab; search?: string; page: number
   const mappedOf = (l: InterestedLead) => templateFor(map, l.field, l.language);
   const templates = await templatesById(rows.flatMap((l) => [l.templateId, mappedOf(l)]));
   const suppressed = await suppressedAmong(rows.map((l) => l.waPhone));
-  return { total, items: rows.map((l) => leadView(l, templates, mappedOf(l), (l.waPhone && suppressed.get(l.waPhone)) || null)) };
+  const sends = rows.length
+    ? await prisma.interestedLeadSend.findMany({ where: { leadId: { in: rows.map((l) => l.id) } }, orderBy: [{ attempt: "desc" }, { createdAt: "desc" }] })
+    : [];
+  const lastSend = new Map<string, InterestedLeadSend>();
+  for (const s of sends) if (!lastSend.has(s.leadId)) lastSend.set(s.leadId, s);
+  // The customer's business as saved on their Voicecall contact (never throws; null when unknown).
+  const business = await Promise.all(rows.map((l) => deps().businessFor(l.callLogId, l.phone, l.language).catch(() => null)));
+  return {
+    total,
+    items: rows.map((l, i) => {
+      const s = lastSend.get(l.id);
+      const sentBy = s ? (s.via === "auto" ? "Full auto" : (s.createdByEmail ?? "a person")) : null;
+      return leadView(l, templates, mappedOf(l), (l.waPhone && suppressed.get(l.waPhone)) || null, { businessName: business[i], sentBy, sentByAt: s ? (s.sentAt ?? s.createdAt) : null });
+    }),
+  };
 }
 
 /** WhatsApp templates that can be picked (they have a Meta name), with Meta's approval. */

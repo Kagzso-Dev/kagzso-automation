@@ -1,7 +1,8 @@
 // Settings → Interested leads (admins only). PHASE 1: the master switch (Off / Review first / Shadow, default Off;
 // Full auto shown but not available until Phase 2, with what it will need), "Stop all now", the limits (confidence
 // threshold with the measured false-positive rate beside it, the daily cap with WhatsApp's current messaging limit,
-// gap, sending hours 9:00-21:00 IST by default), allowed interest fields and their WhatsApp template per language,
+// gap, sending hours 9:00-21:00 IST by default), the interest fields (= the Call follow-ups industries, edited on
+// WhatsApp follow-ups → Templates; shown read-only here) and their WhatsApp template per language,
 // the auto-pause thresholds and the Shadow requirement (both used from Phase 2), and the change log.
 
 import { useEffect, useMemo, useState } from "react";
@@ -34,7 +35,6 @@ interface Form {
   startTime: string;
   endTime: string;
   timezone: string;
-  fields: string;
   rows: MapRow[];
   optOutPausePct: string;
   failurePauseCount: string;
@@ -50,7 +50,6 @@ const toForm = (s: Settings): Form => ({
   startTime: s.startTime,
   endTime: s.endTime,
   timezone: s.timezone,
-  fields: s.fields.join("\n"),
   rows: Object.entries(s.templateMap).flatMap(([field, byLang]) => Object.entries(byLang).map(([language, templateId]) => ({ field, language, templateId }))),
   optOutPausePct: String(s.optOutPausePct),
   failurePauseCount: String(s.failurePauseCount),
@@ -60,8 +59,6 @@ const toForm = (s: Settings): Form => ({
 
 const isSettings = (d: unknown): d is Settings =>
   !!d && typeof d === "object" && typeof (d as Settings).mode === "string" && Array.isArray((d as Settings).fields) && !!(d as Settings).limits && !!(d as Settings).shadow && !!(d as Settings).optOut && !!(d as Settings).suppressed;
-
-const fieldList = (text: string) => text.split(/\r?\n|,/).map((f) => f.trim()).filter(Boolean);
 
 function toBody(f: Form) {
   const templateMap: Record<string, Record<string, string>> = {};
@@ -74,7 +71,6 @@ function toBody(f: Form) {
     startTime: f.startTime,
     endTime: f.endTime,
     timezone: f.timezone,
-    fields: fieldList(f.fields),
     templateMap,
     optOutPausePct: Number(f.optOutPausePct),
     failurePauseCount: Number(f.failurePauseCount),
@@ -124,7 +120,7 @@ function Section() {
     onSettled: refresh,
   });
 
-  const fields = useMemo(() => (form ? fieldList(form.fields) : []), [form]);
+  const fields = useMemo(() => s?.fields ?? [], [s]);
   if (settings.isLoading) return <Spinner />;
   // Not deployed yet (404) or not a settings answer: nothing. Migration missing (503): say what to run.
   if (!s && !(settings.error instanceof ApiError && settings.error.status === 503)) return null;
@@ -288,19 +284,24 @@ function Section() {
             </fieldset>
 
             <fieldset className="space-y-3">
-              <legend className="mb-2 text-sm font-semibold text-ink">Interest fields and templates</legend>
-              <div>
-                <label className="label" htmlFor="il-fields">
-                  Allowed interest fields (one per line)
-                </label>
-                <textarea id="il-fields" className="input min-h-[5rem]" placeholder={"Website\nWhatsApp automation"} value={form.fields} onChange={(e) => set({ fields: e.target.value })} />
-                <p className="mt-1 text-xs text-slate-550">The AI picks one of these from the call. Full auto sends only for a field that has an approved template in the call's language; otherwise “no template” → Needs review.</p>
+              <legend className="mb-2 text-sm font-semibold text-ink">Industries and templates</legend>
+              <div data-testid="il-industries">
+                <p className="text-sm text-ink">
+                  Industries: {fields.length ? fields.join(", ") : <span className="text-slate-550">none yet</span>}
+                </p>
+                <p className="mt-1 text-xs text-slate-550">
+                  The AI picks one of these from the call and the lead is tagged “Interested: &lt;industry&gt;”. Add, rename or delete industries on{" "}
+                  <Link className="font-medium text-accent-ink underline" to={INTERESTED_LEADS_PATH}>
+                    WhatsApp follow-ups → Templates
+                  </Link>
+                  . Full auto sends only for an industry that has an approved template in the call's language; otherwise “no template” → Needs review.
+                </p>
               </div>
               <div className="space-y-2">
                 {form.rows.map((r, i) => (
                   <div key={i} className="flex flex-wrap items-center gap-2" data-testid="il-map-row">
                     <select aria-label="Field" className="input w-auto" value={r.field} onChange={(e) => setRow(i, { field: e.target.value })}>
-                      <option value="">Field…</option>
+                      <option value="">Industry…</option>
                       {[...new Set([...fields, r.field].filter(Boolean))].map((f) => (
                         <option key={f} value={f}>
                           {f}
@@ -328,7 +329,7 @@ function Section() {
                   </div>
                 ))}
                 <button type="button" className="btn-ghost" onClick={() => set({ rows: [...form.rows, { field: fields[0] ?? "", language: "en", templateId: "" }] })}>
-                  Add template for a field
+                  Add template for an industry
                 </button>
                 {templates.error ? <ErrorNote error={templates.error} /> : null}
               </div>
