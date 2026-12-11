@@ -37,6 +37,7 @@ import { deleteWhatsAppBatch } from "../../domain/sendHistoryDelete.js";
 import { authRequired, requireRole } from "../middleware/auth.js";
 import { isWhatsAppScheduleEnabled } from "../../config/sendSchedule.js";
 import { getSendSchedule, ledgerFor } from "../../domain/sendSchedule.js";
+import { contactTagWhere, tagsForContacts } from "../../domain/interestedLeads/contacts.js";
 import { AppError, badRequest, conflict, notFound, wrap } from "../errors.js";
 
 export const whatsappRouter = Router();
@@ -116,6 +117,8 @@ whatsappRouter.get(
             ],
           }
         : {}),
+      // Interested leads (0054): ?tag=Interested: … lists only contacts with that tag. Without ?tag: nothing added.
+      ...(await contactTagWhere(req.query.tag)),
     };
     const [items, total] = await Promise.all([
       prisma.whatsAppContact.findMany({
@@ -160,6 +163,8 @@ whatsappRouter.get(
       lastSent = new Map(sentRows.map((r) => [r.phone, r.sentAt!]));
     }
     const cooldownMs = whatsappConfig.marketingCooldownHours * 60 * 60 * 1000;
+    // Interested leads (0054): each contact's tags, as badges. Never fails the list; a contact without tags is as before.
+    const tags = await tagsForContacts(items.map((c) => c.id));
     res.json({
       items: items.map((c) => {
         const s = byPhone.get(c.phone);
@@ -184,6 +189,7 @@ whatsappRouter.get(
             ? { scheduleStatus: sched ? { status: sched.status, sentAt: sched.sentAt, error: sched.error } : null }
             : {}),
           ...(lastSent ? { lastSentAt: lastSent.get(c.phone) ?? null } : {}),
+          ...(tags.get(c.id) ? { tags: tags.get(c.id) } : {}),
         };
       }),
       total,

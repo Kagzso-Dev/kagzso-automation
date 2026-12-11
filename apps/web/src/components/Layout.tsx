@@ -11,6 +11,7 @@ import { AUTOMATION_NAV_GROUP, useAutomationState, withAutomationGroup } from ".
 import { useMetaAdsPage, withMetaAdsItem } from "../lib/metaAdsPage";
 import { useGoogleAds, withGoogleAdsItem } from "../lib/googleAds";
 import { useLinkedInAssistant, withLinkedInAssistantItem } from "../lib/linkedinAssistant";
+import { interestedLeadsVisible, useInterestedLeadsConfig, withInterestedLeadsItem } from "../lib/interestedLeads";
 import { BrandIcon, type Brand } from "./automation/BrandIcons";
 import { aiCallLanguagePath, splitAiCallLanguagePath, type AiCallLanguageInfo, type HideableNavItem } from "@dispatch/shared";
 import { Icon, type IconName } from "./icons";
@@ -256,6 +257,8 @@ export function Layout({ children }: { children: ReactNode }) {
   // "Google Ads" in that section: admins only, while ENABLE_GOOGLE_ADS is on (its own config endpoint).
   const showGoogleAds = useGoogleAds(showAutomation && user?.role === "ADMIN").enabled;
   const showLiAssistant = useLinkedInAssistant(showAutomation && user?.role === "ADMIN").enabled;
+  // "Interested leads" at the end of the WhatsApp section: once its mode (Settings) is not Off, or it has leads.
+  const showInterestedLeads = interestedLeadsVisible(useInterestedLeadsConfig(!!user).data);
   // Optional items an admin hid in Settings → Sidebar menu (workspace-wide).
   const hidden = new Set<string>(useSidebarHiddenItems());
   // Unread customer messages on the "WhatsApp Inbox" item (admins only; polls while the tab is
@@ -266,7 +269,7 @@ export function Layout({ children }: { children: ReactNode }) {
   useDocumentTitle(appName);
   const groups = navForRole(
     withAutomationGroup(
-      withLanguageGroups(withUploadHistory(NAV_GROUPS, showUploadHistory), aiCalls.data?.languages ?? []),
+      withLanguageGroups(withInterestedLeadsItem(withUploadHistory(NAV_GROUPS, showUploadHistory), showInterestedLeads), aiCalls.data?.languages ?? []),
       showAutomation,
       withLinkedInAssistantItem(withGoogleAdsItem(withMetaAdsItem(AUTOMATION_NAV_GROUP, showMetaAds), showGoogleAds), showLiAssistant),
     ).map((g) => ({

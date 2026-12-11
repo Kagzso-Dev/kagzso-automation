@@ -33,6 +33,7 @@ import { isTamilCallFlowsHidden } from "../config/tamilCallFlows.js";
 import { isEnglishCallFlowsHidden } from "../config/englishCallFlows.js";
 import { prisma } from "../prisma.js";
 import { aiAgentCompilerVersion, compileAgentFlow, type CompileKnowledgeItem } from "./aiAgentCompile.js";
+import { consentQuestionBlock } from "./interestedLeads/consentQuestion.js";
 import { itemIssues, type Extraction } from "./aiAgentKnowledge.js";
 import { questionStats } from "./aiAgentQuestions.js";
 import { agentReplySpeed, saveAgentReplySpeed } from "./aiCallVoiceTuning.js";
@@ -595,6 +596,8 @@ export async function agentInputsHash(a: AiAgent): Promise<string> {
   // hashed as before they existed. The identity opening's typed text: only when typed and the opening is on (it is
   // compiled only then).
   const { voiceId, replySpeed: _dialTimeOnly, identityOpening, pureLanguage, callLines, identityText, ...config } = await agentConfig(a);
+  // Interested leads' WhatsApp consent question: only while INTERESTED_LEADS_CONSENT_QUESTION lists the language.
+  const whatsappConsentQuestion = consentQuestionBlock(a.language);
   return definitionHash({
     // A language's own compiler revision (Tamil) changes only that language's hash: English agents stay published.
     compiler: aiAgentCompilerVersion(a.language),
@@ -605,6 +608,7 @@ export async function agentInputsHash(a: AiAgent): Promise<string> {
       ...(pureLanguage ? { pureLanguage } : {}),
       ...(callLines && Object.keys(callLines).length ? { callLines } : {}),
       ...(identityOpening && identityText && Object.keys(identityText).length ? { identityText } : {}),
+      ...(whatsappConsentQuestion ? { whatsappConsentQuestion } : {}),
     },
     knowledge: knowledge.map((k) => [k.kind, k.topic, k.text, k.questions, k.always]),
   });
@@ -623,6 +627,7 @@ export async function compileAgent(a: AiAgent, builtinExecutive: unknown): Promi
     knowledge: await approvedKnowledge(a.id),
     base: base.data,
     voice: a.voiceId ? { id: a.voiceId, gender: a.voiceGender === "female" || a.voiceGender === "male" ? a.voiceGender : null } : null,
+    whatsappConsentQuestion: consentQuestionBlock(language),
   });
   const checked = callFlowDefinition.safeParse(compiled);
   if (!checked.success) {

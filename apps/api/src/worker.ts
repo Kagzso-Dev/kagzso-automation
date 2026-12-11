@@ -9,6 +9,7 @@ import { sendScheduleFlags } from "./config/sendSchedule.js";
 import { startSendScheduler } from "./queue/sendScheduler.js";
 import { initSentry } from "./observability/sentry.js";
 import { productionConfigWarnings } from "./config/productionChecks.js";
+import { startInterestedLeadsTicker } from "./queue/interestedLeadsTicker.js";
 
 initSentry("worker");
 for (const warning of productionConfigWarnings()) logger.warn({ check: "production-config" }, warning);
@@ -21,12 +22,15 @@ const hardStopFinalizer = isHardStopEnabled() ? startHardStopFinalizer() : null;
 // least one is on, and each tick only touches the channels that are on.
 const scheduleFlags = sendScheduleFlags();
 const sendScheduler = scheduleFlags.email || scheduleFlags.whatsapp || scheduleFlags.calls ? startSendScheduler() : null;
+// Interested leads (migration 0053): one settings read per tick while its mode is Off (the default) — nothing is read or sent.
+const interestedLeads = startInterestedLeadsTicker();
 logger.info({ workers: workers.length }, "queue workers + scheduler started (MySQL-backed)");
 
 async function shutdown(signal: string) {
   logger.info({ signal }, "shutting down workers");
   hardStopFinalizer?.stop();
   sendScheduler?.stop();
+  interestedLeads.stop();
   await scheduler.stop();
   await Promise.allSettled(workers.map((w) => w.stop()));
   await prisma.$disconnect();

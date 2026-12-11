@@ -70,6 +70,11 @@ export interface CompileInput {
   base: CallFlowDefinition;
   /** The AI's picked voice (Settings → AI Voice); null = the built-in flow's voice (the backend default), as before. */
   voice?: { id: string; gender: "female" | "male" | null } | null;
+  /**
+   * Interested leads: the fixed WhatsApp consent question block (domain/interestedLeads/consentQuestion.ts), only for
+   * a language INTERESTED_LEADS_CONSENT_QUESTION switches on. Absent / null = compiled exactly as before.
+   */
+  whatsappConsentQuestion?: string | null;
 }
 
 /**
@@ -501,6 +506,7 @@ export function compileAgentFlow(input: CompileInput): CallFlowDefinition {
   }
   blocks.push({ id: "voice_delivery", group: "tone", text: voiceDeliveryBlock(input.voice) });
   blocks.push({ id: "call_length", group: "rules", text: callLengthBlock(agent.targetDurationSec, agent.maxDurationSec) });
+  if (input.whatsappConsentQuestion) blocks.push({ id: "whatsapp_consent", group: "rules", text: input.whatsappConsentQuestion });
   for (const b of blocks) {
     if (!("locked" in b) && (b as CallFlowTextBlock).text.length > CALL_FLOW_MAX_BLOCK_CHARS) {
       throw new AgentCompileError(`The "${b.id}" part is longer than ${CALL_FLOW_MAX_BLOCK_CHARS} characters — shorten the instructions or topics`);

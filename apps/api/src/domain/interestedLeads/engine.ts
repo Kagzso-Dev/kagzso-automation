@@ -1,0 +1,351 @@
+// Interested leads — the periodic work, run by the worker every 15 s (queue/interestedLeadsTicker.ts). PHASE 1:
+//
+//   1. read     finished AI calls (COMPLETED, ended after the mode left Off, settled 2 min) whose outcome or insights
+//               say interested → one lead each ("analysing"). Calls are only read: nothing on the call is changed.
+//   2. analyse  the transcript with the AI (analysis.ts), and save the CONSENT EVIDENCE (the exact transcript lines,
+//               the call id and the times). Interested with evidence → "new" (a person clicks Send template). Interested
+//               without evidence, an analysis failure or an invalid answer → Needs review. Nothing is ever sent here.
+//   3. shadow   in Shadow mode, the Full auto rules (rules.fullAutoGate) run on each analysed lead and their verdict is
+//               LOGGED ("would send / would queue / would review" with the reason). Nothing is sent.
+//   4. follow   each message a person sent: its WhatsApp result (sent / delivered / read / failed), replies, opt-outs.
+//
+// PHASE 2a: a number on this feature's opt-out list never becomes a lead; a lead the AI qualifies (interested + consent
+// evidence + confidence ≥ threshold) is moved to WhatsApp Contacts with its "Interested: <field>" tag (contacts.ts);
+// an opt-out after a message puts the number on the opt-out list.
+//
+// Phase 2b adds Full auto sending, the auto-pause (opt-out rate and failure rate only: the WhatsApp webhook here has no
+// quality signal) and the auto-retry. Off: only step 4 runs. Never throws for one bad row: it is logged and the tick
+// moves on.
+
+import { DEFAULT_AI_CALL_LANGUAGE, isInterested, startOfTodayIn, type AiCallInterest } from "@dispatch/shared";
+import type { InterestedLead, InterestedLeadSettings } from "@prisma/client";
+import { ANALYSE_BATCH, RESULT_FOLLOW_MS, SCAN_BATCH, SCAN_SETTLE_MS } from "../../config/interestedLeads.js";
+import { whatsappConfig } from "../../config/whatsapp.js";
+import { logger } from "../../logger.js";
+import { prisma } from "../../prisma.js";
+import { normalizeWhatsAppPhone } from "../whatsappPhone.js";
+import { analyseTranscript, type Analysis } from "./analysis.js";
+import { qualifyLead, suppressedAmong, suppressNumber } from "./contacts.js";
+import { deps } from "./deps.js";
+import { aiQualifies, evidenceTexts, fullAutoGate, hasCustomerEvidence, isOptOutText, OPT_OUT_ERROR_CODES, resultOf, shadowDecisionOf, templateFor, windowState } from "./rules.js";
+import {
+  alreadyReceived,
+  blockedReason,
+  consentLinesOf,
+  effectiveCap,
+  effectiveMode,
+  fieldsOf,
+  getSettings,
+  latestSend,
+  messagingLimit,
+  modeOf,
+  templateMapOf,
+  templateProblem,
+} from "./store.js";
+
+const DECLINED = new Set(["not_interested", "do_not_call", "wrong_person"]);
+
+export interface TickSummary {
+  mode: string;
+  scanned: number;
+  created: number;
+  analysed: number;
+  shadowDecisions: number;
+  synced: number;
+}
+
+export async function interestedLeadsTick(now = new Date()): Promise<TickSummary> {
+  const sum: TickSummary = { mode: "off", scanned: 0, created: 0, analysed: 0, shadowDecisions: 0, synced: 0 };
+  const s = await getSettings();
+  sum.mode = effectiveMode(s);
+  if (modeOf(s) !== "off") {
+    Object.assign(sum, await scanCalls(s, now));
+    Object.assign(sum, await analysePending(now));
+  }
+  sum.synced = await syncResults(now);
+  return sum;
+}
+
+/* ------------------------------------------------------------------ 1. read finished calls */
+
+async function callLanguage(runId: string): Promise<string> {
+  const pinned = await prisma.aiCallRunFlow.findUnique({ where: { runId }, select: { flowVersion: { select: { flow: { select: { language: true } } } } } }).catch(() => null);
+  return pinned?.flowVersion?.flow?.language ?? DEFAULT_AI_CALL_LANGUAGE;
+}
+
+function looksInterested(outcome: string | null, insights: unknown): boolean {
+  if (outcome && DECLINED.has(outcome)) return false;
+  if (outcome === "interested") return true;
+  const interest = insights && typeof insights === "object" && !Array.isArray(insights) ? (insights as { interest?: AiCallInterest }).interest : undefined;
+  return isInterested(interest);
+}
+
+async function scanCalls(s: InterestedLeadSettings, now: Date): Promise<{ scanned: number; created: number }> {
+  const from = [s.scanFrom, s.scanCursor].filter((d): d is Date => !!d).sort((a, b) => b.getTime() - a.getTime())[0];
+  if (!from) {
+    await prisma.interestedLeadSettings.update({ where: { id: s.id }, data: { scanFrom: now, scanCursor: now } });
+    return { scanned: 0, created: 0 };
+  }
+  const logs = await prisma.aiCallLog.findMany({
+    where: { status: "COMPLETED", endedAt: { gt: from, lte: new Date(now.getTime() - SCAN_SETTLE_MS) } },
+    orderBy: { endedAt: "asc" },
+    take: SCAN_BATCH,
+    select: { id: true, runId: true, phone: true, customerName: true, outcome: true, insights: true, startedAt: true, endedAt: true },
+  });
+  let created = 0;
+  const waOf = (phone: string) => normalizeWhatsAppPhone(phone, whatsappConfig.defaultCountryCode);
+  const suppressed = await suppressedAmong(logs.map((l) => waOf(l.phone)));
+  for (const log of logs) {
+    if (!looksInterested(log.outcome, log.insights)) continue;
+    const wa = waOf(log.phone);
+    if (wa && suppressed.has(wa)) continue; // on the opt-out list: never a lead
+    try {
+      const exists = await prisma.interestedLead.findUnique({ where: { callLogId: log.id }, select: { id: true } });
+      if (exists) continue;
+      await prisma.interestedLead.create({
+        data: {
+          callLogId: log.id,
+          phone: log.phone,
+          waPhone: wa,
+          customerName: log.customerName?.slice(0, 160) ?? null,
+          language: await callLanguage(log.runId),
+          callDate: log.startedAt ?? log.endedAt ?? now,
+          callOutcome: log.outcome,
+          status: "analysing",
+        },
+      });
+      created++;
+    } catch (err) {
+      if ((err as { code?: string })?.code !== "P2002") logger.warn({ logId: log.id, err: err instanceof Error ? err.message : String(err) }, "interested leads: could not add a lead");
+    }
+  }
+  const last = logs[logs.length - 1]?.endedAt;
+  if (last) await prisma.interestedLeadSettings.update({ where: { id: s.id }, data: { scanCursor: last } });
+  return { scanned: logs.length, created };
+}
+
+/* ------------------------------------------------------------------ 2. analyse (+ consent evidence) */
+
+/** Where an analysed lead goes. Interested needs consent AND its evidence to wait for a click; else Needs review. */
+function nextStatus(a: Analysis): { status: string; reason: string | null } {
+  if (!a.interested) return { status: "not_interested", reason: "The analysis did not find clear interest" };
+  if (!a.whatsappConsent) return { status: "needs_review", reason: "No clear WhatsApp consent on the call" };
+  if (!hasCustomerEvidence(a.evidence)) return { status: "needs_review", reason: "No consent evidence: the AI's quoted consent lines were not found in the transcript" };
+  return { status: "new", reason: null };
+}
+
+async function analysePending(now: Date): Promise<{ analysed: number; shadowDecisions: number }> {
+  const pending = await prisma.interestedLead.findMany({ where: { status: "analysing" }, orderBy: { createdAt: "asc" }, take: ANALYSE_BATCH });
+  let analysed = 0;
+  let shadowDecisions = 0;
+  for (const lead of pending) {
+    const s = await getSettings(); // fresh: a mode change or Stop all now applies to the next lead at once
+    const fields = fieldsOf(s);
+    try {
+      const log = await prisma.aiCallLog.findUnique({ where: { id: lead.callLogId }, select: { transcript: true, providerCallId: true, voiceCallId: true, endedAt: true } });
+      const a = await analyseTranscript((p) => deps().generate(p), log?.transcript ?? null, fields, lead.language);
+      const evidence = hasCustomerEvidence(a.evidence)
+        ? {
+            consentLines: evidenceTexts(a.evidence),
+            consentCallId: log?.providerCallId ?? log?.voiceCallId ?? lead.callLogId,
+            consentAt: log?.endedAt ?? lead.callDate,
+            consentSavedAt: now,
+            consentSource: "ai",
+          }
+        : {};
+      const next = nextStatus(a);
+      const qualified = next.status === "new" && aiQualifies({ ...a, hasEvidence: hasCustomerEvidence(a.evidence) }, s.confidenceThreshold);
+      const data = {
+        interested: a.interested,
+        whatsappConsent: a.whatsappConsent,
+        confidence: a.confidence,
+        field: a.field,
+        snippet: a.snippet,
+        analysisError: null,
+        analysedAt: now,
+        ...evidence,
+        ...next,
+        ...(qualified ? { qualifiedAt: now, qualifiedBy: "ai" } : {}),
+      };
+      const { count } = await prisma.interestedLead.updateMany({ where: { id: lead.id, status: "analysing" }, data });
+      // Phase 2a: a real interested lead goes to WhatsApp Contacts (tagged). Its failure never stops the analysis.
+      if (count && qualified) {
+        await qualifyLead(lead.id, "ai", null, now, await doNotCallSet(now)).catch((err) =>
+          logger.warn({ leadId: lead.id, err: err instanceof Error ? err.message : String(err) }, "interested leads: move to WhatsApp Contacts failed"),
+        );
+      }
+    } catch (err) {
+      // The AI failed, was unreachable or answered something invalid: never sent, a person decides.
+      const msg = (err instanceof Error ? err.message : String(err)).slice(0, 250);
+      await prisma.interestedLead.updateMany({
+        where: { id: lead.id, status: "analysing" },
+        data: { status: "needs_review", analysisError: msg, analysedAt: now, reason: `Analysis failed: ${msg}`.slice(0, 300) },
+      });
+      logger.warn({ leadId: lead.id, err: msg }, "interested leads: analysis failed — lead moved to Needs review");
+    }
+    analysed++;
+    if (effectiveMode(s) === "shadow") {
+      try {
+        if (await shadowDecide(lead.id, s, now)) shadowDecisions++;
+      } catch (err) {
+        logger.warn({ leadId: lead.id, err: err instanceof Error ? err.message : String(err) }, "interested leads: shadow decision failed");
+      }
+    }
+  }
+  return { analysed, shadowDecisions };
+}
+
+/* ------------------------------------------------------------------ 3. Shadow: what Full auto would do (no send) */
+
+let dncCache: { at: number; set: Set<string> } | null = null;
+const DNC_CACHE_MS = 2 * 60_000;
+async function doNotCallSet(now: Date): Promise<Set<string>> {
+  if (!dncCache || now.getTime() - dncCache.at >= DNC_CACHE_MS) dncCache = { at: now.getTime(), set: await deps().doNotCallPhones() };
+  return dncCache.set;
+}
+
+/**
+ * Run the Full auto rules on one freshly analysed lead and log the verdict. A not-interested lead gets no decision
+ * (Full auto never looks at it). The daily cap counts today's "would send" decisions; the gap is not simulated.
+ * NEVER sends: the only write is the decision row.
+ */
+async function shadowDecide(leadId: string, s: InterestedLeadSettings, now: Date): Promise<boolean> {
+  const lead = await prisma.interestedLead.findUnique({ where: { id: leadId } });
+  if (!lead || lead.status === "not_interested" || lead.status === "analysing") return false;
+  if (await prisma.interestedLeadShadow.findUnique({ where: { leadId }, select: { id: true } })) return false;
+  const templateId = templateFor(templateMapOf(s), lead.field, lead.language);
+  const template = templateId ? await prisma.whatsAppTemplate.findUnique({ where: { id: templateId } }) : null;
+  const approved = template
+    ? await deps()
+        .templateStatus(template.id)
+        .then((r) => r.approved)
+        .catch(() => false)
+    : false;
+  const limit = await messagingLimit(now);
+  const sentToday = await prisma.interestedLeadShadow.count({ where: { decision: "would_send", decidedAt: { gte: startOfTodayIn(s.timezone, now) } } });
+  const gate = fullAutoGate({
+    now,
+    fullAutoActive: true,
+    lead,
+    consentEvidence: consentLinesOf(lead).length > 0,
+    threshold: s.confidenceThreshold,
+    allowedFields: fieldsOf(s),
+    templateId: template?.id ?? null,
+    templateApproved: approved,
+    templateProblem: template ? await templateProblem(lead, template) : null,
+    blockedReason: await blockedReason(lead, await doNotCallSet(now)),
+    alreadyReceived: template ? await alreadyReceived(lead.waPhone, template.id) : false,
+    window: windowState({ startTime: s.startTime, endTime: s.endTime, timezone: s.timezone, startDate: null, endDate: null }, now),
+    sentToday,
+    dailyCap: effectiveCap(s.dailyCap, limit),
+    nextSendAt: null,
+  });
+  const d = shadowDecisionOf(gate);
+  try {
+    await prisma.interestedLeadShadow.create({
+      data: {
+        leadId,
+        decision: d.decision,
+        code: d.code,
+        reason: d.reason.slice(0, 300),
+        waPhone: lead.waPhone,
+        customerName: lead.customerName,
+        field: lead.field,
+        language: lead.language,
+        templateId: template?.id ?? null,
+        confidence: lead.confidence,
+        threshold: s.confidenceThreshold,
+        decidedAt: now,
+      },
+    });
+  } catch (err) {
+    if ((err as { code?: string })?.code === "P2002") return false;
+    throw err;
+  }
+  return true;
+}
+
+/* ------------------------------------------------------------------ 4. follow results */
+
+let lastFullSync = 0;
+const FULL_SYNC_MS = 5 * 60_000;
+
+/** Tests only. */
+export function resetEngineState() {
+  lastFullSync = 0;
+  dncCache = null;
+}
+
+const SEND_STATUS: Record<string, string> = { QUEUED: "queued", SENDING: "queued", SENT: "sent", DELIVERED: "delivered", READ: "read", FAILED: "failed", SKIPPED: "skipped", CANCELLED: "cancelled" };
+
+async function syncResults(now: Date): Promise<number> {
+  const full = now.getTime() - lastFullSync >= FULL_SYNC_MS;
+  if (full) lastFullSync = now.getTime();
+  const leads = await prisma.interestedLead.findMany({
+    where: full
+      ? { OR: [{ status: "sending" }, { status: "sent", sentAt: { gte: new Date(now.getTime() - RESULT_FOLLOW_MS) } }] }
+      : { status: "sending" },
+    take: 500,
+  });
+  let n = 0;
+  for (const lead of leads) {
+    try {
+      if (await syncLead(lead, now)) n++;
+    } catch (err) {
+      logger.warn({ leadId: lead.id, err: err instanceof Error ? err.message : String(err) }, "interested leads: result sync failed");
+    }
+  }
+  return n;
+}
+
+async function syncLead(lead: InterestedLead, now: Date): Promise<boolean> {
+  const send = await latestSend(lead.id);
+  if (!send?.whatsappSendId || send.status === "cancelled") return false;
+  const ws = await prisma.whatsAppSend.findUnique({
+    where: { id: send.whatsappSendId },
+    select: { status: true, sentAt: true, deliveredAt: true, readAt: true, error: true, errorCode: true },
+  });
+  if (!ws) return false;
+  const status = SEND_STATUS[ws.status] ?? "queued";
+  const data: Record<string, unknown> = {};
+  if (status !== send.status) data.status = status;
+  if (ws.sentAt && !send.sentAt) data.sentAt = ws.sentAt;
+  if (ws.deliveredAt && !send.deliveredAt) data.deliveredAt = ws.deliveredAt;
+  if (ws.readAt && !send.readAt) data.readAt = ws.readAt;
+  if (ws.error && ws.error !== send.error) data.error = ws.error.slice(0, 500);
+  if (ws.errorCode && ws.errorCode !== send.errorCode) data.errorCode = ws.errorCode;
+
+  const sentAt = (data.sentAt as Date | undefined) ?? send.sentAt;
+  if (lead.waPhone && sentAt) {
+    if (!send.repliedAt || !send.optedOutAt) {
+      const replies = await prisma.whatsAppInboundMessage.findMany({ where: { phone: lead.waPhone, sentAt: { gt: sentAt } }, orderBy: { sentAt: "asc" }, take: 20, select: { sentAt: true, body: true, replyPayload: true } });
+      if (replies.length && !send.repliedAt) data.repliedAt = replies[0].sentAt;
+      const stop = replies.find((m) => isOptOutText(m.body) || isOptOutText(m.replyPayload));
+      if (stop && !send.optedOutAt) data.optedOutAt = stop.sentAt;
+    }
+    if (!send.optedOutAt && !data.optedOutAt) {
+      const wa = await prisma.whatsAppContact.findUnique({ where: { phone: lead.waPhone }, select: { status: true } });
+      if (wa && (wa.status === "UNSUBSCRIBED" || wa.status === "BLOCKED")) data.optedOutAt = now;
+    }
+  }
+  if (!send.optedOutAt && !data.optedOutAt && ws.errorCode && OPT_OUT_ERROR_CODES.has(ws.errorCode)) data.optedOutAt = now;
+
+  const merged = { ...send, ...data } as typeof send;
+  const result = resultOf(merged);
+  const failedNow = (status === "failed" || status === "skipped") && send.status !== "failed" && send.status !== "skipped";
+  const okNow = ["sent", "delivered", "read"].includes(status) && send.status === "queued";
+  if (Object.keys(data).length) await prisma.interestedLeadSend.update({ where: { id: send.id }, data });
+
+  if (okNow) {
+    await prisma.interestedLead.updateMany({ where: { id: lead.id, status: "sending" }, data: { status: "sent", sentAt: merged.sentAt ?? now, result, resultAt: now, reason: null } });
+  } else if (failedNow) {
+    // Never retried automatically: a person may click "Send template" once more (at most two attempts in all).
+    const why = merged.error ?? "WhatsApp send failed";
+    await prisma.interestedLead.update({ where: { id: lead.id }, data: { status: "failed", reason: why.slice(0, 300), result: merged.optedOutAt ? "opted_out" : "failed", resultAt: now } });
+  } else if (result !== lead.result) {
+    await prisma.interestedLead.update({ where: { id: lead.id }, data: { result, resultAt: now } });
+  }
+  // Phase 2a: an opt-out after the message (STOP reply, unsubscribed contact, Meta's opt-out error) → the opt-out list.
+  if (data.optedOutAt && lead.waPhone) await suppressNumber({ phone: lead.waPhone, reason: "opted_out", leadId: lead.id, note: "Opted out after the message", actor: null }, now);
+  return Object.keys(data).length > 0 || okNow || failedNow;
+}

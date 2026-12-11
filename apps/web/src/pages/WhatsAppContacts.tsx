@@ -20,6 +20,8 @@ import { ImportCountsSummary, ImportSummaryCard } from "../components/ImportSumm
 import { fullNumber } from "../lib/numberFormat";
 import { importFilterStepOn } from "../lib/importFilter";
 import { WhatsAppImportFilter } from "../components/ImportFilterFlows";
+import { ContactTagBadges, ContactTagFilter } from "../components/interestedLeads/ContactTags";
+import type { ContactTag } from "../lib/interestedLeads";
 
 /** POST /api/whatsapp/contacts/import. created + updated + duplicates + failed = selectedRows. */
 interface WhatsAppImportResult {
@@ -54,6 +56,8 @@ interface WContact {
   scheduleStatus?: { status: string; sentAt: string | null; error: string | null } | null;
   /** Scheduled sending on: when anything was last sent to this number. */
   lastSentAt?: string | null;
+  /** Interested leads (0054): "Interested: <field>" tags; absent when the contact has none. */
+  tags?: ContactTag[];
 }
 interface Page {
   items: WContact[];
@@ -164,6 +168,7 @@ export function WhatsAppContactsPage() {
   const STATUSES = statusesFor(scheduleOn);
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
+  const [tag, setTag] = useState(""); // Interested leads tag filter (shown only when tags exist)
   const [page, setPage] = useState(1);
   const [showAdd, setShowAdd] = useState(false);
   const [editContact, setEditContact] = useState<WContact | null>(null);
@@ -175,18 +180,19 @@ export function WhatsAppContactsPage() {
   const fileRef = useRef<HTMLInputElement>(null);
 
   const query = useQuery({
-    queryKey: ["whatsapp-contacts", search, status, page],
+    queryKey: ["whatsapp-contacts", search, status, page, tag],
     queryFn: () => {
       const p = new URLSearchParams({ page: String(page), pageSize: "25" });
       if (search) p.set("search", search);
       if (status) p.set("status", status);
+      if (tag) p.set("tag", tag);
       return api<Page>(`/api/whatsapp/contacts?${p}`);
     },
   });
 
   useEffect(() => {
     setSelectedIds(new Set());
-  }, [search, status, page]);
+  }, [search, status, page, tag]);
 
   useEffect(() => {
     setSendHint(null);
@@ -437,6 +443,14 @@ export function WhatsAppContactsPage() {
           ))}
           <option value="ARCHIVED">Archived</option>
         </select>
+        <ContactTagFilter
+          className={FILTER_SELECT}
+          value={tag}
+          onChange={(t) => {
+            setTag(t);
+            setPage(1);
+          }}
+        />
       </div>
 
       {/* Actions on the ticked contacts (shown only while some are ticked). */}
@@ -532,6 +546,7 @@ export function WhatsAppContactsPage() {
                 <td className="whitespace-nowrap px-4 py-2.5 font-mono text-xs">{showPhone(c.phone)}</td>
                 <td className="px-4 py-2.5">
                   {[c.firstName, c.lastName].filter(Boolean).join(" ") || "—"}
+                  <ContactTagBadges tags={c.tags} />
                 </td>
                 <td className="px-4 py-2.5">{c.businessName || "—"}</td>
                 <td className="px-4 py-2.5">

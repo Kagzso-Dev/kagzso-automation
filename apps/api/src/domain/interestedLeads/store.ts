@@ -1,0 +1,759 @@
+// Interested leads — reads and writes its own tables (migration 0053). The rules (may this be sent? is Shadow long
+// enough?) are in rules.ts; the periodic work (read calls, analyse, Shadow decisions, follow results) is in engine.ts.
+//
+// PHASE 1: nothing is ever sent without a person's click ("Send template"). Shadow mode only LOGS what Full auto would
+// do. Full auto itself can't be turned on yet (FULL_AUTO_BUILT), whatever INTERESTED_LEADS_FULL_AUTO_ENABLED says.
+//
+// PHASE 2a (contacts.ts): a qualified lead is moved to WhatsApp Contacts — a contact is CREATED when its number has
+// none, an existing one is never changed — with an "Interested: <field>" tag (whatsapp_contact_tags); the opt-out list
+// and "Wrong lead". Still nothing is sent without a person's click.
+//
+// Other tables are only READ (ai_call_logs, whatsapp_templates, whatsapp_contacts apart from that create,
+// whatsapp_inbound_messages, whatsapp_sends), with one exception that mirrors Hard stop exactly: "Stop all now" cancels a WhatsApp batch this
+// feature itself created for one message while it still waits in the queue (batch CANCELLED, its QUEUED message
+// CANCELLED with the reason). A message already being sent always finishes.
+
+import { startOfTodayIn } from "@dispatch/shared";
+import type { InterestedLead, InterestedLeadSend, InterestedLeadSettings, InterestedLeadShadow, Prisma, WhatsAppTemplate } from "@prisma/client";
+import {
+  DEFAULTS,
+  FULL_AUTO_BUILT,
+  isFullAutoAllowed,
+  LIMITS,
+  MAX_SEND_ATTEMPTS,
+  MESSAGING_LIMIT_CACHE_MS,
+  MODES,
+  type InterestedLeadsMode,
+} from "../../config/interestedLeads.js";
+import { logger } from "../../logger.js";
+import { prisma } from "../../prisma.js";
+import { buildWhatsAppVars, missingTemplateVariables } from "../whatsappSend.js";
+import { measurement, qualifyLead, suppressedAmong, suppressionOf, suppressionText } from "./contacts.js";
+import { deps } from "./deps.js";
+import {
+  evidenceTexts,
+  hasCustomerEvidence,
+  manualConsentProblem,
+  parseMessagingTier,
+  settingsProblems,
+  shadowReadiness,
+  SHADOW_DECISIONS,
+  splitName,
+  templateFor,
+  transcriptLines,
+  type MessagingLimit,
+  type SettingsInput,
+  type ShadowDecision,
+  type ShadowReadiness,
+  type TemplateMap,
+} from "./rules.js";
+
+export class InterestedLeadsError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+    public readonly details?: unknown,
+  ) {
+    super(message);
+    this.name = "InterestedLeadsError";
+  }
+}
+const bad = (msg: string, details?: unknown) => new InterestedLeadsError(400, msg, details);
+const conflict = (msg: string, details?: unknown) => new InterestedLeadsError(409, msg, details);
+const notFound = (what = "Lead") => new InterestedLeadsError(404, `${what} not found`);
+
+export interface Actor {
+  id: string;
+  email: string;
+}
+
+const SETTINGS_ID = "default";
+
+/* ================================================================== settings */
+
+export async function getSettings(): Promise<InterestedLeadSettings> {
+  const row = await prisma.interestedLeadSettings.findUnique({ where: { id: SETTINGS_ID } });
+  if (row) return row;
+  try {
+    return await prisma.interestedLeadSettings.create({ data: { id: SETTINGS_ID } });
+  } catch (err) {
+    if ((err as { code?: string })?.code === "P2002") return (await prisma.interestedLeadSettings.findUnique({ where: { id: SETTINGS_ID } }))!;
+    throw err;
+  }
+}
+
+const isMode = (m: string): m is InterestedLeadsMode => (MODES as readonly string[]).includes(m);
+export const modeOf = (s: Pick<InterestedLeadSettings, "mode">): InterestedLeadsMode => (isMode(s.mode) ? s.mode : "off");
+
+/** Full auto can be chosen on this server: sending built (Phase 2) AND INTERESTED_LEADS_FULL_AUTO_ENABLED on. */
+export const fullAutoAvailable = () => FULL_AUTO_BUILT && isFullAutoAllowed();
+
+/** What actually runs: a saved full_auto that this server can't run is Review first. */
+export function effectiveMode(s: Pick<InterestedLeadSettings, "mode">): InterestedLeadsMode {
+  const m = modeOf(s);
+  return m === "full_auto" && !fullAutoAvailable() ? "review_first" : m;
+}
+
+export const fieldsOf = (s: Pick<InterestedLeadSettings, "fields">): string[] =>
+  Array.isArray(s.fields) ? (s.fields as unknown[]).filter((f): f is string => typeof f === "string") : [];
+
+export function templateMapOf(s: Pick<InterestedLeadSettings, "templateMap">): TemplateMap {
+  const raw = s.templateMap;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: TemplateMap = {};
+  for (const [field, byLang] of Object.entries(raw as Record<string, unknown>)) {
+    if (!byLang || typeof byLang !== "object" || Array.isArray(byLang)) continue;
+    out[field] = Object.fromEntries(Object.entries(byLang as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === "string" && !!e[1]));
+  }
+  return out;
+}
+
+/* ------------------------------------------------------------------ WhatsApp messaging limit (Meta, read only) */
+
+export interface MessagingLimitView extends MessagingLimit {
+  checkedAt: Date | null;
+  /** Why it could not be read (WhatsApp not set up, Meta error) — null when it was read. */
+  error: string | null;
+}
+
+let limitCache: { at: number; view: MessagingLimitView } | null = null;
+
+/** Meta's current messaging limit, read at most every 10 minutes; never throws (unknown → perDay null + error). */
+export async function messagingLimit(now = new Date(), fresh = false): Promise<MessagingLimitView> {
+  if (!fresh && limitCache && now.getTime() - limitCache.at < MESSAGING_LIMIT_CACHE_MS) return limitCache.view;
+  let view: MessagingLimitView;
+  try {
+    const tier = await deps().messagingLimitTier();
+    view = { ...parseMessagingTier(tier), checkedAt: now, error: tier ? null : "Meta returned no messaging limit" };
+  } catch (err) {
+    view = { tier: null, perDay: null, unlimited: false, checkedAt: now, error: (err instanceof Error ? err.message : String(err)).slice(0, 200) };
+  }
+  limitCache = { at: now.getTime(), view };
+  return view;
+}
+
+/** Tests only. */
+export function resetStoreState() {
+  limitCache = null;
+}
+
+/** The cap Full auto (and Shadow) actually uses: the daily cap, lowered to Meta's limit when that is smaller. */
+export const effectiveCap = (cap: number, limit: Pick<MessagingLimit, "perDay">) => (limit.perDay !== null ? Math.min(cap, limit.perDay) : cap);
+
+/* ------------------------------------------------------------------ Shadow run */
+
+/** Decisions logged during the latest Shadow run. */
+async function shadowDecisionsIn(s: InterestedLeadSettings): Promise<number> {
+  if (!s.shadowStartedAt) return 0;
+  return prisma.interestedLeadShadow.count({ where: { decidedAt: { gte: s.shadowStartedAt, ...(s.shadowEndedAt ? { lte: s.shadowEndedAt } : {}) } } });
+}
+
+export async function shadowProgress(s: InterestedLeadSettings, now = new Date()): Promise<ShadowReadiness & { startedAt: Date | null; endedAt: Date | null; running: boolean }> {
+  const decisions = await shadowDecisionsIn(s);
+  const r = shadowReadiness({ startedAt: s.shadowStartedAt, endedAt: s.shadowEndedAt, decisions }, s.shadowMinDays, s.shadowMinDecisions, now);
+  return { ...r, startedAt: s.shadowStartedAt, endedAt: s.shadowEndedAt, running: modeOf(s) === "shadow" };
+}
+
+export async function settingsView(s: InterestedLeadSettings) {
+  const [needsReview, waiting, limit, shadow, comparison, measured] = await Promise.all([
+    prisma.interestedLead.count({ where: { status: "needs_review" } }),
+    prisma.interestedLead.count({ where: { status: "new" } }),
+    messagingLimit(),
+    shadowProgress(s),
+    shadowComparison({}),
+    measurement(),
+  ]);
+  return {
+    mode: modeOf(s),
+    effectiveMode: effectiveMode(s),
+    fullAutoBuilt: FULL_AUTO_BUILT,
+    fullAutoFlag: isFullAutoAllowed(),
+    fullAutoAvailable: fullAutoAvailable(),
+    confidenceThreshold: s.confidenceThreshold,
+    dailyCap: s.dailyCap,
+    effectiveDailyCap: effectiveCap(s.dailyCap, limit),
+    gapMinSec: s.gapMinSec,
+    gapMaxSec: s.gapMaxSec,
+    startTime: s.startTime,
+    endTime: s.endTime,
+    timezone: s.timezone,
+    fields: fieldsOf(s),
+    templateMap: templateMapOf(s),
+    optOutPausePct: s.optOutPausePct,
+    failurePauseCount: s.failurePauseCount,
+    shadowMinDays: s.shadowMinDays,
+    shadowMinDecisions: s.shadowMinDecisions,
+    shadow,
+    shadowComparison: comparison.comparison,
+    // D: MEASURED from people's flags (Phase 2a, contacts.ts measurement): "Wrong lead" on leads the AI qualified, and
+    // opt-outs after a message. The confidence itself is only a rough filter.
+    falsePositive: measured.falsePositive,
+    optOut: measured.optOut,
+    suppressed: measured.suppressed,
+    whatsappLimit: limit,
+    updatedByEmail: s.updatedByEmail,
+    updatedAt: s.updatedAt,
+    counts: { needsReview, waiting },
+    defaults: DEFAULTS,
+    limits: LIMITS,
+  };
+}
+
+const SETTING_KEYS = [
+  "confidenceThreshold",
+  "dailyCap",
+  "gapMinSec",
+  "gapMaxSec",
+  "startTime",
+  "endTime",
+  "timezone",
+  "optOutPausePct",
+  "failurePauseCount",
+  "shadowMinDays",
+  "shadowMinDecisions",
+] as const;
+
+export async function saveSettings(input: SettingsInput, actor: Actor): Promise<InterestedLeadSettings> {
+  const clean: SettingsInput = {
+    ...input,
+    fields: input.fields.map((f) => f.trim()).filter(Boolean),
+    templateMap: Object.fromEntries(
+      Object.entries(input.templateMap)
+        .map(([f, byLang]) => [f.trim(), Object.fromEntries(Object.entries(byLang).filter(([, id]) => typeof id === "string" && id.trim()))] as const)
+        .filter(([, byLang]) => Object.keys(byLang).length > 0),
+    ),
+  };
+  // F: the cap may never be above WhatsApp's messaging limit (read fresh, so a just-lowered limit counts).
+  const limit = await messagingLimit(new Date(), true);
+  const problems = settingsProblems(clean, limit.perDay);
+  if (Object.keys(problems).length) throw bad(Object.values(problems)[0], problems);
+  const ids = [...new Set(Object.values(clean.templateMap).flatMap((m) => Object.values(m)))];
+  if (ids.length) {
+    const found = await prisma.whatsAppTemplate.findMany({ where: { id: { in: ids } }, select: { id: true } });
+    if (found.length !== ids.length) throw bad("A chosen WhatsApp template no longer exists. Pick it again.", { templateMap: "unknown template" });
+  }
+  const before = await getSettings();
+  const after = await prisma.interestedLeadSettings.update({
+    where: { id: SETTINGS_ID },
+    data: {
+      confidenceThreshold: clean.confidenceThreshold,
+      dailyCap: clean.dailyCap,
+      gapMinSec: clean.gapMinSec,
+      gapMaxSec: clean.gapMaxSec,
+      startTime: clean.startTime,
+      endTime: clean.endTime,
+      timezone: clean.timezone,
+      fields: clean.fields,
+      templateMap: clean.templateMap,
+      optOutPausePct: clean.optOutPausePct,
+      failurePauseCount: clean.failurePauseCount,
+      shadowMinDays: clean.shadowMinDays,
+      shadowMinDecisions: clean.shadowMinDecisions,
+      updatedByEmail: actor.email,
+    },
+  });
+  // One audit entry per changed setting: who, when, old → new.
+  for (const k of SETTING_KEYS) {
+    if (before[k] !== after[k]) await logEvent({ type: "setting_changed", oldValue: `${k}: ${before[k]}`, newValue: `${k}: ${after[k]}`, actor });
+  }
+  const fieldsBefore = fieldsOf(before).join(", ");
+  const fieldsAfter = fieldsOf(after).join(", ");
+  if (fieldsBefore !== fieldsAfter) await logEvent({ type: "setting_changed", oldValue: "interest fields", newValue: "interest fields", detail: `${fieldsBefore || "(none)"} → ${fieldsAfter || "(none)"}`, actor });
+  if (JSON.stringify(templateMapOf(before)) !== JSON.stringify(templateMapOf(after)))
+    await logEvent({ type: "setting_changed", oldValue: "templates", newValue: "templates", detail: `${JSON.stringify(templateMapOf(before))} → ${JSON.stringify(templateMapOf(after))}`, actor });
+  return after;
+}
+
+/* ================================================================== mode, kill switch */
+
+export const MODE_LABEL: Record<InterestedLeadsMode, string> = { off: "Off", review_first: "Review first", shadow: "Shadow", full_auto: "Full auto" };
+
+/**
+ * Change the mode. Full auto needs, in this order: the server flag, a long enough Shadow run (or an admin's override
+ * with its own confirmation), the risks confirmed — and Phase 2. In Phase 1 the last check always refuses it, so the
+ * mode never becomes full_auto.
+ */
+export async function setMode(next: string, opts: { confirmRisks?: boolean; overrideShadow?: boolean }, actor: Actor): Promise<InterestedLeadSettings> {
+  if (!isMode(next)) throw bad("Mode must be off, review_first, shadow or full_auto.");
+  const before = await getSettings();
+  if (next === "full_auto") {
+    if (!isFullAutoAllowed()) throw new InterestedLeadsError(403, "Full auto is turned off on this server (INTERESTED_LEADS_FULL_AUTO_ENABLED).");
+    const p = await shadowProgress(before);
+    if (!p.ready && opts.overrideShadow !== true)
+      throw conflict(
+        `Run Shadow mode first: Full auto needs ${p.needDays} days or ${p.needDecisions} decisions in Shadow (so far ${p.days} days, ${p.decisions} decisions). An admin can override this with a confirmation.`,
+        { shadow: p },
+      );
+    if (opts.confirmRisks !== true) throw bad("Tick the box to confirm you understand the risks of Full auto.", { confirmRisks: "required" });
+    if (!FULL_AUTO_BUILT) throw new InterestedLeadsError(403, "Full auto sending is not built yet (Phase 2). Use Review first or Shadow.");
+  }
+  const old = modeOf(before);
+  if (old === next) return before;
+  const now = new Date();
+  const data: Prisma.InterestedLeadSettingsUpdateInput = { mode: next, updatedByEmail: actor.email };
+  // Leaving Off: only calls that end from now on are read (calls made while it was off are never analysed).
+  if (old === "off") Object.assign(data, { scanFrom: now, scanCursor: now });
+  // A new Shadow run starts; leaving Shadow ends it (its length and decisions decide when Full auto may be chosen).
+  if (next === "shadow") Object.assign(data, { shadowStartedAt: now, shadowEndedAt: null });
+  if (old === "shadow") Object.assign(data, { shadowEndedAt: now });
+  const after = await prisma.interestedLeadSettings.update({ where: { id: SETTINGS_ID }, data });
+  await logEvent({ type: "mode_changed", oldValue: old, newValue: next, detail: `${MODE_LABEL[old]} → ${MODE_LABEL[next]}`, actor });
+  if (next === "full_auto" && opts.overrideShadow === true) await logEvent({ type: "shadow_overridden", newValue: "full_auto", detail: "Full auto chosen before Shadow ran long enough (admin override, confirmed)", actor });
+  return after;
+}
+
+/**
+ * "Stop all now" (kill switch): the mode goes back to Review first (Off stays Off), and every WhatsApp message this
+ * feature handed to the queue that has not gone out yet is cancelled. A message already being sent finishes.
+ */
+export async function stopAllNow(actor: Actor): Promise<{ cancelled: number; mode: InterestedLeadsMode }> {
+  const before = await getSettings();
+  const old = modeOf(before);
+  const next: InterestedLeadsMode = old === "off" ? "off" : "review_first";
+  const data: Prisma.InterestedLeadSettingsUpdateInput = { mode: next, updatedByEmail: actor.email };
+  if (old === "shadow") Object.assign(data, { shadowEndedAt: new Date() });
+  await prisma.interestedLeadSettings.update({ where: { id: SETTINGS_ID }, data });
+  const cancelled = await cancelOpenSends("Stopped with “Stop all now”");
+  await logEvent({ type: "kill_switch", oldValue: old, newValue: next, detail: `${MODE_LABEL[old]} → ${MODE_LABEL[next]}; ${cancelled} waiting message(s) cancelled`, actor });
+  logger.warn({ by: actor.email, cancelled }, "interested leads: Stop all now pressed — mode back to Review first");
+  return { cancelled, mode: next };
+}
+
+/** Cancel every message of this feature still QUEUED in the WhatsApp queue; its lead goes to Needs review. */
+export async function cancelOpenSends(reason: string): Promise<number> {
+  const r = reason.slice(0, 300);
+  let stopped = 0;
+  const sending = await prisma.interestedLead.findMany({ where: { status: "sending" } });
+  for (const lead of sending) {
+    const send = await latestSend(lead.id);
+    if (await cancelSendIfWaiting(send, r)) {
+      await prisma.interestedLead.updateMany({ where: { id: lead.id, status: "sending" }, data: { status: "needs_review", reason: `Not sent: ${r}`.slice(0, 300), result: null } });
+      stopped++;
+    }
+  }
+  return stopped;
+}
+
+/** Cancel the one-message batch behind `send` if its message is still QUEUED. True when it was cancelled. */
+export async function cancelSendIfWaiting(send: InterestedLeadSend | null, reason: string): Promise<boolean> {
+  if (!send?.batchId) return false;
+  const { count } = await prisma.whatsAppSend.updateMany({ where: { batchId: send.batchId, status: "QUEUED" }, data: { status: "CANCELLED", error: `Interested leads: ${reason}` } });
+  if (!count) return false;
+  await prisma.whatsAppSendBatch.updateMany({ where: { id: send.batchId, status: "RUNNING" }, data: { status: "CANCELLED", nextItemAt: null } });
+  await prisma.interestedLeadSend.update({ where: { id: send.id }, data: { status: "cancelled", error: reason.slice(0, 500) } });
+  return true;
+}
+
+/* ================================================================== events (audit log) */
+
+export async function logEvent(e: { type: string; leadId?: string | null; oldValue?: string | null; newValue?: string | null; detail?: string | null; actor?: Actor | null }) {
+  await prisma.interestedLeadEvent.create({
+    data: {
+      type: e.type,
+      leadId: e.leadId ?? null,
+      oldValue: e.oldValue ? e.oldValue.slice(0, 64) : null,
+      newValue: e.newValue ? e.newValue.slice(0, 64) : null,
+      detail: e.detail ? e.detail.slice(0, 500) : null,
+      userId: e.actor?.id ?? null,
+      userEmail: e.actor?.email ?? null,
+    },
+  });
+}
+
+export async function listEvents(page: number, pageSize: number, settingsOnly = false) {
+  const where: Prisma.InterestedLeadEventWhereInput = settingsOnly ? { type: { in: ["mode_changed", "setting_changed", "kill_switch", "shadow_overridden"] } } : {};
+  const [total, items] = await Promise.all([
+    prisma.interestedLeadEvent.count({ where }),
+    prisma.interestedLeadEvent.findMany({ where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], skip: (page - 1) * pageSize, take: pageSize }),
+  ]);
+  return { total, items };
+}
+
+/* ================================================================== the checks a send needs */
+
+export async function latestSend(leadId: string): Promise<InterestedLeadSend | null> {
+  return prisma.interestedLeadSend.findFirst({ where: { leadId }, orderBy: { attempt: "desc" } });
+}
+
+/**
+ * Why this number may not be messaged, or null: a WhatsApp contact that unsubscribed, blocked or is paused, and the
+ * existing do-not-call lists (calls, email contacts, saved customers). `dnc` is passed in so a tick loads it once.
+ */
+export async function blockedReason(lead: Pick<InterestedLead, "waPhone" | "phone">, dnc?: Set<string>): Promise<string | null> {
+  if (!lead.waPhone) return "No valid WhatsApp number";
+  const sup = await suppressionOf(lead.waPhone); // Phase 2a: this feature's opt-out list, before anything else
+  if (sup) return suppressionText(sup.reason);
+  const wa = await prisma.whatsAppContact.findUnique({ where: { phone: lead.waPhone }, select: { status: true } });
+  if (wa && wa.status !== "ACTIVE") return `WhatsApp contact is ${wa.status.toLowerCase()}`;
+  const set = dnc ?? (await deps().doNotCallPhones());
+  if (set.has(`+${lead.waPhone}`) || set.has(lead.phone)) return "On a do-not-contact / opt-out list";
+  return null;
+}
+
+/** The number already received (or is being sent) this template — from any feature, not only this one. */
+export async function alreadyReceived(waPhone: string | null, templateId: string): Promise<boolean> {
+  if (!waPhone) return false;
+  const n = await prisma.whatsAppSend.count({ where: { phone: waPhone, templateId, status: { in: ["QUEUED", "SENDING", "SENT", "DELIVERED", "READ"] } } });
+  return n > 0;
+}
+
+async function recipientFor(lead: InterestedLead) {
+  const { firstName, lastName } = splitName(lead.customerName);
+  const businessName = await deps()
+    .businessFor(lead.callLogId, lead.phone, lead.language)
+    .catch(() => null);
+  const wa = lead.waPhone ? await prisma.whatsAppContact.findUnique({ where: { phone: lead.waPhone }, select: { id: true, status: true } }) : null;
+  return { phone: lead.waPhone, firstName, lastName, businessName, whatsappContactId: wa?.id ?? null, status: wa?.status ?? null };
+}
+
+/** "The template needs {{business_name}}, which is empty for this customer" — null when every variable has a value. */
+export async function templateProblem(lead: InterestedLead, template: Pick<WhatsAppTemplate, "variables" | "providerTemplateName">): Promise<string | null> {
+  if (!template.providerTemplateName) return "The template has no Meta template name";
+  const r = await recipientFor(lead);
+  const missing = missingTemplateVariables(template, buildWhatsAppVars({ ...r, phone: lead.waPhone }));
+  return missing.length ? `The template needs ${missing.map((m) => `{{${m}}}`).join(", ")}, which is empty for this customer` : null;
+}
+
+export const consentLinesOf = (l: Pick<InterestedLead, "consentLines">): string[] =>
+  Array.isArray(l.consentLines) ? (l.consentLines as unknown[]).filter((x): x is string => typeof x === "string") : [];
+
+/* ================================================================== sending ("Send template", a person's click) */
+
+/**
+ * Hand one message to the existing WhatsApp queue. The lead is claimed first (only from `from` statuses), so a kill
+ * switch or a second click can never send it twice. On a queue error the lead is marked failed (never retried here).
+ */
+async function dispatchSend(lead: InterestedLead, template: WhatsAppTemplate, from: string[], actor: Actor, extra: Prisma.InterestedLeadUpdateManyMutationInput = {}): Promise<boolean> {
+  const attempt = lead.sendAttempts + 1;
+  const { count } = await prisma.interestedLead.updateMany({
+    where: { id: lead.id, status: { in: from } },
+    data: { ...extra, status: "sending", templateId: template.id, sentVia: "manual", sendAttempts: attempt, reason: null, result: "queued" },
+  });
+  if (!count) return false;
+  const send = await prisma.interestedLeadSend.create({ data: { leadId: lead.id, attempt, via: "manual", templateId: template.id, status: "queued", createdByEmail: actor.email } });
+  try {
+    const recipient = await recipientFor(lead);
+    const batchId = await deps().createSendBatch(template.id, recipient);
+    const item = await prisma.whatsAppSend.findFirst({ where: { batchId }, select: { id: true } });
+    await prisma.interestedLeadSend.update({ where: { id: send.id }, data: { batchId, whatsappSendId: item?.id ?? null } });
+    await prisma.interestedLead.update({ where: { id: lead.id }, data: { whatsappSendId: item?.id ?? null } });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    await prisma.interestedLeadSend.update({ where: { id: send.id }, data: { status: "failed", error: msg.slice(0, 500) } });
+    await prisma.interestedLead.update({ where: { id: lead.id }, data: { status: "failed", reason: `Could not queue the message: ${msg}`.slice(0, 300), result: "failed" } });
+    logger.warn({ leadId: lead.id, err: msg }, "interested leads: WhatsApp queue refused the message");
+    return false;
+  }
+  await logEvent({ type: "manual_sent", leadId: lead.id, newValue: template.name.slice(0, 64), detail: `${lead.customerName ?? lead.phone} — attempt ${attempt}`, actor });
+  return true;
+}
+
+/** The call's transcript as numbered lines, for ticking the consent evidence by hand. Admin only (route). */
+export async function leadTranscript(leadId: string) {
+  const lead = await prisma.interestedLead.findUnique({ where: { id: leadId } });
+  if (!lead) throw notFound();
+  const log = await prisma.aiCallLog.findUnique({ where: { id: lead.callLogId }, select: { transcript: true } });
+  return { leadId, lines: transcriptLines(log?.transcript) };
+}
+
+/**
+ * "Send template" (Review first and Shadow: new / needs review, or a failed lead's one retry). Admin only (route).
+ * Consent needs EVIDENCE: the lead's saved lines, or transcript lines the admin ticks now (`consentLines`, positions
+ * from leadTranscript; at least one of them the customer's). Those are saved with the lead (source person, who, when).
+ */
+export async function sendManually(leadId: string, body: { templateId?: string | null; consentLines?: number[] }, actor: Actor) {
+  const s = await getSettings();
+  if (modeOf(s) === "off") throw conflict("Interested leads is Off. Choose Review first in Settings to send.");
+  const lead = await prisma.interestedLead.findUnique({ where: { id: leadId } });
+  if (!lead) throw notFound();
+  const from = ["new", "needs_review", "failed"];
+  if (!from.includes(lead.status)) throw conflict(`This lead is ${lead.status.replace("_", " ")} — it can't be sent now.`);
+  if (lead.sendAttempts >= MAX_SEND_ATTEMPTS) throw conflict(`Already tried ${lead.sendAttempts} times — not sent again.`);
+
+  const { picked, extra } = await consentFromPerson(lead, body.consentLines, actor);
+
+  const templateId = body.templateId || lead.templateId || templateFor(templateMapOf(s), lead.field, lead.language);
+  if (!templateId) throw bad("Pick a WhatsApp template (no template is set for this field and language).", { templateId: "required" });
+  const template = await prisma.whatsAppTemplate.findUnique({ where: { id: templateId } });
+  if (!template) throw bad("That WhatsApp template no longer exists.");
+  const blocked = await blockedReason(lead);
+  if (blocked) throw conflict(`Not sent: ${blocked}.`);
+  const status = await deps().templateStatus(template.id);
+  if (!status.approved) throw conflict(`Not sent: the template is not approved in Meta (${status.detail}).`);
+  const problem = await templateProblem(lead, template);
+  if (problem) throw bad(`Not sent: ${problem}.`);
+  if (await alreadyReceived(lead.waPhone, template.id)) throw conflict("Not sent: this number already received this template.");
+
+  const ok = await dispatchSend(lead, template, from, actor, extra);
+  if (!ok) {
+    const fresh = await prisma.interestedLead.findUnique({ where: { id: leadId } });
+    if (fresh?.status === "failed") throw new InterestedLeadsError(502, fresh.reason ?? "The WhatsApp queue refused the message.");
+    throw conflict("This lead changed meanwhile — reload and try again.");
+  }
+  if (picked.length) await logEvent({ type: "consent_evidence", leadId, newValue: "person", detail: `${picked.length} transcript line(s) ticked`, actor });
+  // Phase 2a: a person sending it is a person approving it — counted as qualified (by a person) and moved to WhatsApp
+  // Contacts. Never fails the send that already happened.
+  await qualifyLead(leadId, "person", actor).catch((err) => logger.warn({ leadId, err: err instanceof Error ? err.message : String(err) }, "interested leads: move to WhatsApp Contacts failed"));
+  return leadView((await prisma.interestedLead.findUnique({ where: { id: leadId } }))!, new Map([[template.id, template]]));
+}
+
+/**
+ * The consent a person confirms: the lead's saved evidence, or transcript lines ticked now (`consentLines`, positions
+ * from leadTranscript; at least one of them the customer's), returned as the columns to save (source person).
+ * The AI's NO can't be overridden; no evidence → refused.
+ */
+async function consentFromPerson(lead: InterestedLead, consentLines: number[] | undefined, actor: Actor) {
+  const saved = consentLinesOf(lead).length > 0;
+  let picked: ReturnType<typeof transcriptLines> = [];
+  if (!saved && consentLines?.length) {
+    const log = await prisma.aiCallLog.findUnique({ where: { id: lead.callLogId }, select: { transcript: true } });
+    const wanted = new Set(consentLines);
+    picked = transcriptLines(log?.transcript).filter((l) => wanted.has(l.index));
+    if (picked.length !== wanted.size) throw bad("A ticked line is not in this call's transcript. Reload and tick it again.", { consentLines: "unknown line" });
+    if (!hasCustomerEvidence(picked)) throw bad("Tick at least one line where the CUSTOMER agreed (a “Customer:” line).", { consentLines: "no customer line" });
+  }
+  const consent = manualConsentProblem(lead.whatsappConsent, saved, picked.length > 0);
+  if (consent) throw bad(consent, { consent: "required" });
+  let extra: Prisma.InterestedLeadUpdateManyMutationInput = {};
+  if (picked.length) {
+    const log = await prisma.aiCallLog.findUnique({ where: { id: lead.callLogId }, select: { providerCallId: true, voiceCallId: true, endedAt: true } });
+    extra = {
+      consentLines: evidenceTexts(picked),
+      consentCallId: log?.providerCallId ?? log?.voiceCallId ?? lead.callLogId,
+      consentAt: log?.endedAt ?? lead.callDate,
+      consentSavedAt: new Date(),
+      consentSource: "person",
+      consentByEmail: actor.email,
+    };
+  }
+  return { picked, extra };
+}
+
+/**
+ * "Approve" (Phase 2a, ADMIN): a person confirms a Needs-review lead — or a new one the AI did not qualify (confidence
+ * below the threshold) — as a real interested lead with consent. Needs consent evidence like "Send template". It goes to
+ * the Leads tab, counts as qualified by a person and is moved to WhatsApp Contacts. Nothing is sent.
+ */
+export async function approveLead(leadId: string, body: { consentLines?: number[] }, actor: Actor) {
+  const s = await getSettings();
+  if (modeOf(s) === "off") throw conflict("Interested leads is Off. Choose Review first in Settings to approve leads.");
+  const lead = await prisma.interestedLead.findUnique({ where: { id: leadId } });
+  if (!lead) throw notFound();
+  if (!["needs_review", "new"].includes(lead.status)) throw conflict(`This lead is ${lead.status.replace("_", " ")} — it can't be approved.`);
+  if (lead.qualifiedAt) throw conflict("This lead is already approved.");
+  if (lead.wrongLeadAt) throw conflict("This lead is marked as a wrong lead.");
+  const blocked = await blockedReason(lead);
+  if (blocked) throw conflict(`Not approved: ${blocked}.`);
+  const { picked, extra } = await consentFromPerson(lead, body.consentLines, actor);
+  const { count } = await prisma.interestedLead.updateMany({
+    where: { id: leadId, status: lead.status, qualifiedAt: null },
+    data: { ...extra, status: "new", reason: null, qualifiedAt: new Date(), qualifiedBy: "person" },
+  });
+  if (!count) throw conflict("This lead changed meanwhile — reload and try again.");
+  if (picked.length) await logEvent({ type: "consent_evidence", leadId, newValue: "person", detail: `${picked.length} transcript line(s) ticked`, actor });
+  await logEvent({ type: "approved", leadId, oldValue: lead.status, newValue: "new", actor });
+  await qualifyLead(leadId, "person", actor);
+  return leadView((await prisma.interestedLead.findUnique({ where: { id: leadId } }))!, new Map());
+}
+
+export async function dismissLead(leadId: string, actor: Actor) {
+  const lead = await prisma.interestedLead.findUnique({ where: { id: leadId } });
+  if (!lead) throw notFound();
+  const { count } = await prisma.interestedLead.updateMany({ where: { id: leadId, status: { in: ["new", "needs_review", "failed", "not_interested"] } }, data: { status: "dismissed", reason: `Dismissed by ${actor.email}` } });
+  if (!count) throw conflict(`This lead is ${lead.status.replace("_", " ")} — it can't be dismissed.`);
+  await logEvent({ type: "dismissed", leadId, oldValue: lead.status, newValue: "dismissed", actor });
+}
+
+/* ================================================================== lists */
+
+type TemplateLite = Pick<WhatsAppTemplate, "id" | "name" | "languageCode">;
+
+export function leadView(l: InterestedLead, templates: Map<string, TemplateLite>, mapped: string | null = null, suppressed: string | null = null) {
+  return {
+    id: l.id,
+    callLogId: l.callLogId,
+    customerName: l.customerName,
+    phone: l.phone,
+    waPhone: l.waPhone,
+    language: l.language,
+    callDate: l.callDate,
+    callOutcome: l.callOutcome,
+    status: l.status,
+    reason: l.reason,
+    interested: l.interested,
+    whatsappConsent: l.whatsappConsent,
+    confidence: l.confidence,
+    field: l.field,
+    snippet: l.snippet,
+    analysisError: l.analysisError,
+    consent: {
+      lines: consentLinesOf(l),
+      callId: l.consentCallId,
+      at: l.consentAt,
+      savedAt: l.consentSavedAt,
+      source: l.consentSource,
+      byEmail: l.consentByEmail,
+    },
+    templateId: l.templateId,
+    templateName: l.templateId ? (templates.get(l.templateId)?.name ?? null) : null,
+    mappedTemplateId: mapped,
+    mappedTemplateName: mapped ? (templates.get(mapped)?.name ?? null) : null,
+    sentVia: l.sentVia,
+    sendAttempts: l.sendAttempts,
+    canRetry: l.sendAttempts < MAX_SEND_ATTEMPTS,
+    sentAt: l.sentAt,
+    result: l.result,
+    // Phase 2a
+    qualifiedAt: l.qualifiedAt,
+    qualifiedBy: l.qualifiedBy,
+    contact: { id: l.contactId, result: l.contactResult, note: l.contactNote, at: l.contactAt },
+    wrongLead: l.wrongLeadAt ? { at: l.wrongLeadAt, byEmail: l.wrongLeadByEmail } : null,
+    suppressed,
+    createdAt: l.createdAt,
+  };
+}
+
+async function templatesById(ids: (string | null | undefined)[]): Promise<Map<string, TemplateLite>> {
+  const unique = [...new Set(ids.filter((x): x is string => !!x))];
+  if (!unique.length) return new Map();
+  const rows = await prisma.whatsAppTemplate.findMany({ where: { id: { in: unique } }, select: { id: true, name: true, languageCode: true } });
+  return new Map(rows.map((r) => [r.id, r]));
+}
+
+export const LEAD_TABS = { leads: ["new", "sending", "sent", "failed"], needs_review: ["needs_review"], all: null } as const;
+export type LeadTab = keyof typeof LEAD_TABS;
+
+export async function listLeads(q: { tab: LeadTab; search?: string; page: number; pageSize: number }) {
+  const statuses = LEAD_TABS[q.tab];
+  const where: Prisma.InterestedLeadWhereInput = {
+    ...(statuses ? { status: { in: [...statuses] } } : {}),
+    ...(q.search ? { OR: [{ customerName: { contains: q.search } }, { phone: { contains: q.search } }] } : {}),
+  };
+  const [total, rows, s] = await Promise.all([
+    prisma.interestedLead.count({ where }),
+    prisma.interestedLead.findMany({ where, orderBy: { createdAt: "desc" }, skip: (q.page - 1) * q.pageSize, take: q.pageSize }),
+    getSettings(),
+  ]);
+  const map = templateMapOf(s);
+  const mappedOf = (l: InterestedLead) => templateFor(map, l.field, l.language);
+  const templates = await templatesById(rows.flatMap((l) => [l.templateId, mappedOf(l)]));
+  const suppressed = await suppressedAmong(rows.map((l) => l.waPhone));
+  return { total, items: rows.map((l) => leadView(l, templates, mappedOf(l), (l.waPhone && suppressed.get(l.waPhone)) || null)) };
+}
+
+/** WhatsApp templates that can be picked (they have a Meta name), with Meta's approval. */
+export async function templateOptions() {
+  const rows = await prisma.whatsAppTemplate.findMany({ where: { providerTemplateName: { not: null } }, orderBy: { name: "asc" }, select: { id: true, name: true, languageCode: true, providerTemplateName: true } });
+  const out = [];
+  for (const t of rows) {
+    const st = await deps()
+      .templateStatus(t.id)
+      .catch((err: unknown) => ({ approved: false, detail: err instanceof Error ? err.message : "Meta could not be checked" }));
+    out.push({ ...t, approved: st.approved, approvalDetail: st.detail });
+  }
+  return out;
+}
+
+/* ================================================================== Shadow decisions (review screen) */
+
+export interface ShadowFilters {
+  from?: string; // YYYY-MM-DD in the settings' time zone
+  to?: string;
+  decision?: ShadowDecision;
+  field?: string;
+  language?: string;
+}
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function shadowWhere(f: ShadowFilters, tz: string): Prisma.InterestedLeadShadowWhereInput {
+  const where: Prisma.InterestedLeadShadowWhereInput = {};
+  const decided: Prisma.DateTimeFilter = {};
+  const dayStart = (d: string) => startOfTodayIn(tz, new Date(`${d}T12:00:00Z`));
+  if (f.from && DATE_RE.test(f.from)) decided.gte = dayStart(f.from);
+  if (f.to && DATE_RE.test(f.to)) decided.lt = new Date(dayStart(f.to).getTime() + 24 * 3_600_000);
+  if (decided.gte || decided.lt) where.decidedAt = decided;
+  if (f.decision) where.decision = f.decision;
+  if (f.field) where.field = f.field;
+  if (f.language) where.language = f.language;
+  return where;
+}
+
+/** What a person did with the lead: sent it ("Send template"), dismissed it, or not yet. */
+export type PersonAction = "sent" | "dismissed" | "pending";
+const personActionOf = (status: string | undefined): PersonAction =>
+  status === "sent" || status === "sending" || status === "failed" ? "sent" : status === "dismissed" ? "dismissed" : "pending";
+
+/** Shadow said send (now or later) and the person sent → agree; dismissed → disagree. Shadow said review: the reverse. */
+export function agreementOf(decision: string, action: PersonAction): "agree" | "disagree" | "pending" {
+  if (action === "pending") return "pending";
+  const shadowSends = decision === "would_send" || decision === "would_queue";
+  return shadowSends === (action === "sent") ? "agree" : "disagree";
+}
+
+function shadowRow(r: InterestedLeadShadow, lead: InterestedLead | undefined, templates: Map<string, TemplateLite>) {
+  const action = personActionOf(lead?.status);
+  return {
+    id: r.id,
+    leadId: r.leadId,
+    decidedAt: r.decidedAt,
+    decision: r.decision,
+    code: r.code,
+    reason: r.reason,
+    customerName: r.customerName,
+    phone: lead?.phone ?? (r.waPhone ? `+${r.waPhone}` : null),
+    field: r.field,
+    language: r.language,
+    templateId: r.templateId,
+    templateName: r.templateId ? (templates.get(r.templateId)?.name ?? null) : null,
+    confidence: r.confidence,
+    threshold: r.threshold,
+    consentLines: lead ? consentLinesOf(lead) : [],
+    personAction: action,
+    personTemplateName: lead?.templateId ? (templates.get(lead.templateId)?.name ?? null) : null,
+    agreement: agreementOf(r.decision, action),
+  };
+}
+
+async function shadowComparison(f: ShadowFilters, tz: string = DEFAULTS.timezone) {
+  const rows = await prisma.interestedLeadShadow.findMany({ where: shadowWhere(f, tz), select: { leadId: true, decision: true }, take: 20_000 });
+  const leads = rows.length ? await prisma.interestedLead.findMany({ where: { id: { in: rows.map((r) => r.leadId) } }, select: { id: true, status: true } }) : [];
+  const statusOf = new Map(leads.map((l) => [l.id, l.status]));
+  const byDecision = Object.fromEntries(SHADOW_DECISIONS.map((d) => [d, 0])) as Record<ShadowDecision, number>;
+  const comparison = { agree: 0, disagree: 0, pending: 0, wouldSendDismissed: 0, wouldReviewSent: 0 };
+  for (const r of rows) {
+    if (r.decision in byDecision) byDecision[r.decision as ShadowDecision]++;
+    const action = personActionOf(statusOf.get(r.leadId));
+    const a = agreementOf(r.decision, action);
+    comparison[a]++;
+    if (a === "disagree" && action === "dismissed") comparison.wouldSendDismissed++;
+    if (a === "disagree" && action === "sent") comparison.wouldReviewSent++;
+  }
+  return { total: rows.length, byDecision, comparison };
+}
+
+export async function shadowList(f: ShadowFilters, page: number, pageSize: number) {
+  const s = await getSettings();
+  const where = shadowWhere(f, s.timezone);
+  const [total, rows, summary] = await Promise.all([
+    prisma.interestedLeadShadow.count({ where }),
+    prisma.interestedLeadShadow.findMany({ where, orderBy: [{ decidedAt: "desc" }, { id: "desc" }], skip: (page - 1) * pageSize, take: pageSize }),
+    shadowComparison(f, s.timezone),
+  ]);
+  const leads = rows.length ? await prisma.interestedLead.findMany({ where: { id: { in: rows.map((r) => r.leadId) } } }) : [];
+  const byId = new Map(leads.map((l) => [l.id, l]));
+  const templates = await templatesById([...rows.map((r) => r.templateId), ...leads.map((l) => l.templateId)]);
+  return { total, items: rows.map((r) => shadowRow(r, byId.get(r.leadId), templates)), summary: { ...summary, progress: await shadowProgress(s) } };
+}
+
+/** For the Interested leads page header and the menu: mode and whether there is anything to show. Any signed-in user. */
+export async function publicConfig() {
+  const s = await getSettings();
+  const any = await prisma.interestedLead.count();
+  return {
+    mode: modeOf(s),
+    effectiveMode: effectiveMode(s),
+    fullAutoAvailable: fullAutoAvailable(),
+    hasLeads: any > 0,
+  };
+}

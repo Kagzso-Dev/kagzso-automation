@@ -1,0 +1,194 @@
+# Interested leads (Interested customer → WhatsApp) — Phase 1 + 2a
+
+Customers who showed interest on an AI call, and agreed on the call to receive WhatsApp messages, get a WhatsApp
+template after a person clicks **Send template**. **Shadow** mode also runs the Full auto rules on every lead and logs
+what Full auto *would* have sent, so it can be compared with what people did. **Nothing is ever sent without a
+person's click.** Phase 2a moves real interested leads to **WhatsApp Contacts** with an "Interested: <field>" tag,
+adds this feature's **opt-out list**, the **Approve**, **Add to opt-out** and **Wrong lead** actions, and the measured
+false-positive and opt-out rates. Full auto sending, auto-pause and the Auto-sent review tab come in Phase 2b.
+
+- **Settings → Interested leads** (admins only): Off (default) / Review first / Shadow / Full auto (shown, not
+  available yet), Stop all now, the limits and the change log.
+- **WhatsApp → Interested leads** (`/interested-leads`, admins and editors): Leads, Needs review, Shadow decisions,
+  All. The menu item appears once the mode is not Off. Admins send and approve; editors may also **Add to opt-out**
+  and mark a **Wrong lead**.
+
+## How it works
+
+1. **Read.** Every 15 s the worker reads finished AI calls: COMPLETED, ended after the mode left Off, and settled for
+   2 minutes. A call whose outcome is `interested`, or whose call insights say interested or highly interested,
+   becomes one lead. Declined calls (not interested, do not call, wrong person) are skipped. Calls are only read.
+2. **Analyse.** The transcript goes to the Data Quality AI (`DATA_QUALITY_AI_PROVIDER`: Ollama on this machine, Groq
+   or Gemini). It must answer with strict JSON: interested, whatsapp_consent, confidence 0–1, field (one of the
+   allowed fields), evidence, and `consent_lines` (the transcript lines that show the consent, copied exactly). A
+   missing key, a wrong type, an out-of-range value, an unreachable AI or a call with no transcript gives **"Analysis
+   failed"**: the lead goes to Needs review. The confidence is only a rough filter.
+3. **Consent evidence.** Each line the AI quoted is looked up word for word in the transcript. A line the AI made up
+   or changed is dropped. Evidence counts only when at least one kept line is the customer's own. Saved with the lead:
+   - the exact lines
+   - the call ID (the Plivo / Twilio ID, else the voice backend's, else the call log's)
+   - when the call ended and when the evidence was saved
+   - its source: the AI, or a person (with their name)
+
+   **No evidence → Needs review, never sent.** To send such a lead, an admin ticks the transcript lines where the
+   customer agreed in the Send dialog; at least one must be a "Customer:" line. When the AI found the customer said
+   no, nobody can send it.
+4. **Review first.** An interested lead with consent evidence waits under **Leads** for an admin's **Send template**.
+   The send still checks that:
+   - the number is not on an opt-out list: a WhatsApp contact that is unsubscribed, blocked or paused, or the
+     do-not-call lists (calls, email contacts, saved customers)
+   - the template is approved in Meta and every variable is filled
+   - the number has not already received this template, from any feature
+
+   Messages go through the existing WhatsApp queue (`createWhatsAppSendBatch` → `whatsapp-bulk-send`), so its own
+   checks still apply. A failed send is never retried by itself. A person may try once more, and that is the last
+   attempt.
+5. **Shadow.** The same as Review first, plus the Full auto rules run on each analysed interested lead (and each
+   failed analysis), and their verdict is logged. Shadow never sends anything. The verdict is one of:
+   - **would send**: every rule passed
+   - **would send later**: outside the sending hours, or the daily cap was reached
+   - **would hold for review**: the first rule that failed, with its reason
+
+   The rules, in order: interested; consent; consent evidence; confidence ≥ threshold; a valid WhatsApp number; an
+   allowed field; not opted out; a template for the field and the call's language ("no template" otherwise); approved
+   in Meta; variables filled; not already received; inside the sending hours; under the daily cap.
+
+   The cap counts today's "would send" decisions. The gap between sends is not simulated.
+
+   The **Shadow decisions** tab shows each verdict with the contact, field, language, template, confidence and
+   reason, next to what a person did (sent, dismissed, not yet). It counts how often the two agree.
+6. **Follow.** A message a person sent is followed afterwards: sent, delivered, read, replied (a WhatsApp Inbox
+   message), failed, or opted out (a STOP-style reply, a contact that became unsubscribed or blocked, or Meta 131050).
+   An opt-out puts the number on the opt-out list automatically (Phase 2a).
+
+## Phase 2a: WhatsApp Contacts, the tag, the opt-out list, the rates
+
+- **Qualified lead.** The AI alone qualifies a lead when it is interested, said yes to WhatsApp, has consent evidence
+  found in the transcript, and its confidence is at or above the threshold. Anything less waits for a person:
+  **Approve** (admins; Needs review, or a new lead below the threshold) or **Send template**. Approving needs consent
+  evidence exactly like sending (saved, or customer lines ticked), the AI's "no" can't be overridden, and approving
+  sends nothing.
+- **Move to WhatsApp Contacts.** A qualified lead's number is looked up in WhatsApp Contacts (the number is unique):
+  - no contact → one is **created** with the first and last name from the call, nothing else
+  - a contact exists → it is **never changed** (not its name, business, status, pause or archive), only tagged
+  - **not added or tagged**: no valid WhatsApp number, on the opt-out list, on the do-not-contact / unsubscribe
+    lists, or a contact that is unsubscribed or blocked. The lead shows why.
+  - It happens once per lead, in Review first and Shadow (never while Off). Moving is not sending.
+- **The tag.** `Interested: <field>` ("Interested: Other" when no allowed field fits), stored in the new
+  `whatsapp_contact_tags` table with the call date, the call language and the source call ID. One tag per contact and
+  label; a newer call refreshes it. **WhatsApp Contacts** shows it as a badge (hover for the call) and gets a **tag
+  filter**, which appears only once tags exist. The `whatsapp_contacts` table itself has no new column, and the
+  list, imports and sending behave as before.
+- **The opt-out list** (`interested_leads_suppressions`): number, reason (`opted_out`, `wrong_lead`,
+  `do_not_contact`), the lead, a note, who added it (empty = automatic, from an opt-out reply) and when. A number is
+  listed once; the first reason stays. For a listed number, in every mode:
+  - a new call never becomes a lead
+  - no "Interested" tag (an existing one is removed)
+  - every send path of this feature refuses it: Send template, Approve, and Shadow's would-send rules
+  - its open leads are closed and a message still waiting in the queue is cancelled (one being sent finishes)
+  - the WhatsApp contact is not changed or deleted. Other features (WhatsApp Contacts bulk send, schedules, Inbox) do
+    not read this list.
+- **Add to opt-out** (admins and editors): reason "The customer opted out" or "Do not contact", with an optional note.
+- **Wrong lead** (admins and editors): the false-positive flag on the lead (who, when), the number on the opt-out list
+  as `wrong_lead`, and its tag removed. A lead is flagged once. There is no undo in the page yet.
+- **Measured rates** (Settings, next to the threshold):
+  - **False-positive rate** = leads the AI alone qualified that someone marked Wrong lead ÷ all leads the AI
+    qualified. Leads a person approved are not counted in it.
+  - **Opt-out rate** = leads a message went to whose number then opted out ÷ all leads a message went to.
+  - The opt-out list size, by reason.
+
+## Settings
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| Confidence threshold | 0.85 | Minimum 0.7. A lead at or above it (with consent evidence) goes to WhatsApp Contacts without a person. Next to it: the measured false-positive and opt-out rates (Phase 2a). |
+| Daily send cap | 50 | Maximum 200, and never above WhatsApp's current messaging limit. That limit is read live from Meta (`whatsapp_business_manager_messaging_limit`, read only, cached 10 min), shown next to the cap, and shared by every WhatsApp send of the business portfolio. When it can't be read, the page says so and the 200 maximum applies. |
+| Random gap | 20–60 s | Used by Full auto in Phase 2. |
+| Sending hours | 9:00 AM – 9:00 PM, India (IST) | Uses the same time picker as the other schedules. |
+| Interest fields → template per language | none | |
+| Auto-pause | 3 % opt-outs / blocks in 24 h, 3 failures in a row | Used in Phase 2. It pauses on these two rates only, because the WhatsApp webhook here carries no quality-rating signal (it handles only `messages`). |
+| Shadow before Full auto | 7 days or 50 decisions | Whichever comes first, counted over the latest Shadow run. An admin can override it with a confirmation, which is logged. |
+
+- **Change log (audit):** every mode change and every changed setting is logged with who, when and old → new, as
+  are Stop all now, sends, dismissals and consent lines ticked by a person. The last 10 setting and mode changes
+  show on the Settings page.
+- **Stop all now:** the mode goes back to Review first (Off stays Off), and every message from this feature still
+  waiting in the WhatsApp queue is cancelled, the same way as Hard stop. Its lead goes to Needs review. A message
+  already being sent finishes.
+- **Full auto:** refused in Phase 1. In order, it will need:
+  1. `INTERESTED_LEADS_FULL_AUTO_ENABLED=true`
+  2. the Shadow requirement, or the admin override
+  3. the risks confirmed
+  4. Phase 2
+
+## The fixed consent question in agent prompts
+
+`INTERESTED_LEADS_CONSENT_QUESTION` lists the call languages whose AI Agents must ask the fixed question once, word
+for word, after the customer shows interest. In English it is "May I send the details on WhatsApp?", and each
+language has its own fixed line in `apps/api/src/domain/interestedLeads/consentQuestion.ts`. It defaults to empty,
+which means no agent changes at all: the same compiled flow and the same "unpublished changes" hash.
+
+- A listed language's agents show "unpublished changes" and get the question on their next publish.
+- Guided Call Flows are never changed.
+- Every line except English was written for this feature. Have a native speaker check it before listing the language.
+
+## Turning it on
+
+1. Apply migrations `0053_interested_leads` and `0054_interested_leads_contacts` with `npm run prisma:deploy`. 0053
+   adds five new tables; 0054 adds two (`interested_leads_suppressions`, `whatsapp_contact_tags`) and nullable columns
+   on `interested_leads`. Nothing else changes. To undo, stop the API and worker, then run
+   `prisma/migrations/0054_interested_leads_contacts/down.sql` first and `0053_interested_leads/down.sql` second.
+   Without 0054 the WhatsApp Contacts list still works (no badges, no filter).
+2. Restart the API and the worker. In Settings, map the fields to templates, then choose **Review first** or
+   **Shadow**.
+3. Optional: set `INTERESTED_LEADS_CONSENT_QUESTION=en`, restart the API and republish the English agents.
+
+## Verifying safely (test WhatsApp numbers only)
+
+Use WhatsApp numbers you control, and a template that is approved in Meta. The duplicate rule means one number gets
+a template only once, so use one test number per step.
+
+1. In Settings → Interested leads:
+   - add the field `Website` and map it in English to the approved template
+   - keep the hours at 9 AM–9 PM IST
+   - check that the WhatsApp limit shows next to the cap
+   - choose **Shadow**
+2. From the AI Agent's "Test call to my number", place three calls to test number 1. Have the agent ask "May I send
+   the details on WhatsApp?" and answer:
+   - **A (qualifies):** "Yes, I'm interested in a website. Yes, please send it on WhatsApp."
+   - **B (no consent):** "I'm interested in a website, but don't message me, just call next week."
+   - **C (unclear):** "Hmm, maybe, I'm not sure."
+3. About 2–3 minutes after each call ends, check the results:
+   - **Nothing arrives on WhatsApp.**
+   - A is under Leads with **Consent evidence** (the two lines, the call ID, the time).
+   - B and C are under Needs review with the reason.
+   - **Shadow decisions** shows A "Would send", B "Would hold for review: No clear WhatsApp consent…", and C either
+     "Would hold…" or not listed (not interested), each with its reason.
+4. Click **Send template** on A. It arrives once, and the Shadow row shows "Sent by a person · Agrees".
+5. Place call A to test number 2 and click Send template, then press **Stop all now** before the queue sends it.
+   Check that:
+   - the mode is back to Review first
+   - the message is cancelled and never arrives
+   - the change log shows who pressed it
+
+### Phase 2a with 3 sample leads
+
+Mode **Review first**, threshold 0.85, fields `Restaurant` and `Hospital`. Use three test numbers you control (X, Y,
+Z); X must not be in WhatsApp Contacts yet, Y must already be there with a name you'll recognise.
+
+1. **Lead 1 (qualifies, new contact):** call X and answer "I run a restaurant… yes, send the details on WhatsApp".
+   After 2–3 minutes: the lead shows "Added to WhatsApp Contacts"; WhatsApp Contacts has **one** contact for X with
+   the badge **Interested: Restaurant** (hover: call date, language, call ID) and the tag filter lists it. Call X
+   again the same way: still one contact, the lead shows "Tagged in WhatsApp Contacts". Nothing arrives on WhatsApp.
+2. **Lead 2 (existing contact, low confidence):** call Y and answer hesitantly ("maybe… ok, WhatsApp is fine"). If
+   it lands below 0.85 it is not moved; click **Approve**. Y's name, business and status in WhatsApp Contacts are
+   unchanged and it gets the badge. Settings shows it is not counted in the AI's false-positive rate.
+3. **Lead 3 (opt-out and Wrong lead):** call Z and qualify as in step 1. As an **editor**, click **Wrong lead**:
+   the tag disappears from Z, the lead is closed, and Settings shows the false-positive rate as 1 of N. Call Z again:
+   no new lead appears. Then on lead 1 click **Add to opt-out**: X's tag disappears, a **Send template** on X is
+   refused ("On the Interested leads opt-out list"), and nothing is sent.
+
+Calls, agents (unless `INTERESTED_LEADS_CONSENT_QUESTION` is set), voices, WhatsApp Templates and Inbox, and LinkedIn
+behave as before in every mode. WhatsApp Contacts changes only by new contacts for qualified leads' new numbers, the tag
+badges and the tag filter; existing contacts, imports and sending are unchanged. This feature sends only through the
+existing WhatsApp queue after a person's click.

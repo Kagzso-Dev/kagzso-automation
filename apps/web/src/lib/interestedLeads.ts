@@ -1,0 +1,256 @@
+// Interested leads (Interested customer → WhatsApp; migrations 0053 + 0054). PHASE 1 + 2a. Settings → Interested leads
+// (admins): Off (default) / Review first / Shadow / Full auto (shown, not available until Phase 2b), the kill switch,
+// the change log, the measured false-positive and opt-out rates. The page /interested-leads (admins and editors): Leads,
+// Needs review, Shadow decisions, All; Approve (admins), Add to opt-out and Wrong lead (admins and editors). WhatsApp
+// Contacts: "Interested: <field>" tag badges and a tag filter (components/interestedLeads/ContactTags.tsx).
+
+import { useQuery } from "@tanstack/react-query";
+import { api } from "./api";
+
+export const INTERESTED_LEADS_PATH = "/interested-leads";
+export const INTERESTED_LEADS_API = "/api/interested-leads";
+export const INTERESTED_LEADS_KEY = ["interested-leads"] as const;
+
+export type Mode = "off" | "review_first" | "shadow" | "full_auto";
+export type LeadStatus = "analysing" | "new" | "needs_review" | "sending" | "sent" | "failed" | "not_interested" | "dismissed";
+export type SendResult = "queued" | "sent" | "delivered" | "read" | "replied" | "failed" | "opted_out";
+export type ShadowDecision = "would_send" | "would_queue" | "would_review";
+export type PersonAction = "sent" | "dismissed" | "pending";
+
+export const MODE_LABEL: Record<Mode, string> = { off: "Off", review_first: "Review first", shadow: "Shadow", full_auto: "Full auto" };
+export const STATUS_LABEL: Record<LeadStatus, string> = {
+  analysing: "Analysing",
+  new: "Waiting for a click",
+  needs_review: "Needs review",
+  sending: "Sending",
+  sent: "Sent",
+  failed: "Failed",
+  not_interested: "Not interested",
+  dismissed: "Dismissed",
+};
+export const RESULT_LABEL: Record<SendResult, string> = { queued: "Queued", sent: "Sent", delivered: "Delivered", read: "Read", replied: "Replied", failed: "Failed", opted_out: "Opted out" };
+export const DECISION_LABEL: Record<ShadowDecision, string> = { would_send: "Would send", would_queue: "Would send later", would_review: "Would hold for review" };
+export const ACTION_LABEL: Record<PersonAction, string> = { sent: "Sent by a person", dismissed: "Dismissed", pending: "Not decided yet" };
+
+export interface InterestedLeadsConfig {
+  mode: Mode;
+  effectiveMode: Mode;
+  fullAutoAvailable: boolean;
+  hasLeads: boolean;
+  canEdit: boolean;
+  /** Phase 2a: "Add to opt-out" and "Wrong lead" (admins and editors). */
+  canFlag?: boolean;
+  languages: { code: string; name: string }[];
+  decisions: ShadowDecision[];
+}
+
+export function useInterestedLeadsConfig(enabled = true) {
+  return useQuery({
+    queryKey: [...INTERESTED_LEADS_KEY, "config"],
+    queryFn: () => api<InterestedLeadsConfig>(`${INTERESTED_LEADS_API}/config`),
+    enabled,
+    retry: false,
+    staleTime: 60_000,
+  });
+}
+
+/** The page is in the menu once the feature is on (or has leads to look at). */
+export const interestedLeadsVisible = (c: Pick<InterestedLeadsConfig, "mode" | "hasLeads"> | null | undefined) =>
+  !!c && (c.mode === "review_first" || c.mode === "shadow" || c.mode === "full_auto" || c.hasLeads === true);
+
+export const INTERESTED_LEADS_NAV_ITEM = { to: INTERESTED_LEADS_PATH, label: "Interested leads", icon: "whatsapp" as const };
+
+/** On: "Interested leads" goes at the end of the WhatsApp section. Off: the groups untouched. */
+export function withInterestedLeadsItem<G extends { label: string; items: readonly object[] }>(groups: G[], on: boolean): G[] {
+  if (!on) return groups;
+  return groups.map((g) => (g.label === "WhatsApp" ? ({ ...g, items: [...g.items, INTERESTED_LEADS_NAV_ITEM] } as G) : g));
+}
+
+export interface ShadowProgress {
+  ready: boolean;
+  days: number;
+  decisions: number;
+  needDays: number;
+  needDecisions: number;
+  startedAt: string | null;
+  endedAt: string | null;
+  running: boolean;
+}
+
+export interface Settings {
+  mode: Mode;
+  effectiveMode: Mode;
+  fullAutoBuilt: boolean;
+  fullAutoFlag: boolean;
+  fullAutoAvailable: boolean;
+  confidenceThreshold: number;
+  dailyCap: number;
+  effectiveDailyCap: number;
+  gapMinSec: number;
+  gapMaxSec: number;
+  startTime: string;
+  endTime: string;
+  timezone: string;
+  fields: string[];
+  templateMap: Record<string, Record<string, string>>;
+  optOutPausePct: number;
+  failurePauseCount: number;
+  shadowMinDays: number;
+  shadowMinDecisions: number;
+  shadow: ShadowProgress;
+  shadowComparison: { agree: number; disagree: number; pending: number; wouldSendDismissed: number; wouldReviewSent: number };
+  /** Phase 2a: "Wrong lead" flags on leads the AI qualified (wrongLeadAll: every flag, a person's approvals included). */
+  falsePositive: { rate: number | null; wrongLead: number; qualified: number; wrongLeadAll: number; measured: boolean };
+  /** Phase 2a: leads a message went to whose number then opted out. */
+  optOut: { rate: number | null; optedOut: number; sent: number; measured: boolean };
+  suppressed: { total: number } & Record<SuppressionReason, number>;
+  whatsappLimit: { tier: string | null; perDay: number | null; unlimited: boolean; checkedAt: string | null; error: string | null };
+  updatedByEmail: string | null;
+  updatedAt: string;
+  counts: { needsReview: number; waiting: number };
+  limits: {
+    threshold: { min: number; max: number };
+    dailyCap: { min: number; max: number };
+    gap: { min: number; max: number };
+    optOutPausePct: { min: number; max: number };
+    failurePauseCount: { min: number; max: number };
+    shadowMinDays: { min: number; max: number };
+    shadowMinDecisions: { min: number; max: number };
+    fields: { max: number; nameMax: number };
+  };
+}
+
+export interface AuditEvent {
+  id: string;
+  type: string;
+  oldValue: string | null;
+  newValue: string | null;
+  detail: string | null;
+  userEmail: string | null;
+  createdAt: string;
+}
+
+export interface TemplateOption {
+  id: string;
+  name: string;
+  languageCode: string;
+  providerTemplateName: string | null;
+  approved: boolean;
+  approvalDetail: string;
+}
+
+export interface ConsentEvidence {
+  lines: string[];
+  callId: string | null;
+  at: string | null;
+  savedAt: string | null;
+  source: "ai" | "person" | null;
+  byEmail: string | null;
+}
+
+export interface Lead {
+  id: string;
+  customerName: string | null;
+  phone: string;
+  waPhone: string | null;
+  language: string;
+  callDate: string;
+  callOutcome: string | null;
+  status: LeadStatus;
+  reason: string | null;
+  interested: boolean | null;
+  whatsappConsent: boolean | null;
+  confidence: number | null;
+  field: string | null;
+  snippet: string | null;
+  analysisError: string | null;
+  consent: ConsentEvidence;
+  templateId: string | null;
+  templateName: string | null;
+  mappedTemplateId: string | null;
+  mappedTemplateName: string | null;
+  sentVia: "manual" | null;
+  sendAttempts: number;
+  canRetry: boolean;
+  sentAt: string | null;
+  result: SendResult | null;
+  // Phase 2a
+  qualifiedAt: string | null;
+  qualifiedBy: "ai" | "person" | null;
+  contact: { id: string | null; result: "created" | "existing" | "skipped" | null; note: string | null; at: string | null };
+  wrongLead: { at: string; byEmail: string | null } | null;
+  /** On the opt-out list, and why (null = not listed). */
+  suppressed: SuppressionReason | null;
+  createdAt: string;
+}
+
+export type SuppressionReason = "opted_out" | "wrong_lead" | "do_not_contact";
+export const SUPPRESSION_LABEL: Record<SuppressionReason, string> = { opted_out: "Opted out", wrong_lead: "Wrong lead", do_not_contact: "Do not contact" };
+
+/** A tag on a WhatsApp contact (Interested leads, migration 0054). */
+export interface ContactTag {
+  label: string;
+  field: string | null;
+  callDate: string | null;
+  callLanguage: string | null;
+  sourceCallId: string | null;
+}
+
+/** The tag labels in use, for the WhatsApp Contacts filter. Empty when none (or the feature's tables are missing). */
+export function useContactTagLabels() {
+  return useQuery({
+    queryKey: [...INTERESTED_LEADS_KEY, "contact-tags"],
+    queryFn: () => api<{ items: { label: string; count: number }[] }>(`${INTERESTED_LEADS_API}/contact-tags`),
+    retry: false,
+    staleTime: 60_000,
+  });
+}
+
+export interface TranscriptLine {
+  index: number;
+  speaker: "customer" | "agent" | "other";
+  text: string;
+}
+
+export interface ShadowRow {
+  id: string;
+  leadId: string;
+  decidedAt: string;
+  decision: ShadowDecision;
+  code: string | null;
+  reason: string;
+  customerName: string | null;
+  phone: string | null;
+  field: string | null;
+  language: string;
+  templateName: string | null;
+  confidence: number | null;
+  threshold: number;
+  consentLines: string[];
+  personAction: PersonAction;
+  personTemplateName: string | null;
+  agreement: "agree" | "disagree" | "pending";
+}
+
+export interface ShadowSummary {
+  total: number;
+  byDecision: Record<ShadowDecision, number>;
+  comparison: { agree: number; disagree: number; pending: number; wouldSendDismissed: number; wouldReviewSent: number };
+  progress: ShadowProgress;
+}
+
+export interface ShadowFilters {
+  from: string;
+  to: string;
+  decision: string;
+  field: string;
+  language: string;
+}
+
+export const filterQuery = (f: ShadowFilters) => {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(f)) if (v) p.set(k, v);
+  return p.toString();
+};
+
+export const pct = (r: number | null) => (r === null ? "—" : `${(r * 100).toFixed(1)}%`);

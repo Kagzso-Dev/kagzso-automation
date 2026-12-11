@@ -238,6 +238,21 @@ export async function getPhoneNumberInfo(): Promise<WhatsAppPhoneNumberInfo> {
   };
 }
 
+/**
+ * Meta's messaging limit (business-initiated conversations per 24 hours, shared by the whole business portfolio),
+ * e.g. "TIER_250", "TIER_2K", "TIER_UNLIMITED"; null when Meta returns none. Read only (Interested leads shows it and
+ * keeps its daily cap under it). The older per-number field messaging_limit_tier is deprecated by Meta.
+ */
+export async function getMessagingLimitTier(): Promise<string | null> {
+  const creds = await loadCredentials();
+  const json = await graphRequest<{ whatsapp_business_manager_messaging_limit?: string }>(
+    creds,
+    "GET",
+    `${creds.phoneNumberId}?fields=whatsapp_business_manager_messaging_limit`,
+  );
+  return json.whatsapp_business_manager_messaging_limit ?? null;
+}
+
 export interface MetaMessageTemplate {
   name: string;
   status: string;

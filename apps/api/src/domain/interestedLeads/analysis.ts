@@ -1,0 +1,111 @@
+// Interested leads — reading one finished call's transcript with the AI: was the customer interested, did they clearly
+// agree to receive WhatsApp messages, how sure is the AI, which allowed interest field, the words that showed it, and
+// the exact transcript lines that show the consent (consent evidence). Those lines are then looked up WORD FOR WORD in
+// the transcript (rules.verifyEvidence): a line the AI made up or changed is dropped, and with no customer line left
+// there is no evidence (→ Needs review, never sent). The AI's confidence is only a rough filter.
+//
+// Uses the API's existing AI client (services/dataQualityAi.ts: DATA_QUALITY_AI_PROVIDER — Ollama on this machine,
+// Groq or Gemini), one request at a time, temperature 0, JSON only. The answer is checked strictly here: anything
+// missing, of the wrong type or out of range is an AnalysisError, and the caller then sends NOTHING and puts the lead
+// in Needs review ("analysis failed"). The call itself, its outcome and its insights are never changed.
+
+import { z } from "zod";
+import { AI_CALL_LANGUAGE_NAMES, type AiCallLanguage } from "@dispatch/shared";
+import { SNIPPET_MAX, TRANSCRIPT_MAX_CHARS } from "../../config/interestedLeads.js";
+import { allowedField, verifyEvidence, type TranscriptLine } from "./rules.js";
+
+export class AnalysisError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AnalysisError";
+  }
+}
+
+export interface Analysis {
+  interested: boolean;
+  whatsappConsent: boolean;
+  confidence: number;
+  /** One of the allowed fields as the admin wrote it, or null (none fits / not said). */
+  field: string | null;
+  /** The customer's words that showed interest (and consent), short. */
+  snippet: string;
+  /** Consent evidence: the transcript lines the AI quoted that really are in the transcript (in transcript order). */
+  evidence: TranscriptLine[];
+}
+
+/** The last TRANSCRIPT_MAX_CHARS characters (interest and consent are said near the end of a call). */
+export function clipTranscript(t: string): string {
+  const s = t.trim();
+  return s.length <= TRANSCRIPT_MAX_CHARS ? s : `…${s.slice(s.length - TRANSCRIPT_MAX_CHARS)}`;
+}
+
+export function buildPrompt(transcript: string, fields: readonly string[], language: string): string {
+  const lang = AI_CALL_LANGUAGE_NAMES[language as AiCallLanguage] ?? language;
+  const list = fields.length ? fields.map((f) => `"${f.replace(/"/g, "'")}"`).join(", ") : "(none)";
+  return [
+    "You review the transcript of a sales phone call made by an AI agent. Answer with ONE JSON object and nothing else.",
+    `The call was in ${lang}. Lines start with the speaker (agent / customer).`,
+    "",
+    "Keys:",
+    '  "interested": true only if the CUSTOMER clearly showed interest in the offer (not just politeness or questions).',
+    '  "whatsapp_consent": true only if the CUSTOMER clearly agreed, on this call, to receive details on WhatsApp',
+    "      (for example: the agent asked to send details on WhatsApp and the customer said yes). Otherwise false.",
+    '  "confidence": a number from 0 to 1 — how sure you are that BOTH answers above are right.',
+    `  "field": which ONE of these interest fields the customer wanted: ${list}. Copy it exactly, or null if none fits.`,
+    `  "evidence": the customer's own words that show the interest (at most ${SNIPPET_MAX} characters).`,
+    '  "consent_lines": the transcript lines that show the WhatsApp consent, copied EXACTLY as written, one string each',
+    "      (the agent's question and the customer's yes), at most 3. An empty list when there is no consent.",
+    "",
+    "If unsure, answer false. Never guess consent. Never write a consent line that is not in the transcript.",
+    "",
+    "Transcript:",
+    "<<<",
+    clipTranscript(transcript),
+    ">>>",
+  ].join("\n");
+}
+
+const answerSchema = z.object({
+  interested: z.boolean(),
+  whatsapp_consent: z.boolean(),
+  confidence: z.number().finite().min(0).max(1),
+  field: z.string().max(200).nullable(),
+  evidence: z.string(),
+  consent_lines: z.array(z.string().max(2000)).max(10).default([]),
+});
+
+/**
+ * Check the AI's answer. Throws AnalysisError for anything that isn't exactly the expected shape. The consent lines are
+ * kept only when the AI says there was consent, and only those found in `transcript`.
+ */
+export function parseAnalysis(raw: unknown, fields: readonly string[], transcript: string): Analysis {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new AnalysisError("the AI did not answer with a JSON object");
+  const r = answerSchema.safeParse(raw);
+  if (!r.success) {
+    const issue = r.error.issues[0];
+    throw new AnalysisError(`invalid answer (${issue?.path.join(".") || "?"}: ${issue?.message ?? "wrong shape"})`);
+  }
+  const d = r.data;
+  const snippet = d.evidence.replace(/\s+/g, " ").trim().slice(0, SNIPPET_MAX);
+  const whatsappConsent = d.interested && d.whatsapp_consent;
+  return {
+    interested: d.interested,
+    whatsappConsent,
+    confidence: Math.round(d.confidence * 1000) / 1000,
+    field: allowedField(fields, d.field),
+    snippet,
+    evidence: whatsappConsent ? verifyEvidence(transcript, d.consent_lines) : [],
+  };
+}
+
+/** Ask the AI and check its answer. Throws AnalysisError (bad answer) or the AI client's own error (unreachable). */
+export async function analyseTranscript(
+  generate: (prompt: string) => Promise<unknown>,
+  transcript: string | null,
+  fields: readonly string[],
+  language: string,
+): Promise<Analysis> {
+  if (!transcript || !transcript.trim()) throw new AnalysisError("the call has no transcript");
+  const raw = await generate(buildPrompt(transcript, fields, language));
+  return parseAnalysis(raw, fields, transcript);
+}

@@ -1823,3 +1823,194 @@ model LinkedInAssistantDoNotContact {
 
   @@map("linkedin_assistant_do_not_contact")
 }
+
+// ---------------------------------------------------------------- Interested leads (Interested customer → WhatsApp)
+// Migration 0053. New tables only, no relations to or from any other table: call logs, WhatsApp templates and
+// WhatsApp sends are only referenced by id (read, never altered). Written only by apps/api/src/domain/interestedLeads.
+// Settings → Interested leads: Off (default) / Review first / Full auto (INTERESTED_LEADS_FULL_AUTO_ENABLED).
+
+model InterestedLeadSettings {
+  id                  String    @id @db.VarChar(16) // always "default"
+  mode                String    @default("off") @db.VarChar(16) // off | review_first | shadow | full_auto (Phase 2)
+  confidenceThreshold Float     @default(0.85)
+  dailyCap            Int       @default(50) // never above Meta's messaging limit when that is known
+  gapMinSec           Int       @default(20)
+  gapMaxSec           Int       @default(60)
+  startTime           String    @default("09:00") @db.VarChar(5)
+  endTime             String    @default("21:00") @db.VarChar(5)
+  timezone            String    @default("Asia/Kolkata") @db.VarChar(64)
+  fields              Json? // string[]: allowed interest fields
+  templateMap         Json? // { [field]: { [language]: whatsappTemplateId } }
+  optOutPausePct      Float     @default(3) // Full auto auto-pause thresholds (used from Phase 2)
+  failurePauseCount   Int       @default(3)
+  shadowMinDays       Int       @default(7) // Full auto needs a Shadow run this long …
+  shadowMinDecisions  Int       @default(50) // … or with this many decisions (an admin can override)
+  shadowStartedAt     DateTime? // the latest Shadow run
+  shadowEndedAt       DateTime? // null while Shadow runs
+  scanFrom            DateTime? // calls that ended before this are never read (set when the mode leaves Off)
+  scanCursor          DateTime? // the last call end time read
+  updatedByEmail      String?   @db.VarChar(191)
+  updatedAt           DateTime  @updatedAt
+
+  @@map("interested_leads_settings")
+}
+
+model InterestedLead {
+  id              String    @id @default(cuid())
+  callLogId       String    @unique @db.VarChar(191) // ai_call_logs.id (read only)
+  phone           String    @db.VarChar(20) // as on the call (E.164)
+  waPhone         String?   @db.VarChar(20) // WhatsApp digits; null = not a valid WhatsApp number
+  customerName    String?   @db.VarChar(160)
+  language        String    @default("en") @db.VarChar(8)
+  callDate        DateTime
+  callOutcome     String?   @db.VarChar(32)
+  status          String    @default("analysing") @db.VarChar(20) // see domain/interestedLeads/rules.ts LEAD_STATUSES
+  reason          String?   @db.VarChar(300)
+  interested      Boolean?
+  whatsappConsent Boolean?
+  confidence      Float?
+  field           String?   @db.VarChar(60)
+  snippet         String?   @db.VarChar(500)
+  analysisError   String?   @db.VarChar(300)
+  analysedAt      DateTime?
+  // Consent evidence: the exact transcript lines that show the consent, the call they came from and when.
+  consentLines    Json? // string[]: exact transcript lines (at least one of the customer's)
+  consentCallId   String?   @db.VarChar(191) // the call's provider id (Plivo / Twilio), else the voice backend's, else ai_call_logs.id
+  consentAt       DateTime? // when the call ended (the consent was given on it)
+  consentSavedAt  DateTime? // when the evidence was saved
+  consentSource   String?   @db.VarChar(8) // ai | person
+  consentByEmail  String?   @db.VarChar(191) // the person who ticked the lines (source person)
+  templateId      String?   @db.VarChar(191) // whatsapp_templates.id (read only)
+  sentVia         String?   @db.VarChar(8) // manual (Phase 2 adds auto)
+  sendAttempts    Int       @default(0)
+  whatsappSendId  String?   @db.VarChar(191) // whatsapp_sends.id of the latest attempt (read only)
+  sentAt          DateTime?
+  result          String?   @db.VarChar(16) // queued | sent | delivered | read | replied | failed | opted_out
+  resultAt        DateTime?
+  // Phase 2a (migration 0054): a real interested lead (AI: interested + verified consent evidence + confidence at or
+  // above the threshold; or a person's Approve / Send) is moved to WhatsApp Contacts and tagged "Interested: <field>".
+  qualifiedAt      DateTime?
+  qualifiedBy      String?   @db.VarChar(8) // ai | person
+  contactId        String?   @db.VarChar(191) // whatsapp_contacts.id it was moved to (that contact is never changed)
+  contactResult    String?   @db.VarChar(16) // created | existing | skipped
+  contactNote      String?   @db.VarChar(300) // why it was skipped (opt-out list, do-not-contact, opted out, …)
+  contactAt        DateTime?
+  // "Wrong lead": the false-positive flag (the number also goes on the opt-out list as wrong_lead).
+  wrongLeadAt      DateTime?
+  wrongLeadByEmail String?   @db.VarChar(191)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([status, createdAt])
+  @@index([waPhone])
+  @@index([qualifiedBy, qualifiedAt])
+  @@map("interested_leads")
+}
+
+// One row per send attempt, with the WhatsApp result followed afterwards.
+model InterestedLeadSend {
+  id             String    @id @default(cuid())
+  leadId         String    @db.VarChar(191)
+  attempt        Int
+  via            String    @db.VarChar(8) // manual (Phase 2 adds auto)
+  templateId     String    @db.VarChar(191)
+  batchId        String?   @db.VarChar(191) // whatsapp_send_batches.id (read only)
+  whatsappSendId String?   @db.VarChar(191) // whatsapp_sends.id (read only)
+  status         String    @default("queued") @db.VarChar(16) // queued | sent | delivered | read | failed | skipped | cancelled
+  error          String?   @db.VarChar(500)
+  errorCode      String?   @db.VarChar(32)
+  sentAt         DateTime?
+  deliveredAt    DateTime?
+  readAt         DateTime?
+  repliedAt      DateTime?
+  optedOutAt     DateTime?
+  createdByEmail String?   @db.VarChar(191)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([leadId])
+  @@index([via, createdAt])
+  @@index([status])
+  @@map("interested_leads_sends")
+}
+
+// Shadow mode: what Full auto WOULD have done with a lead (nothing is sent). One row per lead, written when the lead
+// is analysed while the mode is Shadow. Compared on the "Shadow decisions" tab with what a person did.
+model InterestedLeadShadow {
+  id           String   @id @default(cuid())
+  leadId       String   @unique @db.VarChar(191)
+  decision     String   @db.VarChar(16) // would_send | would_queue | would_review
+  code         String?  @db.VarChar(32) // the rule that decided (rules.ts GateCode); null = every rule passed
+  reason       String   @db.VarChar(300)
+  waPhone      String?  @db.VarChar(20)
+  customerName String?  @db.VarChar(160)
+  field        String?  @db.VarChar(60)
+  language     String   @db.VarChar(8)
+  templateId   String?  @db.VarChar(191)
+  confidence   Float?
+  threshold    Float
+  decidedAt    DateTime @default(now())
+
+  @@index([decidedAt])
+  @@index([decision, decidedAt])
+  @@map("interested_leads_shadow")
+}
+
+// Audit log: mode changes and settings saves (who, when, old → new), Stop all now, Shadow runs, sends, dismissals.
+model InterestedLeadEvent {
+  id        String   @id @default(cuid())
+  type      String   @db.VarChar(32)
+  leadId    String?  @db.VarChar(191)
+  oldValue  String?  @db.VarChar(64)
+  newValue  String?  @db.VarChar(64)
+  detail    String?  @db.VarChar(500)
+  userId    String?  @db.VarChar(191)
+  userEmail String?  @db.VarChar(191)
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([type, createdAt])
+  @@index([leadId])
+  @@map("interested_leads_events")
+}
+
+// Interested leads, Phase 2a (migration 0054): numbers this feature must leave alone. Everything on it is excluded from
+// lead creation, the "Interested" tag and every send path of Interested leads, in every mode. Other features
+// (WhatsApp Contacts, schedules, Inbox) do not read it.
+model InterestedLeadSuppression {
+  id           String   @id @default(cuid())
+  phone        String   @unique @db.VarChar(20) // WhatsApp digits, as interested_leads.waPhone
+  reason       String   @db.VarChar(16) // opted_out | wrong_lead | do_not_contact
+  leadId       String?  @db.VarChar(191) // the lead it was added from, if any
+  note         String?  @db.VarChar(300)
+  addedByEmail String?  @db.VarChar(191) // null = added automatically (an opt-out reply to a message)
+  addedAt      DateTime @default(now())
+
+  @@index([reason, addedAt])
+  @@map("interested_leads_suppressions")
+}
+
+// Tags on WhatsApp contacts (migration 0054). Written only by Interested leads today ("Interested: <field>", with the
+// call it came from). A separate table: whatsapp_contacts itself is untouched (no column, no foreign key), so its
+// imports, lists and sending behave exactly as before. One tag per contact and label; a newer call refreshes it.
+model WhatsAppContactTag {
+  id             String    @id @default(cuid())
+  contactId      String    @db.VarChar(191) // whatsapp_contacts.id
+  phone          String    @db.VarChar(20) // the contact's phone, for removal by number
+  label          String    @db.VarChar(80) // "Interested: Restaurant"
+  kind           String    @default("interested") @db.VarChar(16)
+  field          String?   @db.VarChar(60)
+  callDate       DateTime?
+  callLanguage   String?   @db.VarChar(8)
+  sourceCallId   String?   @db.VarChar(191) // the call's provider id (Plivo / Twilio), else the voice backend's, else ai_call_logs.id
+  leadId         String?   @db.VarChar(191) // interested_leads.id
+  createdByEmail String?   @db.VarChar(191) // null = added automatically
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([contactId, label])
+  @@index([label])
+  @@index([phone])
+  @@index([leadId])
+  @@map("whatsapp_contact_tags")
+}

@@ -1,0 +1,574 @@
+// /interested-leads — admins and editors. PHASE 1 + 2a. Tabs:
+//   Leads             interested customers from AI calls with their consent evidence; "Send template" (admins);
+//                     whether the lead was moved to WhatsApp Contacts (tagged "Interested: <field>"); "Approve"
+//                     (admins), "Add to opt-out" and "Wrong lead" (admins and editors)
+//   Needs review      no consent evidence, the analysis failed or could not tell (with the reason)
+//   Shadow decisions  what Full auto WOULD have done with each lead (nothing was sent by it), next to what a person
+//                     did: counters, agreement, filters
+//   All
+
+import { useState, type ReactNode } from "react";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "../../lib/api";
+import {
+  ACTION_LABEL,
+  DECISION_LABEL,
+  filterQuery,
+  INTERESTED_LEADS_API,
+  INTERESTED_LEADS_KEY,
+  MODE_LABEL,
+  RESULT_LABEL,
+  STATUS_LABEL,
+  SUPPRESSION_LABEL,
+  useInterestedLeadsConfig,
+  type ConsentEvidence,
+  type InterestedLeadsConfig,
+  type Lead,
+  type ShadowDecision,
+  type ShadowFilters,
+  type ShadowRow,
+  type ShadowSummary,
+  type TemplateOption,
+  type TranscriptLine,
+} from "../../lib/interestedLeads";
+import { useConfirm } from "../confirm";
+import { PageHeader } from "../PageHeader";
+import { useToast } from "../toast";
+import { Badge, EmptyState, ErrorNote, Modal, Spinner, Table, Tabs, type BadgeTone } from "../ui";
+
+type Tab = "leads" | "needs_review" | "shadow" | "all";
+const TABS: { value: Tab; label: string }[] = [
+  { value: "leads", label: "Leads" },
+  { value: "needs_review", label: "Needs review" },
+  { value: "shadow", label: "Shadow decisions" },
+  { value: "all", label: "All" },
+];
+
+const STATUS_TONE: Record<string, BadgeTone> = { new: "accent", needs_review: "warn", sending: "accent", sent: "ok", failed: "crit", not_interested: "neutral", dismissed: "neutral", analysing: "neutral" };
+const DECISION_TONE: Record<ShadowDecision, BadgeTone> = { would_send: "ok", would_queue: "accent", would_review: "warn" };
+const when = (d: string | null | undefined) => (d ? new Date(d).toLocaleString() : "—");
+
+export function InterestedLeadsPage() {
+  const config = useInterestedLeadsConfig();
+  const [tab, setTab] = useState<Tab>("leads");
+  if (config.isLoading) return <Spinner />;
+  if (config.error) return <ErrorNote error={config.error} />;
+  const c = config.data!;
+  return (
+    <div>
+      <PageHeader title="Interested leads" subtitle={`Customers who showed interest on an AI call. Mode: ${MODE_LABEL[c.effectiveMode]}.`} />
+      {c.mode === "off" ? (
+        <p role="note" className="mb-4 rounded-lg border border-line bg-surface-muted px-3 py-2 text-sm text-slate-600">
+          Interested leads is Off: no call is read and nothing is sent. {c.canEdit ? "Turn it on in Settings → Interested leads." : "An admin can turn it on in Settings."}
+        </p>
+      ) : null}
+      {c.effectiveMode === "shadow" ? (
+        <p role="note" className="mb-4 rounded-lg border border-accent/30 bg-accent-soft px-3 py-2 text-sm text-ink">
+          Shadow mode: the Full auto rules run on every lead and only log what they would send (see Shadow decisions). Nothing is sent without a person's click.
+        </p>
+      ) : null}
+      <Tabs tabs={TABS} value={tab} onChange={setTab} idPrefix="il" ariaLabel="Interested leads" />
+      <div id="il-panel" role="tabpanel" className="mt-4">
+        {tab === "shadow" ? <ShadowTab config={c} /> : <LeadsTab tab={tab} config={c} />}
+      </div>
+    </div>
+  );
+}
+
+/* ================================================================== consent evidence */
+
+function Evidence({ consent }: { consent: ConsentEvidence }) {
+  if (!consent.lines.length) return <span className="text-crit">No consent evidence</span>;
+  return (
+    <details>
+      <summary className="cursor-pointer text-ok">Consent evidence ({consent.lines.length} line{consent.lines.length === 1 ? "" : "s"})</summary>
+      <ul className="mt-1 space-y-0.5 italic text-slate-600">
+        {consent.lines.map((l, i) => (
+          <li key={i}>“{l}”</li>
+        ))}
+      </ul>
+      <p className="mt-1 text-slate-550">
+        Call {consent.callId ?? "—"} · {when(consent.at)} · {consent.source === "person" ? `ticked by ${consent.byEmail ?? "a person"}` : "found by the AI"}
+        {consent.savedAt ? `, saved ${when(consent.savedAt)}` : ""}
+      </p>
+    </details>
+  );
+}
+
+/* ================================================================== leads */
+
+function LeadsTab({ tab, config }: { tab: Exclude<Tab, "shadow">; config: InterestedLeadsConfig }) {
+  const [page, setPage] = useState(1);
+  const [search, setSearch] = useState("");
+  const [sending, setSending] = useState<Lead | null>(null);
+  const [approving, setApproving] = useState<Lead | null>(null);
+  const [flagging, setFlagging] = useState<{ lead: Lead; kind: "opt-out" | "wrong-lead" } | null>(null);
+  const qc = useQueryClient();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const pageSize = 25;
+  const q = useQuery({
+    queryKey: [...INTERESTED_LEADS_KEY, "leads", tab, page, search],
+    queryFn: () => api<{ total: number; items: Lead[] }>(`${INTERESTED_LEADS_API}/leads?tab=${tab}&page=${page}&pageSize=${pageSize}${search ? `&search=${encodeURIComponent(search)}` : ""}`),
+    placeholderData: keepPreviousData,
+  });
+  const dismiss = useMutation({
+    mutationFn: (id: string) => api(`${INTERESTED_LEADS_API}/leads/${id}/dismiss`, { method: "POST", notify: false }),
+    onSuccess: () => toast.success("Dismissed"),
+    onError: (err) => toast.fromError(err),
+    onSettled: () => void qc.invalidateQueries({ queryKey: INTERESTED_LEADS_KEY }),
+  });
+  if (q.isLoading) return <Spinner />;
+  if (q.error) return <ErrorNote error={q.error} />;
+  const d = q.data!;
+  return (
+    <div className="space-y-3">
+      <input type="search" className="input max-w-xs" placeholder="Search name or phone" aria-label="Search leads" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
+      {!d.items.length ? (
+        <EmptyState title={tab === "needs_review" ? "Nothing needs review" : "No interested leads yet"}>
+          {tab === "needs_review" ? "Leads without consent evidence, and failed analyses, show up here with the reason." : "Interested customers from AI calls show up here a few minutes after the call ends."}
+        </EmptyState>
+      ) : (
+        <Table head={["Customer", "Call", "Field / language", "Consent · confidence", "What showed interest", "Status", ""]}>
+          {d.items.map((l) => (
+            <tr key={l.id} className="border-b border-line/60 align-top">
+              <td className="px-4 py-2">
+                <div className="font-medium text-ink">{l.customerName ?? "—"}</div>
+                <div className="text-xs text-slate-550">{l.phone}</div>
+              </td>
+              <td className="whitespace-nowrap px-4 py-2 text-xs text-slate-600">{when(l.callDate)}</td>
+              <td className="px-4 py-2 text-xs">
+                <div>{l.field ?? "—"}</div>
+                <div className="text-slate-550">{config.languages.find((x) => x.code === l.language)?.name ?? l.language}</div>
+              </td>
+              <td className="max-w-xs px-4 py-2 text-xs">
+                {l.whatsappConsent === false ? <span className="text-crit">Said no to WhatsApp</span> : <Evidence consent={l.consent} />}
+                <div className="text-slate-550">Confidence: {l.confidence == null ? "—" : l.confidence.toFixed(2)}</div>
+              </td>
+              <td className="max-w-xs px-4 py-2 text-xs italic text-slate-600">{l.snippet ? `“${l.snippet}”` : "—"}</td>
+              <td className="px-4 py-2 text-xs">
+                <Badge tone={STATUS_TONE[l.status] ?? "neutral"}>{STATUS_LABEL[l.status] ?? l.status}</Badge>
+                {l.result && l.status === "sent" ? <div className="mt-1 text-slate-550">{RESULT_LABEL[l.result]}</div> : null}
+                {l.reason ? <div className="mt-1 max-w-[16rem] text-slate-550">{l.reason}</div> : null}
+                <ContactState lead={l} />
+              </td>
+              <td className="whitespace-nowrap px-4 py-2 text-right">
+                {config.canEdit && ["new", "needs_review", "failed"].includes(l.status) && l.canRetry && config.mode !== "off" && l.whatsappConsent !== false ? (
+                  <button type="button" className="btn-primary" onClick={() => setSending(l)}>
+                    Send template
+                  </button>
+                ) : null}
+                {config.canEdit && ["new", "needs_review"].includes(l.status) && !l.qualifiedAt && !l.wrongLead && !l.suppressed && config.mode !== "off" && l.whatsappConsent !== false ? (
+                  <button type="button" className="btn-ghost ml-2" title="Confirm it as a real interested lead: it goes to WhatsApp Contacts with its tag. Nothing is sent." onClick={() => setApproving(l)}>
+                    Approve
+                  </button>
+                ) : null}
+                {config.canFlag && !l.suppressed ? (
+                  <button type="button" className="btn-ghost ml-2" onClick={() => setFlagging({ lead: l, kind: "opt-out" })}>
+                    Add to opt-out
+                  </button>
+                ) : null}
+                {config.canFlag && !l.wrongLead ? (
+                  <button type="button" className="btn-ghost ml-2" onClick={() => setFlagging({ lead: l, kind: "wrong-lead" })}>
+                    Wrong lead
+                  </button>
+                ) : null}
+                {config.canEdit && ["new", "needs_review", "failed", "not_interested"].includes(l.status) ? (
+                  <button
+                    type="button"
+                    className="btn-ghost ml-2"
+                    onClick={async () => {
+                      if (await confirm({ title: `Dismiss ${l.customerName ?? l.phone}?`, body: "Nothing is sent. The lead stays under All.", confirmText: "Dismiss" })) dismiss.mutate(l.id);
+                    }}
+                  >
+                    Dismiss
+                  </button>
+                ) : null}
+              </td>
+            </tr>
+          ))}
+        </Table>
+      )}
+      <Pager page={page} pageSize={pageSize} total={d.total} onPage={setPage} />
+      {sending ? <SendModal lead={sending} onClose={() => setSending(null)} /> : null}
+      {approving ? <ApproveModal lead={approving} onClose={() => setApproving(null)} /> : null}
+      {flagging ? <FlagModal lead={flagging.lead} kind={flagging.kind} onClose={() => setFlagging(null)} /> : null}
+    </div>
+  );
+}
+
+/** Phase 2a: moved to WhatsApp Contacts (and how), the Wrong lead flag, the opt-out list. */
+function ContactState({ lead }: { lead: Lead }) {
+  const c = lead.contact;
+  return (
+    <div className="mt-1 space-y-0.5">
+      {c.result === "created" || c.result === "existing" ? (
+        <div data-testid="il-contact-state">
+          <Badge tone="ok">{c.result === "created" ? "Added to WhatsApp Contacts" : "Tagged in WhatsApp Contacts"}</Badge>
+        </div>
+      ) : c.result === "skipped" ? (
+        <div className="max-w-[16rem] text-slate-550" data-testid="il-contact-state">
+          Not added to WhatsApp Contacts: {c.note}
+        </div>
+      ) : null}
+      {lead.wrongLead ? (
+        <div title={`Flagged by ${lead.wrongLead.byEmail ?? "someone"} ${when(lead.wrongLead.at)}`}>
+          <Badge tone="crit">Wrong lead</Badge>
+        </div>
+      ) : null}
+      {lead.suppressed && lead.suppressed !== "wrong_lead" ? (
+        <div>
+          <Badge tone="warn">Opt-out list: {SUPPRESSION_LABEL[lead.suppressed]}</Badge>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** The transcript with tick boxes, to give consent evidence by hand (at least one customer line). */
+function ConsentPicker({ leadId, ticked, onTicked }: { leadId: string; ticked: number[]; onTicked: (ticked: number[], customer: boolean) => void }) {
+  const transcript = useQuery({
+    queryKey: [...INTERESTED_LEADS_KEY, "transcript", leadId],
+    queryFn: () => api<{ lines: TranscriptLine[] }>(`${INTERESTED_LEADS_API}/leads/${leadId}/transcript`),
+    retry: false,
+  });
+  const lines = transcript.data?.lines ?? [];
+  const toggle = (i: number) => {
+    const next = ticked.includes(i) ? ticked.filter((x) => x !== i) : [...ticked, i];
+    onTicked(next, lines.some((l) => next.includes(l.index) && l.speaker === "customer"));
+  };
+  return (
+    <fieldset className="space-y-1 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2">
+      <legend className="px-1 text-sm font-semibold text-ink">Consent evidence: tick the line(s) where the customer agreed to WhatsApp</legend>
+      {transcript.isLoading ? <Spinner /> : transcript.error ? <ErrorNote error={transcript.error} /> : null}
+      <div className="max-h-64 space-y-0.5 overflow-y-auto">
+        {lines.map((l) => (
+          <label key={l.index} className={`flex items-start gap-2 text-xs ${l.speaker === "customer" ? "text-ink" : "text-slate-550"}`}>
+            <input type="checkbox" className="mt-0.5" checked={ticked.includes(l.index)} onChange={() => toggle(l.index)} />
+            <span>{l.text}</span>
+          </label>
+        ))}
+      </div>
+      <p className="text-xs text-slate-600">At least one ticked line must be the customer's own. The lines are saved with the lead, with your name.</p>
+    </fieldset>
+  );
+}
+
+/** "Approve" (admins): a real interested lead with consent → WhatsApp Contacts with its tag. Nothing is sent. */
+function ApproveModal({ lead, onClose }: { lead: Lead; onClose: () => void }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const needsLines = lead.consent.lines.length === 0;
+  const [ticked, setTicked] = useState<number[]>([]);
+  const [customerTicked, setCustomerTicked] = useState(false);
+  const approve = useMutation({
+    mutationFn: () => api<Lead>(`${INTERESTED_LEADS_API}/leads/${lead.id}/approve`, { method: "POST", json: needsLines ? { consentLines: ticked } : {}, notify: false }),
+    onSuccess: (l) => {
+      toast.success(l.contact.result === "skipped" ? `Approved — not added to WhatsApp Contacts: ${l.contact.note}` : `Approved — ${lead.customerName ?? lead.phone} is in WhatsApp Contacts`);
+      onClose();
+    },
+    onSettled: () => void qc.invalidateQueries({ queryKey: INTERESTED_LEADS_KEY }),
+  });
+  return (
+    <Modal open onClose={onClose} title={`Approve ${lead.customerName ?? lead.phone}?`}>
+      <div className="space-y-3 text-sm">
+        <p className="text-slate-600">
+          Confirms a real interested lead that agreed to WhatsApp. It moves to the Leads tab and to WhatsApp Contacts, tagged “Interested: {lead.field ?? "Other"}” (an existing
+          contact is only tagged, never changed). Nothing is sent.
+        </p>
+        {needsLines ? (
+          <ConsentPicker
+            leadId={lead.id}
+            ticked={ticked}
+            onTicked={(t, c) => {
+              setTicked(t);
+              setCustomerTicked(c);
+            }}
+          />
+        ) : (
+          <div className="text-xs">
+            <Evidence consent={lead.consent} />
+          </div>
+        )}
+        {approve.error ? <ErrorNote error={approve.error} /> : null}
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="button" className="btn-primary" disabled={(needsLines && !customerTicked) || approve.isPending} onClick={() => approve.mutate()}>
+            Approve
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/** "Add to opt-out" / "Wrong lead" (admins and editors). */
+function FlagModal({ lead, kind, onClose }: { lead: Lead; kind: "opt-out" | "wrong-lead"; onClose: () => void }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [reason, setReason] = useState<"opted_out" | "do_not_contact">("opted_out");
+  const [note, setNote] = useState("");
+  const who = lead.customerName ?? lead.phone;
+  const flag = useMutation({
+    mutationFn: () =>
+      api(`${INTERESTED_LEADS_API}/leads/${lead.id}/${kind}`, { method: "POST", json: kind === "opt-out" ? { reason, note: note.trim() || null } : { note: note.trim() || null }, notify: false }),
+    onSuccess: () => {
+      toast.success(kind === "opt-out" ? `${who} is on the opt-out list` : `${who} marked as a wrong lead`);
+      onClose();
+    },
+    onSettled: () => void qc.invalidateQueries({ queryKey: INTERESTED_LEADS_KEY }),
+  });
+  return (
+    <Modal open onClose={onClose} title={kind === "opt-out" ? `Add ${who} to the opt-out list?` : `Mark ${who} as a wrong lead?`}>
+      <div className="space-y-3 text-sm">
+        <p className="text-slate-600">
+          {kind === "wrong-lead"
+            ? "Flags the AI's mistake (it counts in the false-positive rate) and puts the number on the opt-out list. "
+            : ""}
+          The number ({lead.waPhone ?? lead.phone}) gets no new lead, no “Interested” tag and no message from Interested leads, in any mode. Its open leads are closed and a message still
+          waiting is cancelled. The WhatsApp contact itself is not changed or deleted.
+        </p>
+        {kind === "opt-out" ? (
+          <div>
+            <label className="label" htmlFor="il-optout-reason">
+              Reason
+            </label>
+            <select id="il-optout-reason" className="input" value={reason} onChange={(e) => setReason(e.target.value as typeof reason)}>
+              <option value="opted_out">The customer opted out</option>
+              <option value="do_not_contact">Do not contact</option>
+            </select>
+          </div>
+        ) : null}
+        <div>
+          <label className="label" htmlFor="il-flag-note">
+            Note (optional)
+          </label>
+          <input id="il-flag-note" className="input" maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} />
+        </div>
+        {flag.error ? <ErrorNote error={flag.error} /> : null}
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="button" className="btn-danger" disabled={flag.isPending} onClick={() => flag.mutate()}>
+            {kind === "opt-out" ? "Add to opt-out" : "Mark wrong lead"}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function SendModal({ lead, onClose }: { lead: Lead; onClose: () => void }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const needsLines = lead.consent.lines.length === 0;
+  const templates = useQuery({ queryKey: [...INTERESTED_LEADS_KEY, "templates"], queryFn: () => api<{ items: TemplateOption[] }>(`${INTERESTED_LEADS_API}/templates`), retry: false });
+  const [templateId, setTemplateId] = useState(lead.mappedTemplateId ?? lead.templateId ?? "");
+  const [ticked, setTicked] = useState<number[]>([]);
+  const [customerTicked, setCustomerTicked] = useState(false);
+  const send = useMutation({
+    mutationFn: () => api<Lead>(`${INTERESTED_LEADS_API}/leads/${lead.id}/send`, { method: "POST", json: { templateId: templateId || null, ...(needsLines ? { consentLines: ticked } : {}) }, notify: false }),
+    onSuccess: () => {
+      toast.success(`Queued for ${lead.customerName ?? lead.phone}`);
+      onClose();
+    },
+    onSettled: () => void qc.invalidateQueries({ queryKey: INTERESTED_LEADS_KEY }),
+  });
+  return (
+    <Modal open onClose={onClose} title={`Send a WhatsApp template to ${lead.customerName ?? lead.phone}`}>
+      <div className="space-y-3 text-sm">
+        {lead.snippet ? <p className="rounded-md bg-surface-muted px-3 py-2 italic text-slate-600">“{lead.snippet}”</p> : null}
+        {needsLines ? (
+          <ConsentPicker
+            leadId={lead.id}
+            ticked={ticked}
+            onTicked={(t, c) => {
+              setTicked(t);
+              setCustomerTicked(c);
+            }}
+          />
+        ) : (
+          <div className="text-xs">
+            <Evidence consent={lead.consent} />
+          </div>
+        )}
+        <div>
+          <label className="label" htmlFor="il-send-template">
+            WhatsApp template
+          </label>
+          <select id="il-send-template" className="input" value={templateId} onChange={(e) => setTemplateId(e.target.value)}>
+            <option value="">Choose…</option>
+            {(templates.data?.items ?? []).map((t) => (
+              <option key={t.id} value={t.id} disabled={!t.approved}>
+                {t.name} ({t.languageCode}){t.approved ? "" : " — not approved in Meta"}
+              </option>
+            ))}
+          </select>
+        </div>
+        {send.error ? <ErrorNote error={send.error} /> : null}
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="button" className="btn-primary" disabled={!templateId || (needsLines && !customerTicked) || send.isPending} onClick={() => send.mutate()}>
+            Send template
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/* ================================================================== Shadow decisions */
+
+const EMPTY: ShadowFilters = { from: "", to: "", decision: "", field: "", language: "" };
+
+function ShadowTab({ config }: { config: InterestedLeadsConfig }) {
+  const [filters, setFilters] = useState<ShadowFilters>(EMPTY);
+  const [page, setPage] = useState(1);
+  const pageSize = 25;
+  const q = useQuery({
+    queryKey: [...INTERESTED_LEADS_KEY, "shadow", filters, page],
+    queryFn: () => api<{ total: number; items: ShadowRow[]; summary: ShadowSummary }>(`${INTERESTED_LEADS_API}/shadow?${filterQuery(filters)}&page=${page}&pageSize=${pageSize}`),
+    placeholderData: keepPreviousData,
+  });
+  const set = (p: Partial<ShadowFilters>) => {
+    setFilters((f) => ({ ...f, ...p }));
+    setPage(1);
+  };
+  const d = q.data;
+  const fieldsSeen = [...new Set((d?.items ?? []).map((r) => r.field).filter((f): f is string => !!f))];
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-slate-600">What Full auto would have done with each lead while the mode was Shadow. Nothing here was sent by Full auto: compare it with what a person did.</p>
+      {d ? (
+        <>
+          <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6" aria-label="Shadow counters">
+            <Stat label="Decisions" value={d.summary.total} />
+            <Stat label="Would send" value={d.summary.byDecision.would_send} />
+            <Stat label="Would send later" value={d.summary.byDecision.would_queue} sub="sending hours / daily cap" />
+            <Stat label="Would hold" value={d.summary.byDecision.would_review} sub="Needs review" />
+            <Stat label="Agree with people" value={d.summary.comparison.agree} sub={`${d.summary.comparison.pending} not decided yet`} />
+            <Stat label="Disagree" value={d.summary.comparison.disagree} sub={`${d.summary.comparison.wouldSendDismissed} would-send dismissed · ${d.summary.comparison.wouldReviewSent} held but sent`} />
+          </div>
+          <p className="text-xs text-slate-550" data-testid="il-shadow-progress">
+            Shadow run: {d.summary.progress.days} of {d.summary.progress.needDays} days, {d.summary.progress.decisions} of {d.summary.progress.needDecisions} decisions
+            {d.summary.progress.ready ? " — enough for Full auto (Phase 2)" : ""}
+            {d.summary.progress.running ? " (running)" : d.summary.progress.startedAt ? " (ended)" : " (not started)"}.
+          </p>
+        </>
+      ) : null}
+      <div className="flex flex-wrap items-end gap-3">
+        <Filter label="From" id="il-from">
+          <input id="il-from" type="date" className="input" value={filters.from} onChange={(e) => set({ from: e.target.value })} />
+        </Filter>
+        <Filter label="To" id="il-to">
+          <input id="il-to" type="date" className="input" value={filters.to} onChange={(e) => set({ to: e.target.value })} />
+        </Filter>
+        <Filter label="Decision" id="il-decision">
+          <select id="il-decision" className="input" value={filters.decision} onChange={(e) => set({ decision: e.target.value })}>
+            <option value="">Any</option>
+            {config.decisions.map((x) => (
+              <option key={x} value={x}>
+                {DECISION_LABEL[x]}
+              </option>
+            ))}
+          </select>
+        </Filter>
+        <Filter label="Field" id="il-field">
+          <input id="il-field" className="input" list="il-fields-seen" placeholder="Any" value={filters.field} onChange={(e) => set({ field: e.target.value })} />
+          <datalist id="il-fields-seen">
+            {fieldsSeen.map((f) => (
+              <option key={f} value={f} />
+            ))}
+          </datalist>
+        </Filter>
+        <Filter label="Language" id="il-lang">
+          <select id="il-lang" className="input" value={filters.language} onChange={(e) => set({ language: e.target.value })}>
+            <option value="">Any</option>
+            {config.languages.map((l) => (
+              <option key={l.code} value={l.code}>
+                {l.name}
+              </option>
+            ))}
+          </select>
+        </Filter>
+      </div>
+      {q.isLoading ? <Spinner /> : q.error ? <ErrorNote error={q.error} /> : !d?.items.length ? (
+        <EmptyState title="No Shadow decisions yet">Switch the mode to Shadow in Settings. Each interested lead then gets a decision here, with the reason.</EmptyState>
+      ) : (
+        <Table head={["Decided", "Contact", "Field / language", "Template", "Confidence", "Full auto would…", "A person…"]}>
+          {d.items.map((r) => (
+            <tr key={r.id} className="border-b border-line/60 align-top">
+              <td className="whitespace-nowrap px-4 py-2 text-xs text-slate-600">{when(r.decidedAt)}</td>
+              <td className="px-4 py-2">
+                <div className="font-medium text-ink">{r.customerName ?? "—"}</div>
+                <div className="text-xs text-slate-550">{r.phone ?? "—"}</div>
+              </td>
+              <td className="px-4 py-2 text-xs">
+                <div>{r.field ?? "—"}</div>
+                <div className="text-slate-550">{config.languages.find((x) => x.code === r.language)?.name ?? r.language}</div>
+              </td>
+              <td className="px-4 py-2 text-xs">{r.templateName ?? "—"}</td>
+              <td className="px-4 py-2 text-xs tabular-nums">
+                {r.confidence == null ? "—" : r.confidence.toFixed(2)}
+                <span className="text-slate-550"> / {r.threshold.toFixed(2)}</span>
+              </td>
+              <td className="max-w-xs px-4 py-2 text-xs">
+                <Badge tone={DECISION_TONE[r.decision]}>{DECISION_LABEL[r.decision]}</Badge>
+                <div className="mt-1 text-slate-600">{r.reason}</div>
+              </td>
+              <td className="px-4 py-2 text-xs">
+                <div>{ACTION_LABEL[r.personAction]}</div>
+                {r.personTemplateName && r.personAction === "sent" ? <div className="text-slate-550">{r.personTemplateName}</div> : null}
+                {r.agreement !== "pending" ? <Badge tone={r.agreement === "agree" ? "ok" : "crit"}>{r.agreement === "agree" ? "Agrees" : "Disagrees"}</Badge> : null}
+              </td>
+            </tr>
+          ))}
+        </Table>
+      )}
+      {d ? <Pager page={page} pageSize={pageSize} total={d.total} onPage={setPage} /> : null}
+    </div>
+  );
+}
+
+function Stat({ label, value, sub }: { label: string; value: ReactNode; sub?: string }) {
+  return (
+    <div className="rounded-xl border border-line/70 bg-surface p-4 shadow-card">
+      <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-slate-550">{label}</div>
+      <div className="mt-1 text-2xl font-semibold tabular-nums text-ink">{value}</div>
+      {sub ? <div className="mt-0.5 text-xs text-slate-550">{sub}</div> : null}
+    </div>
+  );
+}
+
+function Filter({ label, id, children }: { label: string; id: string; children: ReactNode }) {
+  return (
+    <div>
+      <label className="label" htmlFor={id}>
+        {label}
+      </label>
+      {children}
+    </div>
+  );
+}
+
+function Pager({ page, pageSize, total, onPage }: { page: number; pageSize: number; total: number; onPage: (p: number) => void }) {
+  if (total <= pageSize) return <p className="text-xs text-slate-550">{total} total</p>;
+  return (
+    <div className="flex items-center justify-between text-xs text-slate-550">
+      <span>{total} total</span>
+      <span className="flex gap-2">
+        <button type="button" className="btn-ghost" disabled={page <= 1} onClick={() => onPage(page - 1)}>
+          Previous
+        </button>
+        <button type="button" className="btn-ghost" disabled={page * pageSize >= total} onClick={() => onPage(page + 1)}>
+          Next
+        </button>
+      </span>
+    </div>
+  );
+}

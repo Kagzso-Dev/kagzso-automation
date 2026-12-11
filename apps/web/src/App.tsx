@@ -31,6 +31,7 @@ import { InstagramAutomationPage } from "./pages/InstagramAutomation";
 import { MetaAdsAutomationPage } from "./pages/MetaAdsAutomation";
 import { GoogleAdsAutomationPage } from "./pages/GoogleAdsAutomation";
 import { LinkedInAssistantPage } from "./pages/LinkedInAssistant";
+import { InterestedLeadsPage } from "./pages/InterestedLeads";
 import { MetaInsightsAutomationPage } from "./pages/MetaInsightsAutomation";
 import { canSeePath } from "./lib/navAccess";
 import type { ReactNode } from "react";
@@ -87,6 +88,7 @@ export function App() {
         <Route path="/whatsapp-contacts" element={<WhatsAppContactsPage />} />
         <Route path="/whatsapp-templates" element={<RoleRoute path="/whatsapp-templates"><WhatsAppTemplatesPage /></RoleRoute>} />
         <Route path="/whatsapp-inbox" element={<WhatsAppInboxPage />} />
+        <Route path="/interested-leads" element={<InterestedLeadsPage />} /> {/* Interested leads (migration 0053): admins + editors */}
         <Route path="/lists" element={<ListsPage />} />
         <Route path="/lists/:id" element={<ListDetailPage />} />
         <Route path="/templates" element={<RoleRoute path="/templates"><TemplatesPage /></RoleRoute>} />

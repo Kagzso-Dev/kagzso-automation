@@ -1,0 +1,84 @@
+// Interested leads (Interested customer → WhatsApp) — its own switches and limits, separate from everything else.
+//
+// Reads only its own variables, at call time, and NEVER throws.
+//
+//   INTERESTED_LEADS_FULL_AUTO_ENABLED=true: the server allows Full auto at all. unset, empty or anything else: off
+//     (default) — the API refuses Full auto (PUT /api/interested-leads/mode answers 403). PHASE 1: Full auto sending is
+//     not built yet (FULL_AUTO_BUILT), so it is refused either way; the option is shown disabled.
+//
+//   INTERESTED_LEADS_CONSENT_QUESTION=en,ta (a comma list of call languages, or "all"): AI Agents of those languages
+//     get the fixed WhatsApp consent question in their prompt ("May I send details on WhatsApp?"), on their next
+//     publish. unset / empty (default): no agent changes at all (not even its "unpublished changes" hash).
+//
+// The feature itself is switched in the UI (Off / Review first / Shadow / Full auto; default Off, needs migration
+// 0053). Off: no call is read, nothing is analysed and nothing is sent.
+
+import { AI_CALL_LANGUAGES } from "@dispatch/shared";
+
+const ON_VALUES = ["true", "1", "yes", "on"];
+
+/** True only when INTERESTED_LEADS_FULL_AUTO_ENABLED says on. */
+export function isFullAutoAllowed(): boolean {
+  return ON_VALUES.includes((process.env.INTERESTED_LEADS_FULL_AUTO_ENABLED ?? "").trim().toLowerCase());
+}
+
+/** Phase 1: Full auto sending (and its auto-pause) is not built. Phase 2 turns this on. */
+export const FULL_AUTO_BUILT = false;
+
+/** The call languages whose AI Agents get the fixed WhatsApp consent question (INTERESTED_LEADS_CONSENT_QUESTION). */
+export function consentQuestionLanguages(): Set<string> {
+  const raw = (process.env.INTERESTED_LEADS_CONSENT_QUESTION ?? "").trim().toLowerCase();
+  if (!raw || ["false", "0", "no", "off"].includes(raw)) return new Set();
+  if (raw === "all") return new Set(AI_CALL_LANGUAGES);
+  const known = new Set<string>(AI_CALL_LANGUAGES);
+  return new Set(raw.split(/[\s,]+/).filter((c) => known.has(c)));
+}
+
+export const MODES = ["off", "review_first", "shadow", "full_auto"] as const;
+export type InterestedLeadsMode = (typeof MODES)[number];
+
+/** Safe defaults for a new settings row (also the migration's column defaults). */
+export const DEFAULTS = {
+  mode: "off" as InterestedLeadsMode,
+  confidenceThreshold: 0.85,
+  dailyCap: 50,
+  gapMinSec: 20,
+  gapMaxSec: 60,
+  startTime: "09:00",
+  endTime: "21:00",
+  timezone: "Asia/Kolkata",
+  optOutPausePct: 3,
+  failurePauseCount: 3,
+  shadowMinDays: 7,
+  shadowMinDecisions: 50,
+} as const;
+
+/** What a settings save may hold. The daily cap is also never above Meta's messaging limit when that is known. */
+export const LIMITS = {
+  threshold: { min: 0.7, max: 1 },
+  dailyCap: { min: 1, max: 200 },
+  gap: { min: 5, max: 3600 },
+  optOutPausePct: { min: 0.1, max: 50 },
+  failurePauseCount: { min: 1, max: 20 },
+  shadowMinDays: { min: 1, max: 90 },
+  shadowMinDecisions: { min: 1, max: 1000 },
+  fields: { max: 20, nameMax: 60 },
+} as const;
+
+/** A finished call is read this long after it ended, so its transcript and insights have settled. */
+export const SCAN_SETTLE_MS = 2 * 60_000;
+/** Calls read per tick, and leads analysed per tick (each analysis is one AI request). */
+export const SCAN_BATCH = 100;
+export const ANALYSE_BATCH = 5;
+/** One send plus at most one retry (a person's "Send template" again on a failed lead), never more. */
+export const MAX_SEND_ATTEMPTS = 2;
+/** Delivery results are followed for this long after a send. */
+export const RESULT_FOLLOW_MS = 14 * 24 * 3_600_000;
+/** Transcript characters sent to the AI (the end of the call, where interest and consent are said). */
+export const TRANSCRIPT_MAX_CHARS = 8000;
+export const SNIPPET_MAX = 300;
+/** Consent evidence: at most this many transcript lines are kept, each cut to EVIDENCE_LINE_MAX characters. */
+export const EVIDENCE_MAX_LINES = 6;
+export const EVIDENCE_LINE_MAX = 300;
+/** Meta's messaging limit is read at most this often (one GET, cached). */
+export const MESSAGING_LIMIT_CACHE_MS = 10 * 60_000;
