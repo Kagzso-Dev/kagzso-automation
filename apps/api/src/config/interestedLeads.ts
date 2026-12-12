@@ -18,7 +18,9 @@
 //
 //   INTERESTED_LEADS_STOP_AUTO_OPTOUT=true: when the call analysis finds the customer asked ON THE CALL not to be
 //     messaged or contacted, and the line it quotes is found word for word in the transcript, the number goes on this
-//     feature's opt-out list automatically (reason Opted out, the line in the note). unset, empty or anything else: off
+//     feature's opt-out list automatically (reason Opted out, the line in the note; needs a WhatsApp number) AND the
+//     call's AI Call Customer is set to Do not call, which blocks AI calls and "Call again" for that customer (an admin
+//     can undo it from the lead while nobody changed the customer since). unset, empty or anything else: off
 //     (default) — the lead is only flagged "Asked not to be contacted" in Needs review, for a person to confirm with
 //     "Add to opt-out". A plain "no" to WhatsApp never puts a number on the list either way.
 //
@@ -39,7 +41,7 @@ export function optOutUnsubscribesContact(): boolean {
   return ON_VALUES.includes((process.env.INTERESTED_LEADS_OPTOUT_UNSUBSCRIBES ?? "").trim().toLowerCase());
 }
 
-/** True only when INTERESTED_LEADS_STOP_AUTO_OPTOUT says on: a verified stop request on the call → the opt-out list. */
+/** True only when INTERESTED_LEADS_STOP_AUTO_OPTOUT says on: a verified stop request → the opt-out list + Do not call. */
 export function stopAutoOptOut(): boolean {
   return ON_VALUES.includes((process.env.INTERESTED_LEADS_STOP_AUTO_OPTOUT ?? "").trim().toLowerCase());
 }

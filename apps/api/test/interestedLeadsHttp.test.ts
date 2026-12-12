@@ -442,7 +442,7 @@ describe("Review first and consent evidence", () => {
     expect((await call("POST", `${B}/leads/${lead.id}/send`, "ADMIN", { consentLines: [99] })).data.details.code).toBe("no_consent_evidence");
     expect(sendBatches).toEqual([]);
 
-    const ok = await call("POST", `${B}/leads/${lead.id}/send`, "ADMIN", { consentLines: [2, 3] });
+    const ok = await call("POST", `${B}/leads/${lead.id}/send`, "ADMIN", { consentLines: [2, 3], consentConfirmed: true });
     expect(ok.status, JSON.stringify(ok.data)).toBe(200);
     expect(ok.data.consent).toMatchObject({ lines: [QUESTION, "Customer: TX-FAKE yes please, send it on WhatsApp"], source: "person", byEmail: "admin@test" });
     expect(sendBatches).toHaveLength(1);

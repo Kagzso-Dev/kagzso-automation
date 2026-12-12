@@ -5,6 +5,7 @@
 import { AI_CALL_LANGUAGES } from "@dispatch/shared";
 import { EVIDENCE_LINE_MAX, EVIDENCE_MAX_LINES, LIMITS, type InterestedLeadsMode } from "../../config/interestedLeads.js";
 import { windowState, type WindowState } from "../linkedinInbox/rules.js";
+import { optOutPhraseIn } from "./optOutPhrases.js";
 
 export { windowState, type WindowState };
 
@@ -361,11 +362,12 @@ export function manualConsentProblem(
 
 /* ------------------------------------------------------------------ results */
 
-/** Opt-out words in a reply (English; Meta's "Stop promotions" button included). Short replies only. */
-const OPT_OUT_RE = /\b(stop|unsubscribe|opt[\s-]?out|stop promotions|remove me|don'?t (message|contact)|no more messages)\b/i;
+/**
+ * A STOP-type reply: English as before (Meta's "Stop promotions" button included), plus the Tamil, Hindi and Kannada
+ * phrases in optOutPhrases.ts. Short replies only; a bare "no" never counts.
+ */
 export function isOptOutText(text: string | null | undefined): boolean {
-  const t = (text ?? "").trim();
-  return t.length > 0 && t.length <= 60 && OPT_OUT_RE.test(t);
+  return optOutPhraseIn(text) !== null;
 }
 
 /** Meta error codes that mean the person stopped / can't get marketing messages. */

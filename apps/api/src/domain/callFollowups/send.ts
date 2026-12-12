@@ -16,7 +16,7 @@ import { logger } from "../../logger.js";
 import { prisma } from "../../prisma.js";
 import { buildWhatsAppVars } from "../whatsappSend.js";
 import { qualifyLead } from "../interestedLeads/contacts.js";
-import { windowState } from "../interestedLeads/rules.js";
+import { evidenceTexts, windowState } from "../interestedLeads/rules.js";
 import {
   alreadyReceived,
   blockedReason,
@@ -25,6 +25,7 @@ import {
   getSettings,
   InterestedLeadsError,
   leadView,
+  logConsentConfirmed,
   logConsentOverride,
   logEvent,
   messagingLimit,
@@ -45,6 +46,8 @@ export interface SendInput {
   listingId?: string | null;
   /** Transcript line positions a person ticks as the consent evidence (when none is saved). */
   consentLines?: number[];
+  /** The person ticked "I confirm this line shows the customer agreed to WhatsApp" (required with ticked lines). */
+  consentConfirmed?: boolean;
 }
 
 const notFound = (what: string) => new InterestedLeadsError(404, `${what} not found`);
@@ -110,7 +113,7 @@ export async function evaluate(
   let consent: Evaluation["consent"] = null;
   let consentProblem: string | null = null;
   try {
-    consent = await consentFromPerson(lead, input.consentLines, o.actor ?? { id: "", email: "" });
+    consent = await consentFromPerson(lead, input.consentLines, o.actor ?? { id: "", email: "" }, input.consentConfirmed);
   } catch (err) {
     if (!(err instanceof InterestedLeadsError)) throw err;
     consentProblem = err.message;
@@ -310,6 +313,7 @@ export async function sendFollowUp(leadId: string, input: SendInput, actor: Acto
     throw new InterestedLeadsError(502, `Could not queue the message: ${msg}`.slice(0, 300));
   }
   if (e.consent?.picked.length) await logEvent({ type: "consent_evidence", leadId, newValue: "person", detail: `${e.consent.picked.length} transcript line(s) ticked`, actor });
+  if (e.consent?.picked.length) await logConsentConfirmed(lead, evidenceTexts(e.consent.picked), actor);
   if (e.consent?.override) await logConsentOverride(leadId, e.consent.picked.length, actor);
   await logEvent({
     type: "manual_sent",

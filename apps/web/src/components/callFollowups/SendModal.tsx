@@ -28,6 +28,7 @@ export function FollowUpSendModal({
   onClose,
   consent,
   consentLines,
+  consentConfirmed,
   consentReady,
 }: {
   lead: Lead;
@@ -36,6 +37,8 @@ export function FollowUpSendModal({
   consent: ReactNode;
   /** The ticked transcript lines (only when the lead has no saved evidence). */
   consentLines?: number[];
+  /** "I confirm this line shows the customer agreed to WhatsApp" ticked (sent with the ticked lines). */
+  consentConfirmed?: boolean;
   /** Saved evidence, or at least one customer line ticked. */
   consentReady: boolean;
 }) {
@@ -54,7 +57,7 @@ export function FollowUpSendModal({
     setListingId(options.data.listingId ?? "");
   }, [options.data]);
 
-  const body = { copyId: copyId || null, listingId: listingId || null, ...(consentLines ? { consentLines } : {}) };
+  const body = { copyId: copyId || null, listingId: listingId || null, ...(consentLines ? { consentLines, consentConfirmed: !!consentConfirmed } : {}) };
   const preview = useQuery({
     queryKey: [...CALL_FOLLOWUPS_KEY, "preview", lead.id, body],
     queryFn: () => api<SendPreview>(`${CALL_FOLLOWUPS_API}/leads/${lead.id}/preview`, { method: "POST", json: body, notify: false }),

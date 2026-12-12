@@ -197,6 +197,13 @@ export interface Lead {
   stopLine?: string | null;
   statedBusiness?: string | null;
   canOverrideConsent?: boolean;
+  /** Who ticked "I confirm this line shows the customer agreed to WhatsApp" for the lines in consent.lines. */
+  consentConfirmed?: { byEmail: string | null; at: string } | null;
+  /**
+   * What a verified stop request did to the call's AI Call Customer (INTERESTED_LEADS_STOP_AUTO_OPTOUT on): Do not call
+   * set, undone by an admin, or not set (no record / already Do not call; `detail` says which). null: nothing happened.
+   */
+  doNotCall?: { state: "set" | "undone" | "not_set"; at: string; byEmail: string | null; detail: string | null } | null;
   clientId?: string | null;
   suggestedListingIds?: string[];
   copyId?: string | null;
@@ -206,6 +213,15 @@ export interface Lead {
   sentBy?: string | null;
   sentByAt?: string | null;
   createdAt: string;
+}
+
+/** The box a person ticks with transcript lines (the API refuses ticked lines without it). */
+export const CONSENT_CONFIRM_TEXT = "I confirm this line shows the customer agreed to WhatsApp";
+
+/** POST /leads/:id/undo-do-not-call (admins). */
+export interface UndoDoNotCallResult {
+  restoredStage: string;
+  stillOnDoNotCallList: boolean;
 }
 
 export type SuppressionReason = "opted_out" | "wrong_lead" | "do_not_contact";

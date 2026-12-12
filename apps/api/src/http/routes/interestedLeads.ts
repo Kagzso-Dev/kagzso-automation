@@ -10,10 +10,12 @@
 //   GET  /templates                   ADMIN   WhatsApp templates + Meta approval
 //   GET  /leads?tab=leads|needs_review|all
 //   GET  /leads/:id/transcript        ADMIN   numbered transcript lines (to tick consent evidence)
-//   POST /leads/:id/send              ADMIN   { copyId?, listingId?, consentLines? } — Phase C: the same as
+//   POST /leads/:id/send              ADMIN   { copyId?, listingId?, consentLines?, consentConfirmed? } — Phase C: the same as
 //                                             /api/call-followups/leads/:id/send (template copies only; a templateId is ignored)
 //   POST /leads/:id/dismiss           ADMIN
-//   POST /leads/:id/approve           ADMIN   { consentLines? } — Phase 2a: a person confirms the lead (→ WhatsApp Contacts)
+//   POST /leads/:id/approve           ADMIN   { consentLines?, consentConfirmed? } — Phase 2a: a person confirms the lead (→ WhatsApp Contacts)
+//                                             ticked lines need consentConfirmed: true ("I confirm this line shows the customer agreed to WhatsApp")
+//   POST /leads/:id/undo-do-not-call  ADMIN   lift the Do not call a stop request set (only if this feature set it, unchanged since)
 //   POST /leads/:id/opt-out           { reason?: opted_out | do_not_contact, note? } — Phase 2a: the number on the opt-out list
 //   POST /leads/:id/wrong-lead        { note? } — Phase 2a: the false-positive flag (+ the number on the list)
 //   POST /leads/:id/remove-opt-out    ADMIN   the number off the opt-out list (restores nothing; logged, number masked)
@@ -30,6 +32,7 @@ import { SHADOW_DECISIONS, type ShadowDecision } from "../../domain/interestedLe
 import * as contacts from "../../domain/interestedLeads/contacts.js";
 import * as store from "../../domain/interestedLeads/store.js";
 import { sendFollowUp } from "../../domain/callFollowups/send.js";
+import { undoDoNotCallFromStop } from "../../domain/interestedLeads/doNotCall.js";
 import { authRequired, requireRole } from "../middleware/auth.js";
 import { AppError, badRequest } from "../errors.js";
 
@@ -194,10 +197,11 @@ interestedLeadsRouter.post(
         copyId: z.string().max(191).nullish(),
         listingId: z.string().max(191).nullish(),
         consentLines: z.array(z.number().int().min(0).max(100_000)).max(20).optional(),
+        consentConfirmed: z.boolean().optional(),
       }),
       req.body ?? {},
     );
-    res.json(await sendFollowUp(req.params.id, { copyId: b.copyId, listingId: b.listingId, consentLines: b.consentLines }, me(req)));
+    res.json(await sendFollowUp(req.params.id, { copyId: b.copyId, listingId: b.listingId, consentLines: b.consentLines, consentConfirmed: b.consentConfirmed }, me(req)));
   }),
 );
 
@@ -218,8 +222,20 @@ interestedLeadsRouter.post(
   write,
   admin,
   safe(async (req, res) => {
-    const b = parse(z.object({ consentLines: z.array(z.number().int().min(0).max(100_000)).max(20).optional() }), req.body ?? {});
+    const b = parse(z.object({ consentLines: z.array(z.number().int().min(0).max(100_000)).max(20).optional(), consentConfirmed: z.boolean().optional() }), req.body ?? {});
     res.json(await store.approveLead(req.params.id, b, me(req)));
+  }),
+);
+
+// A verified stop request set Do not call on the call's AI Call Customer (INTERESTED_LEADS_STOP_AUTO_OPTOUT on):
+// admins may lift it ONLY when this feature set it and nobody changed the customer afterwards; the stage it had before is
+// restored (doNotCall.ts). Logged with who and when, here and on the customer's timeline.
+interestedLeadsRouter.post(
+  "/leads/:id/undo-do-not-call",
+  write,
+  admin,
+  safe(async (req, res) => {
+    res.json(await undoDoNotCallFromStop(req.params.id, me(req)));
   }),
 );
 

@@ -388,7 +388,7 @@ describe("consent override", () => {
 
     const lines = (await call("GET", `${B}/leads/${l.id}/transcript`)).data.lines as { index: number; text: string }[];
     const yes = lines.find((x) => x.text.includes("OFFERED ok"))!.index;
-    const r = await call("POST", `${B}/leads/${l.id}/approve`, "ADMIN", { consentLines: [yes] });
+    const r = await call("POST", `${B}/leads/${l.id}/approve`, "ADMIN", { consentLines: [yes], consentConfirmed: true });
     expect(r.status, JSON.stringify(r.data)).toBe(200);
     expect(fake.tables.interestedLead.find((x) => x.id === l.id)).toMatchObject({ consentSource: "person", consentByEmail: "admin@test", qualifiedBy: "person" });
     expect(events("consent_override")).toEqual([expect.objectContaining({ leadId: l.id, userEmail: "admin@test", newValue: "person" })]);
@@ -405,7 +405,7 @@ describe("consent override", () => {
     const log = fake.seed("aiCallLog", { runId: "run-en", phone: "+919876500007", status: "COMPLETED", transcript: [Q, tooShort ? "Customer: k" : "Customer: ok send it there"].join("\n") });
     const lead = fake.seed("interestedLead", { callLogId: log.id, phone: "+919876500007", waPhone: "919876500007", status: "needs_review", whatsappConsent: false, consentLines: null, ...cols });
     const { consentFromPerson } = await import("../src/domain/interestedLeads/store.js");
-    const run = consentFromPerson(lead as any, [1], { id: "u1", email: "admin@test" });
+    const run = consentFromPerson(lead as any, [1], { id: "u1", email: "admin@test" }, true);
     if (problem) await expect(run).rejects.toThrow(problem as RegExp);
     else expect((await run).override).toBe(override);
   });

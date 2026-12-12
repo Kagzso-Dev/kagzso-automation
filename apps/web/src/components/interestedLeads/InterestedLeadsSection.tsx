@@ -89,6 +89,10 @@ const EVENT_LABEL: Record<string, string> = {
   unsuppressed: "Removed from opt-out list",
   stop_request: "Asked not to be contacted",
   consent_override: "Consent confirmed by a person",
+  consent_confirmed: "Consent line confirmed",
+  do_not_call_set: "Do not call set (stop request)",
+  do_not_call_skipped: "Do not call not set",
+  do_not_call_undone: "Do not call undone",
 };
 
 export function InterestedLeadsSection({ isAdmin }: { isAdmin: boolean }) {

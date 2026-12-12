@@ -334,9 +334,13 @@ describe("Interested leads page", () => {
     fireEvent.click(agentLine.closest("label")!.querySelector("input")!);
     expect(send.disabled).toBe(true); // the agent's question alone is not consent
     fireEvent.click(within(modal).getByText("Customer: Sure, send it").closest("label")!.querySelector("input")!);
+    expect(send.disabled).toBe(true); // ticked lines also need the confirmation
+    fireEvent.click(within(modal).getByTestId("il-consent-confirm"));
     await waitFor(() => expect(send.disabled).toBe(false));
     fireEvent.click(send);
-    await waitFor(() => expect(writes()).toEqual([{ path: "/api/call-followups/leads/NoEvidence/send", method: "POST", json: { copyId: "cp-web", listingId: null, consentLines: [0, 1] } }]));
+    await waitFor(() =>
+      expect(writes()).toEqual([{ path: "/api/call-followups/leads/NoEvidence/send", method: "POST", json: { copyId: "cp-web", listingId: null, consentLines: [0, 1], consentConfirmed: true } }]),
+    );
   });
 
   it("Shadow decisions: counters, the decision and reason, and what a person did; editors can view", async () => {
@@ -398,9 +402,11 @@ describe("Phase 2a", () => {
     const approve = screen.getAllByRole("button", { name: "Approve" }).at(-1) as HTMLButtonElement;
     expect(approve.disabled).toBe(true);
     fireEvent.click(screen.getByText("Customer: Sure, send it").closest("label")!.querySelector("input")!);
+    expect(approve.disabled).toBe(true); // ticked lines also need the confirmation
+    fireEvent.click(screen.getByTestId("il-consent-confirm"));
     expect(approve.disabled).toBe(false);
     fireEvent.click(approve);
-    await waitFor(() => expect(writes()).toEqual([{ path: "/api/interested-leads/leads/NoEvidence/approve", method: "POST", json: { consentLines: [1] } }]));
+    await waitFor(() => expect(writes()).toEqual([{ path: "/api/interested-leads/leads/NoEvidence/approve", method: "POST", json: { consentLines: [1], consentConfirmed: true } }]));
   });
 
   it("an editor can Add to opt-out (with the reason) and mark a Wrong lead, but not Approve or Send", async () => {

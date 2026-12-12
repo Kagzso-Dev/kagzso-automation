@@ -303,12 +303,12 @@ describe("move to WhatsApp Contacts", () => {
     expect(none.data.error).toMatch(/No consent evidence/);
     const lines = (await call("GET", `${B}/leads/${id}/transcript`)).data.lines as { index: number; speaker: string }[];
     const customer = lines.filter((l) => l.speaker === "customer").at(-1)!.index;
-    const ok = await call("POST", `${B}/leads/${id}/approve`, "ADMIN", { consentLines: [customer] });
+    const ok = await call("POST", `${B}/leads/${id}/approve`, "ADMIN", { consentLines: [customer], consentConfirmed: true });
     expect(ok.status, JSON.stringify(ok.data)).toBe(200);
     expect(leadOf("+919876500004")).toMatchObject({ status: "new", qualifiedBy: "person", consentSource: "person", contactResult: "created" });
 
     // The AI's NO can't be overridden.
-    const no = await call("POST", `${B}/leads/${leadOf("+919876500005").id}/approve`, "ADMIN", { consentLines: [customer] });
+    const no = await call("POST", `${B}/leads/${leadOf("+919876500005").id}/approve`, "ADMIN", { consentLines: [customer], consentConfirmed: true });
     expect(no.status).toBe(400);
     expect(contactsOf("919876500005")).toEqual([]);
     expect(sendBatches).toEqual([]);

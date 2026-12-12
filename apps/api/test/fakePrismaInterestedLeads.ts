@@ -93,7 +93,12 @@ const DEFAULTS: Record<string, () => Row> = {
   // Existing tables (read by the feature; only the WhatsApp send path — the fake createSendBatch — writes them).
   aiCallLog: () => ({ customerName: null, outcome: null, insights: null, transcript: null, providerCallId: null, voiceCallId: null, startedAt: null, endedAt: null, status: "COMPLETED" }),
   aiCallRunFlow: () => ({}),
-  aiCallCustomer: () => ({ doNotCall: false }),
+  aiCallCustomer: () => ({ doNotCall: false, stage: "NOT_CALLED", language: "en", needsReview: false, deletedAt: null }),
+  // Read (and, with INTERESTED_LEADS_STOP_AUTO_OPTOUT on, written) by doNotCall.ts: the call → customer link, the
+  // customer's timeline, its follow-ups (cancelled like a person's "Mark Do not call").
+  aiCallCustomerCall: () => ({}),
+  aiCallCustomerEvent: () => ({ stage: null, detail: null, refId: null, actorEmail: null }),
+  aiCallFollowup: () => ({ status: "PENDING_APPROVAL", error: null, sourceCallLogId: null }),
   whatsAppTemplate: () => ({ providerTemplateName: null, languageCode: "en", body: "Hi {{first_name}}", variables: ["first_name"], buttonLabels: [] }),
   whatsAppContact: () => ({ firstName: null, lastName: null, businessName: null, status: "ACTIVE" }),
   whatsAppInboundMessage: () => ({ body: null, replyPayload: null, messageType: "text" }),
@@ -129,6 +134,8 @@ const HAS_UPDATED_AT = new Set([
   "whatsAppSend",
   "whatsAppSendBatch",
   "aiCallLog",
+  "aiCallCustomer",
+  "aiCallFollowup",
   "whatsAppContactTag",
   "whatsAppContact",
   "followUpIndustry",

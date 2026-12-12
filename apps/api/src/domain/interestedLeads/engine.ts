@@ -32,7 +32,9 @@ import { normalizeWhatsAppPhone } from "../whatsappPhone.js";
 import { analyseTranscript, type Analysis } from "./analysis.js";
 import { qualifyLead, suppressedAmong, suppressNumber } from "./contacts.js";
 import { deps } from "./deps.js";
-import { aiQualifies, evidenceTexts, fullAutoGate, hasCustomerEvidence, isOptOutText, OPT_OUT_ERROR_CODES, resultOf, shadowDecisionOf } from "./rules.js";
+import { aiQualifies, evidenceTexts, fullAutoGate, hasCustomerEvidence, OPT_OUT_ERROR_CODES, resultOf, shadowDecisionOf } from "./rules.js";
+import { optOutPhraseIn, type OptOutMatch } from "./optOutPhrases.js";
+import { setDoNotCallFromStop } from "./doNotCall.js";
 import { consentLinesOf, effectiveMode, allowedFields, getSettings, latestSend, logEvent, modeOf } from "./store.js";
 import { convertTemplateMapOnce } from "../callFollowups/convert.js";
 import { matchLead, suggestedOf } from "../callFollowups/matching.js";
@@ -124,20 +126,42 @@ async function scanCalls(s: InterestedLeadSettings, now: Date): Promise<{ scanne
 
 /* ------------------------------------------------------------------ 2. analyse (+ consent evidence) */
 
-/** 0058: log the stop request; with INTERESTED_LEADS_STOP_AUTO_OPTOUT on, put the number on the opt-out list. */
+/**
+ * 0058: log the stop request. With INTERESTED_LEADS_STOP_AUTO_OPTOUT on: the number goes on the opt-out list (only with a
+ * WhatsApp number) AND the call's AI Call Customer is set to Do not call (doNotCall.ts), which blocks AI calls and
+ * "Call again". Off: only flagged for a person. Each write is tried on its own; a failure is logged as what it is and the
+ * lead stays in Needs review, flagged (it already is: nextStatus put it there), so a person can do it by hand.
+ */
 async function stopRequestOnCall(lead: InterestedLead, line: string | null, now: Date) {
-  const auto = stopAutoOptOut() && !!lead.waPhone;
+  const on = stopAutoOptOut();
+  const auto = on && !!lead.waPhone;
   await logEvent({
     type: "stop_request",
     leadId: lead.id,
     newValue: auto ? "opted_out" : "flagged",
     detail: `${auto ? "Put on the opt-out list automatically" : "Flagged for a person to confirm"}: “${line ?? ""}”`.slice(0, 500),
   });
+  const failed = async (what: "optout_failed" | "dnc_failed", message: string, err: unknown) => {
+    const msg = (err instanceof Error ? err.message : String(err)).slice(0, 250);
+    logger.warn({ leadId: lead.id, err: msg }, message);
+    await logEvent({ type: "stop_request", leadId: lead.id, newValue: what, detail: `${message}: ${msg}`.slice(0, 500) }).catch(() => undefined);
+  };
   if (auto) {
-    await suppressNumber(
-      { phone: lead.waPhone!, reason: "opted_out", leadId: lead.id, note: `Asked on the call not to be contacted: “${line ?? ""}”`, actor: null, source: "stop request on the call" },
-      now,
-    );
+    try {
+      await suppressNumber(
+        { phone: lead.waPhone!, reason: "opted_out", leadId: lead.id, note: `Asked on the call not to be contacted: “${line ?? ""}”`, actor: null, source: "stop request on the call" },
+        now,
+      );
+    } catch (err) {
+      await failed("optout_failed", "interested leads: stop request on the call — opt-out write failed; lead stays in Needs review (flagged), a person must use Add to opt-out", err);
+    }
+  }
+  if (on) {
+    try {
+      await setDoNotCallFromStop(lead, line, now);
+    } catch (err) {
+      await failed("dnc_failed", "interested leads: stop request on the call — Do not call not set; lead stays in Needs review (flagged), a person must use Mark Do not call", err);
+    }
   }
 }
 
@@ -221,11 +245,13 @@ async function analysePending(now: Date): Promise<{ analysed: number; shadowDeci
     } catch (err) {
       // The AI failed, was unreachable or answered something invalid: never sent, a person decides.
       const msg = (err instanceof Error ? err.message : String(err)).slice(0, 250);
-      await prisma.interestedLead.updateMany({
+      const { count } = await prisma.interestedLead.updateMany({
         where: { id: lead.id, status: "analysing" },
         data: { status: "needs_review", analysisError: msg, analysedAt: now, reason: `Analysis failed: ${msg}`.slice(0, 300) },
       });
-      logger.warn({ leadId: lead.id, err: msg }, "interested leads: analysis failed — lead moved to Needs review");
+      // The lead had already left "analysing" (its result was saved): a later step failed, and the lead kept its status.
+      if (count) logger.warn({ leadId: lead.id, err: msg }, "interested leads: analysis failed — lead moved to Needs review");
+      else logger.warn({ leadId: lead.id, err: msg }, "interested leads: a step after the analysis failed — the lead kept the status the analysis gave it");
     }
     analysed++;
     if (effectiveMode(s) === "shadow") {
@@ -360,12 +386,19 @@ async function syncLead(lead: InterestedLead, now: Date): Promise<boolean> {
   if (ws.errorCode && ws.errorCode !== send.errorCode) data.errorCode = ws.errorCode;
 
   const sentAt = (data.sentAt as Date | undefined) ?? send.sentAt;
+  let stopPhrase: OptOutMatch | null = null;
   if (lead.waPhone && sentAt) {
     if (!send.repliedAt || !send.optedOutAt) {
       const replies = await prisma.whatsAppInboundMessage.findMany({ where: { phone: lead.waPhone, sentAt: { gt: sentAt } }, orderBy: { sentAt: "asc" }, take: 20, select: { sentAt: true, body: true, replyPayload: true } });
       if (replies.length && !send.repliedAt) data.repliedAt = replies[0].sentAt;
-      const stop = replies.find((m) => isOptOutText(m.body) || isOptOutText(m.replyPayload));
-      if (stop && !send.optedOutAt) data.optedOutAt = stop.sentAt;
+      // A STOP-type reply (English, Tamil, Hindi, Kannada; optOutPhrases.ts). A bare "no" is only a reply.
+      for (const m of replies) {
+        stopPhrase = optOutPhraseIn(m.body) ?? optOutPhraseIn(m.replyPayload);
+        if (stopPhrase) {
+          if (!send.optedOutAt) data.optedOutAt = m.sentAt;
+          break;
+        }
+      }
     }
     if (!send.optedOutAt && !data.optedOutAt) {
       const wa = await prisma.whatsAppContact.findUnique({ where: { phone: lead.waPhone }, select: { status: true } });
@@ -390,6 +423,9 @@ async function syncLead(lead: InterestedLead, now: Date): Promise<boolean> {
     await prisma.interestedLead.update({ where: { id: lead.id }, data: { result, resultAt: now } });
   }
   // Phase 2a: an opt-out after the message (STOP reply, unsubscribed contact, Meta's opt-out error) → the opt-out list.
-  if (data.optedOutAt && lead.waPhone) await suppressNumber({ phone: lead.waPhone, reason: "opted_out", leadId: lead.id, note: "Opted out after the message", actor: null }, now);
+  if (data.optedOutAt && lead.waPhone) {
+    const note = stopPhrase ? `Opted out after the message: replied “${stopPhrase.phrase}” (${stopPhrase.language}${stopPhrase.romanised ? ", romanised" : ""})` : "Opted out after the message";
+    await suppressNumber({ phone: lead.waPhone, reason: "opted_out", leadId: lead.id, note: note.slice(0, 300), actor: null }, now);
+  }
   return Object.keys(data).length > 0 || okNow || failedNow;
 }

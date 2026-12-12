@@ -441,7 +441,10 @@ export async function leadTranscript(leadId: string) {
  * No evidence → refused. The AI's "no consent" is overridden only as rules.manualConsentProblem allows (WhatsApp
  * offered, no "no", no stop request, ticked lines verified word for word); `override` says it happened (log it on use).
  */
-export async function consentFromPerson(lead: InterestedLead, consentLines: number[] | undefined, actor: Actor) {
+/** The words a person ticks to confirm the lines they picked (shown on screen and saved in the log). */
+export const CONSENT_CONFIRM_TEXT = "I confirm this line shows the customer agreed to WhatsApp";
+
+export async function consentFromPerson(lead: InterestedLead, consentLines: number[] | undefined, actor: Actor, consentConfirmed?: boolean) {
   const saved = consentLinesOf(lead).length > 0;
   let picked: ReturnType<typeof transcriptLines> = [];
   let pickedVerified = false;
@@ -460,6 +463,13 @@ export async function consentFromPerson(lead: InterestedLead, consentLines: numb
     pickedVerified,
   });
   if (consent) throw bad(consent, { consent: "required" });
+  // Ticked lines need the person's explicit confirmation, in both cases: consent found but its lines not in the
+  // transcript, and the "no consent found" override. A screen from before this rule sends no answer at all: say so.
+  if (picked.length && consentConfirmed !== true) {
+    if (consentConfirmed === undefined)
+      throw bad(`This page is out of date: reload it, tick the line(s) again and tick “${CONSENT_CONFIRM_TEXT}”.`, { consentConfirmed: "missing" });
+    throw bad(`Tick “${CONSENT_CONFIRM_TEXT}” to use the ticked line(s).`, { consentConfirmed: "required" });
+  }
   // A person's lines stand in for the AI's "no consent" (WhatsApp was offered without a clear yes or no).
   const override = lead.whatsappConsent === false && picked.length > 0;
   let extra: Prisma.InterestedLeadUpdateManyMutationInput = {};
@@ -477,6 +487,18 @@ export async function consentFromPerson(lead: InterestedLead, consentLines: numb
   return { picked, extra, override };
 }
 
+/** Who ticked the confirmation, for which lines (logged when the lead is approved or sent); the full lines stay on the lead. */
+export async function logConsentConfirmed(lead: Pick<InterestedLead, "id" | "whatsappConsent">, lines: string[], actor: Actor) {
+  await logEvent({
+    type: "consent_confirmed",
+    leadId: lead.id,
+    oldValue: lead.whatsappConsent === false ? "no_consent" : "lines_not_found",
+    newValue: "person",
+    detail: `${actor.email} ticked “${CONSENT_CONFIRM_TEXT}” for: ${lines.map((l) => `“${l}”`).join(" / ")}`.slice(0, 500),
+    actor,
+  });
+}
+
 /** 0058: who overrode the AI's "no consent" with ticked transcript lines (logged when the lead is approved or sent). */
 export async function logConsentOverride(leadId: string, lines: number, actor: Actor) {
   await logEvent({ type: "consent_override", leadId, oldValue: "no_consent", newValue: "person", detail: `The AI found no clear WhatsApp consent; ${actor.email} confirmed it with ${lines} transcript line(s), verified word for word`.slice(0, 500), actor });
@@ -487,7 +509,7 @@ export async function logConsentOverride(leadId: string, lines: number, actor: A
  * below the threshold) — as a real interested lead with consent. Needs consent evidence like "Send template". It goes to
  * the Leads tab, counts as qualified by a person and is moved to WhatsApp Contacts. Nothing is sent.
  */
-export async function approveLead(leadId: string, body: { consentLines?: number[] }, actor: Actor) {
+export async function approveLead(leadId: string, body: { consentLines?: number[]; consentConfirmed?: boolean }, actor: Actor) {
   const s = await getSettings();
   if (modeOf(s) === "off") throw conflict("Interested leads is Off. Choose Review first in Settings to approve leads.");
   const lead = await prisma.interestedLead.findUnique({ where: { id: leadId } });
@@ -497,13 +519,14 @@ export async function approveLead(leadId: string, body: { consentLines?: number[
   if (lead.wrongLeadAt) throw conflict("This lead is marked as a wrong lead.");
   const blocked = await blockedReason(lead);
   if (blocked) throw conflict(`Not approved: ${blocked}.`);
-  const { picked, extra, override } = await consentFromPerson(lead, body.consentLines, actor);
+  const { picked, extra, override } = await consentFromPerson(lead, body.consentLines, actor, body.consentConfirmed);
   const { count } = await prisma.interestedLead.updateMany({
     where: { id: leadId, status: lead.status, qualifiedAt: null },
     data: { ...extra, status: "new", reason: null, qualifiedAt: new Date(), qualifiedBy: "person" },
   });
   if (!count) throw conflict("This lead changed meanwhile — reload and try again.");
   if (picked.length) await logEvent({ type: "consent_evidence", leadId, newValue: "person", detail: `${picked.length} transcript line(s) ticked`, actor });
+  if (picked.length) await logConsentConfirmed(lead, evidenceTexts(picked), actor);
   if (override) await logConsentOverride(leadId, picked.length, actor);
   await logEvent({ type: "approved", leadId, oldValue: lead.status, newValue: "new", actor });
   await qualifyLead(leadId, "person", actor);
@@ -527,7 +550,7 @@ export function leadView(
   templates: Map<string, TemplateLite>,
   mapped: string | null = null,
   suppressed: string | null = null,
-  extra: { businessName?: string | null; sentBy?: string | null; sentByAt?: Date | null; copyName?: string | null } = {},
+  extra: { businessName?: string | null; sentBy?: string | null; sentByAt?: Date | null; copyName?: string | null; marks?: LeadMarks } = {},
 ) {
   return {
     id: l.id,
@@ -585,6 +608,10 @@ export function leadView(
     stopLine: l.stopLine,
     statedBusiness: l.statedBusiness,
     canOverrideConsent: l.whatsappConsent === false && l.whatsappDeclined === false && l.stopRequested !== true,
+    // Who ticked "I confirm this line shows the customer agreed to WhatsApp" (the lines are consent.lines), and what a
+    // stop request did to the call's AI Call Customer (INTERESTED_LEADS_STOP_AUTO_OPTOUT on): set, undone or not set.
+    consentConfirmed: extra.marks?.consentConfirmed ?? null,
+    doNotCall: extra.marks?.doNotCall ?? null,
     agentId: l.agentId,
     clientId: l.clientId,
     suggestedListingIds: Array.isArray(l.suggestedListingIds) ? (l.suggestedListingIds as unknown[]).filter((x): x is string => typeof x === "string") : [],
@@ -630,6 +657,7 @@ export async function listLeads(q: { tab: LeadTab; search?: string; language?: s
   for (const s of sends) if (!lastSend.has(s.leadId)) lastSend.set(s.leadId, s);
   // The customer's business as saved on their Voicecall contact (never throws; null when unknown).
   const business = await Promise.all(rows.map((l) => deps().businessFor(l.callLogId, l.phone, l.language).catch(() => null)));
+  const marks = await leadMarks(rows.map((l) => l.id));
   const copyIds = [...new Set(rows.map((l) => l.copyId).filter((x): x is string => !!x))];
   const copyNames = new Map(
     copyIds.length ? (await prisma.followUpTemplateCopy.findMany({ where: { id: { in: copyIds } }, select: { id: true, name: true } })).map((c) => [c.id, c.name]) : [],
@@ -644,9 +672,32 @@ export async function listLeads(q: { tab: LeadTab; search?: string; language?: s
         sentBy,
         sentByAt: s ? (s.sentAt ?? s.createdAt) : null,
         copyName: (l.copyId && copyNames.get(l.copyId)) || null,
+        marks: marks.get(l.id),
       });
     }),
   };
+}
+
+export interface LeadMarks {
+  consentConfirmed?: { byEmail: string | null; at: Date } | null;
+  doNotCall?: { state: "set" | "undone" | "not_set"; at: Date; byEmail: string | null; detail: string | null } | null;
+}
+
+const MARK_EVENTS = ["consent_confirmed", "do_not_call_set", "do_not_call_undone", "do_not_call_skipped"];
+
+/** The latest confirmation tick and Do not call event per lead, read from this feature's own event log. */
+export async function leadMarks(leadIds: string[]): Promise<Map<string, LeadMarks>> {
+  const out = new Map<string, LeadMarks>();
+  if (!leadIds.length) return out;
+  const events = await prisma.interestedLeadEvent.findMany({ where: { leadId: { in: leadIds }, type: { in: MARK_EVENTS } }, orderBy: { createdAt: "asc" } });
+  for (const e of events) {
+    if (!e.leadId) continue;
+    const m = out.get(e.leadId) ?? {};
+    if (e.type === "consent_confirmed") m.consentConfirmed = { byEmail: e.userEmail, at: e.createdAt };
+    else m.doNotCall = { state: e.type === "do_not_call_set" ? "set" : e.type === "do_not_call_undone" ? "undone" : "not_set", at: e.createdAt, byEmail: e.userEmail, detail: e.detail };
+    out.set(e.leadId, m);
+  }
+  return out;
 }
 
 /** WhatsApp templates that can be picked (they have a Meta name), with Meta's approval. */

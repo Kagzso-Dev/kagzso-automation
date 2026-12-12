@@ -17,6 +17,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { api } from "../../lib/api";
 import {
   ACTION_LABEL,
+  CONSENT_CONFIRM_TEXT,
   DECISION_LABEL,
   filterQuery,
   INTERESTED_LEADS_API,
@@ -34,6 +35,7 @@ import {
   type ShadowRow,
   type ShadowSummary,
   type TranscriptLine,
+  type UndoDoNotCallResult,
 } from "../../lib/interestedLeads";
 import { FollowUpSendModal } from "../callFollowups/SendModal";
 import { TemplatesTab } from "../callFollowups/TemplatesTab";
@@ -104,14 +106,17 @@ export function InterestedLeadsPage({ language = "en" }: { language?: string }) 
  * 0058: "Said no to WhatsApp" only when the customer really said no; a stop request on the call shows its line;
  * otherwise no consent (a person may confirm it with the call's lines when WhatsApp was offered), or the evidence.
  */
-function ConsentState({ lead: l }: { lead: Lead }) {
+function ConsentState({ lead: l, canUndo = false }: { lead: Lead; canUndo?: boolean }) {
   if (l.stopRequested)
     return (
-      <div className="text-crit" data-testid="il-consent-state">
-        Asked not to be contacted{l.stopLine ? `: “${l.stopLine}”` : ""}
+      <div>
+        <div className="text-crit" data-testid="il-consent-state">
+          Asked not to be contacted{l.stopLine ? `: “${l.stopLine}”` : ""}
+        </div>
+        <StopDoNotCall lead={l} canUndo={canUndo} />
       </div>
     );
-  if (l.whatsappConsent !== false || l.consent.lines.length) return <Evidence consent={l.consent} />;
+  if (l.whatsappConsent !== false || l.consent.lines.length) return <Evidence consent={l.consent} confirmed={l.consentConfirmed} />;
   if (l.whatsappDeclined === true)
     return (
       <span className="text-crit" data-testid="il-consent-state">
@@ -125,7 +130,63 @@ function ConsentState({ lead: l }: { lead: Lead }) {
   );
 }
 
-function Evidence({ consent }: { consent: ConsentEvidence }) {
+/**
+ * A stop request and the call's AI Call Customer: Do not call set (admins may undo it), undone, or not set — and when
+ * nothing was set, the step a person must take (a stop request alone does not stop AI calls).
+ */
+function StopDoNotCall({ lead, canUndo }: { lead: Lead; canUndo: boolean }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const d = lead.doNotCall;
+  const undo = useMutation({
+    mutationFn: () => api<UndoDoNotCallResult>(`${INTERESTED_LEADS_API}/leads/${lead.id}/undo-do-not-call`, { method: "POST", notify: false }),
+    onSuccess: (r) =>
+      toast.success(
+        `Do not call undone — stage back to ${r.restoredStage.replace(/_/g, " ").toLowerCase()}${r.stillOnDoNotCallList ? ". The number is still on the do-not-call list for another reason." : ""}`,
+      ),
+    onError: (err) => toast.fromError(err),
+    onSettled: () => void qc.invalidateQueries({ queryKey: INTERESTED_LEADS_KEY }),
+  });
+  if (d?.state === "set")
+    return (
+      <div className="text-slate-600" data-testid="il-dnc-state">
+        Do not call set on the AI Call Customer: AI calls and “Call again” are blocked ({when(d.at)}).
+        {canUndo ? (
+          <button
+            type="button"
+            className="btn-ghost ml-2 py-0.5 text-xs"
+            disabled={undo.isPending}
+            onClick={async () => {
+              if (
+                await confirm({
+                  title: "Undo Do not call?",
+                  body: "The customer gets back the stage they had before and can be called again. Follow-ups that were cancelled are not restored. Only possible while nobody has changed the customer since.",
+                  confirmText: "Undo Do not call",
+                })
+              )
+                undo.mutate();
+            }}
+          >
+            Undo Do not call
+          </button>
+        ) : null}
+      </div>
+    );
+  if (d?.state === "undone")
+    return (
+      <div className="text-slate-600" data-testid="il-dnc-state">
+        Do not call undone by {d.byEmail ?? "an admin"} ({when(d.at)}).
+      </div>
+    );
+  return (
+    <div className="text-slate-600" data-testid="il-dnc-state">
+      {d?.state === "not_set" && d.detail ? `${d.detail} ` : ""}A stop request alone does not stop AI calls: use “Mark Do not call” on the customer's call detail.
+    </div>
+  );
+}
+
+function Evidence({ consent, confirmed }: { consent: ConsentEvidence; confirmed?: Lead["consentConfirmed"] }) {
   if (!consent.lines.length) return <span className="text-crit">No consent evidence</span>;
   return (
     <details>
@@ -139,6 +200,11 @@ function Evidence({ consent }: { consent: ConsentEvidence }) {
         Call {consent.callId ?? "—"} · {when(consent.at)} · {consent.source === "person" ? `ticked by ${consent.byEmail ?? "a person"}` : "found by the AI"}
         {consent.savedAt ? `, saved ${when(consent.savedAt)}` : ""}
       </p>
+      {confirmed ? (
+        <p className="mt-1 text-slate-600" data-testid="il-consent-confirmed">
+          Confirmed by {confirmed.byEmail ?? "a person"} ({when(confirmed.at)}): “{CONSENT_CONFIRM_TEXT}”
+        </p>
+      ) : null}
     </details>
   );
 }
@@ -201,7 +267,7 @@ function LeadsTab({ tab, config, language }: { tab: Exclude<Tab, "shadow" | "tem
                     Call says: {l.statedBusiness ?? "—"} · contact record: {l.businessName ?? "—"}
                   </div>
                 ) : null}
-                <ConsentState lead={l} />
+                <ConsentState lead={l} canUndo={config.canEdit} />
                 <div className="text-slate-550">Confidence: {l.confidence == null ? "—" : l.confidence.toFixed(2)}</div>
               </td>
               <td className="px-4 py-2 text-xs">{l.copyName ?? l.templateName ?? "—"}</td>
@@ -301,7 +367,19 @@ function ContactState({ lead }: { lead: Lead }) {
 }
 
 /** The transcript with tick boxes, to give consent evidence by hand (at least one customer line). */
-function ConsentPicker({ leadId, ticked, onTicked }: { leadId: string; ticked: number[]; onTicked: (ticked: number[], customer: boolean) => void }) {
+function ConsentPicker({
+  leadId,
+  ticked,
+  onTicked,
+  confirmed,
+  onConfirmed,
+}: {
+  leadId: string;
+  ticked: number[];
+  onTicked: (ticked: number[], customer: boolean) => void;
+  confirmed: boolean;
+  onConfirmed: (confirmed: boolean) => void;
+}) {
   const transcript = useQuery({
     queryKey: [...INTERESTED_LEADS_KEY, "transcript", leadId],
     queryFn: () => api<{ lines: TranscriptLine[] }>(`${INTERESTED_LEADS_API}/leads/${leadId}/transcript`),
@@ -325,6 +403,12 @@ function ConsentPicker({ leadId, ticked, onTicked }: { leadId: string; ticked: n
         ))}
       </div>
       <p className="text-xs text-slate-600">At least one ticked line must be the customer's own. The lines are saved with the lead, with your name.</p>
+      {ticked.length ? (
+        <label className="flex items-start gap-2 text-xs font-medium text-ink">
+          <input type="checkbox" className="mt-0.5" data-testid="il-consent-confirm" checked={confirmed} onChange={(e) => onConfirmed(e.target.checked)} />
+          <span>{CONSENT_CONFIRM_TEXT}</span>
+        </label>
+      ) : null}
     </fieldset>
   );
 }
@@ -336,8 +420,10 @@ function ApproveModal({ lead, onClose }: { lead: Lead; onClose: () => void }) {
   const needsLines = lead.consent.lines.length === 0;
   const [ticked, setTicked] = useState<number[]>([]);
   const [customerTicked, setCustomerTicked] = useState(false);
+  const [confirmed, setConfirmed] = useState(false);
   const approve = useMutation({
-    mutationFn: () => api<Lead>(`${INTERESTED_LEADS_API}/leads/${lead.id}/approve`, { method: "POST", json: needsLines ? { consentLines: ticked } : {}, notify: false }),
+    mutationFn: () =>
+      api<Lead>(`${INTERESTED_LEADS_API}/leads/${lead.id}/approve`, { method: "POST", json: needsLines ? { consentLines: ticked, consentConfirmed: confirmed } : {}, notify: false }),
     onSuccess: (l) => {
       toast.success(l.contact.result === "skipped" ? `Approved — not added to WhatsApp Contacts: ${l.contact.note}` : `Approved — ${lead.customerName ?? lead.phone} is in WhatsApp Contacts`);
       onClose();
@@ -359,10 +445,12 @@ function ApproveModal({ lead, onClose }: { lead: Lead; onClose: () => void }) {
               setTicked(t);
               setCustomerTicked(c);
             }}
+            confirmed={confirmed}
+            onConfirmed={setConfirmed}
           />
         ) : (
           <div className="text-xs">
-            <Evidence consent={lead.consent} />
+            <Evidence consent={lead.consent} confirmed={lead.consentConfirmed} />
           </div>
         )}
         {approve.error ? <ErrorNote error={approve.error} /> : null}
@@ -370,7 +458,7 @@ function ApproveModal({ lead, onClose }: { lead: Lead; onClose: () => void }) {
           <button type="button" className="btn-ghost" onClick={onClose}>
             Cancel
           </button>
-          <button type="button" className="btn-primary" disabled={(needsLines && !customerTicked) || approve.isPending} onClick={() => approve.mutate()}>
+          <button type="button" className="btn-primary" disabled={(needsLines && (!customerTicked || !confirmed)) || approve.isPending} onClick={() => approve.mutate()}>
             Approve
           </button>
         </div>
@@ -444,12 +532,14 @@ function SendModal({ lead, onClose }: { lead: Lead; onClose: () => void }) {
   const needsLines = lead.consent.lines.length === 0;
   const [ticked, setTicked] = useState<number[]>([]);
   const [customerTicked, setCustomerTicked] = useState(false);
+  const [confirmed, setConfirmed] = useState(false);
   return (
     <FollowUpSendModal
       lead={lead}
       onClose={onClose}
       consentLines={needsLines ? ticked : undefined}
-      consentReady={!needsLines || customerTicked}
+      consentConfirmed={needsLines ? confirmed : undefined}
+      consentReady={!needsLines || (customerTicked && confirmed)}
       consent={
         needsLines ? (
           <ConsentPicker
@@ -459,10 +549,12 @@ function SendModal({ lead, onClose }: { lead: Lead; onClose: () => void }) {
               setTicked(t);
               setCustomerTicked(c);
             }}
+            confirmed={confirmed}
+            onConfirmed={setConfirmed}
           />
         ) : (
           <div className="text-xs">
-            <Evidence consent={lead.consent} />
+            <Evidence consent={lead.consent} confirmed={lead.consentConfirmed} />
           </div>
         )
       }

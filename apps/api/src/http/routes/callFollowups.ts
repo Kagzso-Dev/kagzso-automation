@@ -19,9 +19,9 @@
 // Phase C (migration 0056) — the manual WhatsApp send of one interested lead:
 //   GET    /leads/:id/send-options          ADMIN  the copies for the call's language, the listings (suggested first),
 //                                                  the pre-selected copy and listing, the match
-//   POST   /leads/:id/preview               ADMIN  { copyId?, listingId?, consentLines? } the message as it will be sent
+//   POST   /leads/:id/preview               ADMIN  { copyId?, listingId?, consentLines?, consentConfirmed? } the message as it will be sent
 //                                                  and every rule it breaks now (nothing is written)
-//   POST   /leads/:id/send                  ADMIN  { copyId?, listingId?, consentLines? } checks every rule again (Meta's
+//   POST   /leads/:id/send                  ADMIN  { copyId?, listingId?, consentLines?, consentConfirmed? } checks every rule again (Meta's
 //                                                  approval asked fresh) and queues ONE message; 409 + { code, blocks }
 
 import { Router, type NextFunction, type Request, type Response } from "express";
@@ -247,6 +247,7 @@ const sendBody = z.object({
   copyId: id.nullish(),
   listingId: id.nullish(),
   consentLines: z.array(z.number().int().min(0).max(100_000)).max(20).optional(),
+  consentConfirmed: z.boolean().optional(),
 });
 
 callFollowupsRouter.get(
