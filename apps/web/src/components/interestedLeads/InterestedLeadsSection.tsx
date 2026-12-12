@@ -87,6 +87,8 @@ const EVENT_LABEL: Record<string, string> = {
   shadow_overridden: "Shadow override",
   contact_unsubscribed: "Contact unsubscribed",
   unsuppressed: "Removed from opt-out list",
+  stop_request: "Asked not to be contacted",
+  consent_override: "Consent confirmed by a person",
 };
 
 export function InterestedLeadsSection({ isAdmin }: { isAdmin: boolean }) {

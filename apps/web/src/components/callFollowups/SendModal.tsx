@@ -15,6 +15,14 @@ import { INTERESTED_LEADS_KEY, type Lead } from "../../lib/interestedLeads";
 import { useToast } from "../toast";
 import { ErrorNote, Modal, Spinner } from "../ui";
 
+/** How the industry was found (0058 adds the business named on the call, and its conflict with the contact record). */
+const MATCHED_BY_TEXT: Record<string, string> = {
+  business: "from the business name",
+  topic: "from the topic asked",
+  stated: "from the business named on the call",
+  stated_conflict: "named on the call; differs from the contact record",
+};
+
 export function FollowUpSendModal({
   lead,
   onClose,
@@ -78,7 +86,7 @@ export function FollowUpSendModal({
         {o ? (
           <>
             <p className="text-xs text-slate-600" data-testid="cf-send-match">
-              {o.industry ? `Industry: ${o.industry.name} (from the ${o.matchedBy === "business" ? "business name" : "topic asked"})` : "Industry not found: a company template is pre-selected"}
+              {o.industry ? `Industry: ${o.industry.name} (${MATCHED_BY_TEXT[o.matchedBy ?? "topic"]})` : "Industry not found: a company template is pre-selected"}
               {" · "}Client: {o.client?.name ?? "none for this call's AI agent"}
               {o.topic ? ` · Topic: ${o.topic}` : ""}
               {o.location ? ` · Place: ${o.location}` : ""}

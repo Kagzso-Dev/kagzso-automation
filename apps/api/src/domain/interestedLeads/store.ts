@@ -42,6 +42,7 @@ import {
   splitName,
   templateFor,
   transcriptLines,
+  verifyEvidence,
   type MessagingLimit,
   type SettingsInput,
   type ShadowDecision,
@@ -437,20 +438,30 @@ export async function leadTranscript(leadId: string) {
 /**
  * The consent a person confirms: the lead's saved evidence, or transcript lines ticked now (`consentLines`, positions
  * from leadTranscript; at least one of them the customer's), returned as the columns to save (source person).
- * The AI's NO can't be overridden; no evidence → refused.
+ * No evidence → refused. The AI's "no consent" is overridden only as rules.manualConsentProblem allows (WhatsApp
+ * offered, no "no", no stop request, ticked lines verified word for word); `override` says it happened (log it on use).
  */
 export async function consentFromPerson(lead: InterestedLead, consentLines: number[] | undefined, actor: Actor) {
   const saved = consentLinesOf(lead).length > 0;
   let picked: ReturnType<typeof transcriptLines> = [];
+  let pickedVerified = false;
   if (!saved && consentLines?.length) {
     const log = await prisma.aiCallLog.findUnique({ where: { id: lead.callLogId }, select: { transcript: true } });
     const wanted = new Set(consentLines);
     picked = transcriptLines(log?.transcript).filter((l) => wanted.has(l.index));
     if (picked.length !== wanted.size) throw bad("A ticked line is not in this call's transcript. Reload and tick it again.", { consentLines: "unknown line" });
     if (!hasCustomerEvidence(picked)) throw bad("Tick at least one line where the CUSTOMER agreed (a “Customer:” line).", { consentLines: "no customer line" });
+    // Every ticked line found again, word for word, in the stored transcript (0058: the condition for an override).
+    pickedVerified = picked.every((l) => verifyEvidence(log?.transcript, [l.text]).length === 1);
   }
-  const consent = manualConsentProblem(lead.whatsappConsent, saved, picked.length > 0);
+  const consent = manualConsentProblem(lead.whatsappConsent, saved, picked.length > 0, {
+    declined: lead.whatsappDeclined,
+    stopRequested: lead.stopRequested,
+    pickedVerified,
+  });
   if (consent) throw bad(consent, { consent: "required" });
+  // A person's lines stand in for the AI's "no consent" (WhatsApp was offered without a clear yes or no).
+  const override = lead.whatsappConsent === false && picked.length > 0;
   let extra: Prisma.InterestedLeadUpdateManyMutationInput = {};
   if (picked.length) {
     const log = await prisma.aiCallLog.findUnique({ where: { id: lead.callLogId }, select: { providerCallId: true, voiceCallId: true, endedAt: true } });
@@ -463,7 +474,12 @@ export async function consentFromPerson(lead: InterestedLead, consentLines: numb
       consentByEmail: actor.email,
     };
   }
-  return { picked, extra };
+  return { picked, extra, override };
+}
+
+/** 0058: who overrode the AI's "no consent" with ticked transcript lines (logged when the lead is approved or sent). */
+export async function logConsentOverride(leadId: string, lines: number, actor: Actor) {
+  await logEvent({ type: "consent_override", leadId, oldValue: "no_consent", newValue: "person", detail: `The AI found no clear WhatsApp consent; ${actor.email} confirmed it with ${lines} transcript line(s), verified word for word`.slice(0, 500), actor });
 }
 
 /**
@@ -481,13 +497,14 @@ export async function approveLead(leadId: string, body: { consentLines?: number[
   if (lead.wrongLeadAt) throw conflict("This lead is marked as a wrong lead.");
   const blocked = await blockedReason(lead);
   if (blocked) throw conflict(`Not approved: ${blocked}.`);
-  const { picked, extra } = await consentFromPerson(lead, body.consentLines, actor);
+  const { picked, extra, override } = await consentFromPerson(lead, body.consentLines, actor);
   const { count } = await prisma.interestedLead.updateMany({
     where: { id: leadId, status: lead.status, qualifiedAt: null },
     data: { ...extra, status: "new", reason: null, qualifiedAt: new Date(), qualifiedBy: "person" },
   });
   if (!count) throw conflict("This lead changed meanwhile — reload and try again.");
   if (picked.length) await logEvent({ type: "consent_evidence", leadId, newValue: "person", detail: `${picked.length} transcript line(s) ticked`, actor });
+  if (override) await logConsentOverride(leadId, picked.length, actor);
   await logEvent({ type: "approved", leadId, oldValue: lead.status, newValue: "new", actor });
   await qualifyLead(leadId, "person", actor);
   return leadView((await prisma.interestedLead.findUnique({ where: { id: leadId } }))!, new Map());
@@ -561,6 +578,13 @@ export function leadView(
     budgetHint: l.budgetHint,
     industryId: l.industryId,
     matchedBy: l.matchedBy,
+    // 0058: a plain "no", a stop request on the call (its line), the business named on the call, and whether a person may
+    // confirm consent with ticked lines (WhatsApp offered, no "no", no stop request).
+    whatsappDeclined: l.whatsappDeclined,
+    stopRequested: l.stopRequested,
+    stopLine: l.stopLine,
+    statedBusiness: l.statedBusiness,
+    canOverrideConsent: l.whatsappConsent === false && l.whatsappDeclined === false && l.stopRequested !== true,
     agentId: l.agentId,
     clientId: l.clientId,
     suggestedListingIds: Array.isArray(l.suggestedListingIds) ? (l.suggestedListingIds as unknown[]).filter((x): x is string => typeof x === "string") : [],

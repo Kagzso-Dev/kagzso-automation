@@ -100,6 +100,31 @@ export function InterestedLeadsPage({ language = "en" }: { language?: string }) 
 
 /* ================================================================== consent evidence */
 
+/**
+ * 0058: "Said no to WhatsApp" only when the customer really said no; a stop request on the call shows its line;
+ * otherwise no consent (a person may confirm it with the call's lines when WhatsApp was offered), or the evidence.
+ */
+function ConsentState({ lead: l }: { lead: Lead }) {
+  if (l.stopRequested)
+    return (
+      <div className="text-crit" data-testid="il-consent-state">
+        Asked not to be contacted{l.stopLine ? `: “${l.stopLine}”` : ""}
+      </div>
+    );
+  if (l.whatsappConsent !== false || l.consent.lines.length) return <Evidence consent={l.consent} />;
+  if (l.whatsappDeclined === true)
+    return (
+      <span className="text-crit" data-testid="il-consent-state">
+        Said no to WhatsApp
+      </span>
+    );
+  return (
+    <span className="text-warn" data-testid="il-consent-state">
+      No WhatsApp consent{l.canOverrideConsent ? " (offered on the call: a person may confirm it with the call's lines)" : ""}
+    </span>
+  );
+}
+
 function Evidence({ consent }: { consent: ConsentEvidence }) {
   if (!consent.lines.length) return <span className="text-crit">No consent evidence</span>;
   return (
@@ -171,7 +196,12 @@ function LeadsTab({ tab, config, language }: { tab: Exclude<Tab, "shadow" | "tem
                   {l.field ?? "—"} · {l.topic ?? "-"}
                 </div>
                 {l.snippet ? <div className="italic text-slate-600">“{l.snippet}”</div> : null}
-                {l.whatsappConsent === false ? <span className="text-crit">Said no to WhatsApp</span> : <Evidence consent={l.consent} />}
+                {l.matchedBy === "stated_conflict" ? (
+                  <div className="text-warn" data-testid="il-industry-conflict">
+                    Call says: {l.statedBusiness ?? "—"} · contact record: {l.businessName ?? "—"}
+                  </div>
+                ) : null}
+                <ConsentState lead={l} />
                 <div className="text-slate-550">Confidence: {l.confidence == null ? "—" : l.confidence.toFixed(2)}</div>
               </td>
               <td className="px-4 py-2 text-xs">{l.copyName ?? l.templateName ?? "—"}</td>
@@ -192,12 +222,12 @@ function LeadsTab({ tab, config, language }: { tab: Exclude<Tab, "shadow" | "tem
                 )}
               </td>
               <td className="whitespace-nowrap px-4 py-2 text-right">
-                {config.canEdit && ["new", "needs_review", "failed"].includes(l.status) && l.canRetry && config.mode !== "off" && l.whatsappConsent !== false ? (
+                {config.canEdit && ["new", "needs_review", "failed"].includes(l.status) && l.canRetry && config.mode !== "off" && (l.whatsappConsent !== false || l.canOverrideConsent) ? (
                   <button type="button" className="btn-primary" onClick={() => setSending(l)}>
                     WhatsApp
                   </button>
                 ) : null}
-                {config.canEdit && ["new", "needs_review"].includes(l.status) && !l.qualifiedAt && !l.wrongLead && !l.suppressed && config.mode !== "off" && l.whatsappConsent !== false ? (
+                {config.canEdit && ["new", "needs_review"].includes(l.status) && !l.qualifiedAt && !l.wrongLead && !l.suppressed && config.mode !== "off" && (l.whatsappConsent !== false || l.canOverrideConsent) ? (
                   <button type="button" className="btn-ghost ml-2" title="Confirm it as a real interested lead: it goes to WhatsApp Contacts with its tag. Nothing is sent." onClick={() => setApproving(l)}>
                     Approve
                   </button>

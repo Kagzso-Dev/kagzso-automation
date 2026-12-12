@@ -56,7 +56,7 @@ export const suppressionText = (reason: SuppressionReason) => `On the Interested
  * reason) also unsubscribes the number's Active / Paused WhatsApp contact (unsubscribeContactOnOptOut).
  */
 export async function suppressNumber(
-  input: { phone: string; reason: SuppressionReason; leadId?: string | null; note?: string | null; actor: Actor | null },
+  input: { phone: string; reason: SuppressionReason; leadId?: string | null; note?: string | null; actor: Actor | null; source?: string },
   now = new Date(),
 ): Promise<{ added: boolean; reason: SuppressionReason }> {
   let added = true;
@@ -80,7 +80,7 @@ export async function suppressNumber(
       type: "suppressed",
       leadId: input.leadId ?? null,
       newValue: reason,
-      detail: `${input.phone} added to the opt-out list${input.actor ? "" : " automatically (opt-out reply)"}${input.note ? `: ${input.note}` : ""}`.slice(0, 500),
+      detail: `${input.phone} added to the opt-out list${input.actor ? "" : ` automatically (${input.source ?? "opt-out reply"})`}${input.note ? `: ${input.note}` : ""}`.slice(0, 500),
       actor: input.actor,
     });
   }

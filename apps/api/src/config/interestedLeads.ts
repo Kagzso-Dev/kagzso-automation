@@ -16,6 +16,12 @@
 //     WhatsApp bulk or scheduled message and are on the AI-call do-not-call list. "Wrong lead" and "Do not contact"
 //     never do this. unset, empty or anything else: off (default) — only this feature's own opt-out list is written.
 //
+//   INTERESTED_LEADS_STOP_AUTO_OPTOUT=true: when the call analysis finds the customer asked ON THE CALL not to be
+//     messaged or contacted, and the line it quotes is found word for word in the transcript, the number goes on this
+//     feature's opt-out list automatically (reason Opted out, the line in the note). unset, empty or anything else: off
+//     (default) — the lead is only flagged "Asked not to be contacted" in Needs review, for a person to confirm with
+//     "Add to opt-out". A plain "no" to WhatsApp never puts a number on the list either way.
+//
 // The feature itself is switched in the UI (Off / Review first / Shadow / Full auto; default Off, needs migration
 // 0053). Off: no call is read, nothing is analysed and nothing is sent.
 
@@ -31,6 +37,11 @@ export function isFullAutoAllowed(): boolean {
 /** True only when INTERESTED_LEADS_OPTOUT_UNSUBSCRIBES says on: an opt-out also unsubscribes the WhatsApp contact. */
 export function optOutUnsubscribesContact(): boolean {
   return ON_VALUES.includes((process.env.INTERESTED_LEADS_OPTOUT_UNSUBSCRIBES ?? "").trim().toLowerCase());
+}
+
+/** True only when INTERESTED_LEADS_STOP_AUTO_OPTOUT says on: a verified stop request on the call → the opt-out list. */
+export function stopAutoOptOut(): boolean {
+  return ON_VALUES.includes((process.env.INTERESTED_LEADS_STOP_AUTO_OPTOUT ?? "").trim().toLowerCase());
 }
 
 /** Phase 1: Full auto sending (and its auto-pause) is not built. Phase 2 turns this on. */

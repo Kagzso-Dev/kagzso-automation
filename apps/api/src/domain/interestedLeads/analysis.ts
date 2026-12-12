@@ -11,7 +11,7 @@
 
 import { z } from "zod";
 import { AI_CALL_LANGUAGE_NAMES, type AiCallLanguage } from "@dispatch/shared";
-import { SNIPPET_MAX, TRANSCRIPT_MAX_CHARS } from "../../config/interestedLeads.js";
+import { EVIDENCE_LINE_MAX, SNIPPET_MAX, TRANSCRIPT_MAX_CHARS } from "../../config/interestedLeads.js";
 import { allowedField, verifyEvidence, type TranscriptLine } from "./rules.js";
 
 export class AnalysisError extends Error {
@@ -36,10 +36,24 @@ export interface Analysis {
   /** Call follow-ups (Phase C): the place and the budget the customer mentioned, as said, or null. */
   location: string | null;
   budget: string | null;
+  /**
+   * 0058: WhatsApp offered and refused. true = the customer said no; false = the AI reported WhatsApp was offered and
+   * not refused; null = never offered, or an answer without these keys (an older prompt). A "no" never opts the number
+   * out. Only false lets a person confirm a consent the AI did not find (rules.manualConsentProblem).
+   */
+  whatsappDeclined: boolean | null;
+  /** 0058: the customer asked on the call not to be messaged / contacted, AND that line is in the transcript. */
+  stopRequested: boolean;
+  /** The verified stop line, exactly as in the transcript (the customer's), or null. */
+  stopLine: string | null;
+  /** The AI said "stop request" but none of its quoted lines is the customer's, word for word: a person checks. */
+  stopUnverified: boolean;
+  /** 0058: the business the customer said they run on the call, in English, or null. Matching only. */
+  statedBusiness: string | null;
 }
 
-/** Longest topic / location / budget kept (the lead's columns are 60 / 120 / 60). */
-export const HINT_MAX = { topic: 40, location: 120, budget: 60 } as const;
+/** Longest topic / location / budget / stated business kept (the lead's columns are 60 / 120 / 60 / 60). */
+export const HINT_MAX = { topic: 40, location: 120, budget: 60, statedBusiness: 60 } as const;
 
 /** The last TRANSCRIPT_MAX_CHARS characters (interest and consent are said near the end of a call). */
 export function clipTranscript(t: string): string {
@@ -67,6 +81,15 @@ export function buildPrompt(transcript: string, fields: readonly string[], langu
     '      (for example "KOT", "HMS", "billing software", "2BHK flat"), or null if none.',
     '  "location": the place the customer mentioned for it (area, city), as said, or null.',
     '  "budget": the budget the customer mentioned, as said (for example "50 lakhs", "1.2 Cr"), or null.',
+    '  "whatsapp_offered": true if the AGENT offered or asked to send details on WhatsApp on this call, else false.',
+    '  "whatsapp_declined": true only if WhatsApp was offered and the CUSTOMER clearly said no to it. Otherwise false.',
+    '  "stop_request": true only if the CUSTOMER explicitly asked not to be messaged or contacted again (for example',
+    '      "stop", "don\'t message me", "don\'t call me", "don\'t contact me", in any language). A plain no to WhatsApp,',
+    "      or not being interested, is NOT a stop request.",
+    '  "stop_lines": the CUSTOMER\'s transcript line(s) with that request, copied EXACTLY as written, at most 2.',
+    "      An empty list when there is no stop request.",
+    `  "stated_business": the kind of business the CUSTOMER said they run, in English, in at most ${HINT_MAX.statedBusiness}`,
+    '      characters (for example "restaurant", "real estate", "hospital"), or null if they did not say it.',
     "",
     "If unsure, answer false. Never guess consent. Never write a consent line that is not in the transcript.",
     "",
@@ -88,7 +111,20 @@ const answerSchema = z.object({
   topic: z.string().max(500).nullable().optional(),
   location: z.string().max(500).nullable().optional(),
   budget: z.string().max(500).nullable().optional(),
+  // 0058: optional, so an answer without them (an older prompt) is still valid and reads exactly as before.
+  whatsapp_offered: z.boolean().nullable().optional(),
+  whatsapp_declined: z.boolean().nullable().optional(),
+  stop_request: z.boolean().nullable().optional(),
+  stop_lines: z.array(z.string().max(2000)).max(10).nullable().optional(),
+  stated_business: z.string().max(500).nullable().optional(),
 });
+
+/** Offered / declined → whatsappDeclined (see Analysis): only what the AI reported explicitly. A consent is never "declined". */
+function declinedOf(consent: boolean, offered: boolean | null | undefined, declined: boolean | null | undefined): boolean | null {
+  if (declined === true && !consent) return true;
+  if (offered === true) return false;
+  return null;
+}
 
 /** One line, trimmed, cut to `max`; empty → null. */
 const hint = (v: string | null | undefined, max: number): string | null => {
@@ -109,7 +145,10 @@ export function parseAnalysis(raw: unknown, fields: readonly string[], transcrip
   }
   const d = r.data;
   const snippet = d.evidence.replace(/\s+/g, " ").trim().slice(0, SNIPPET_MAX);
-  const whatsappConsent = d.interested && d.whatsapp_consent;
+  // A stop request counts only with the customer's own line found word for word; it outweighs any consent.
+  const stopQuoted = d.stop_request === true;
+  const stopVerified = stopQuoted ? verifyEvidence(transcript, d.stop_lines ?? []).find((l) => l.speaker === "customer") : undefined;
+  const whatsappConsent = d.interested && d.whatsapp_consent && !stopVerified;
   return {
     interested: d.interested,
     whatsappConsent,
@@ -120,6 +159,11 @@ export function parseAnalysis(raw: unknown, fields: readonly string[], transcrip
     topic: hint(d.topic, HINT_MAX.topic),
     location: hint(d.location, HINT_MAX.location),
     budget: hint(d.budget, HINT_MAX.budget),
+    whatsappDeclined: stopVerified ? (d.whatsapp_declined === true ? true : null) : declinedOf(whatsappConsent, d.whatsapp_offered, d.whatsapp_declined),
+    stopRequested: !!stopVerified,
+    stopLine: stopVerified ? stopVerified.text.slice(0, EVIDENCE_LINE_MAX) : null,
+    stopUnverified: stopQuoted && !stopVerified,
+    statedBusiness: hint(d.stated_business, HINT_MAX.statedBusiness),
   };
 }
 

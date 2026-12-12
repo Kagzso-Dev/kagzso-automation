@@ -9,6 +9,10 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 
 /** The page (Call follow-ups Phase A: "WhatsApp follow-ups"; /interested-leads redirects here). */
+/** How the industry was found: business name, the business named on the call (0058; "stated_conflict" = it differs
+ * from the contact record), or the topic asked. */
+export type MatchedBy = "business" | "topic" | "stated" | "stated_conflict";
+
 export const INTERESTED_LEADS_PATH = "/whatsapp-followups";
 export const INTERESTED_LEADS_API = "/api/interested-leads";
 export const INTERESTED_LEADS_KEY = ["interested-leads"] as const;
@@ -184,7 +188,15 @@ export interface Lead {
   locationHint?: string | null;
   budgetHint?: string | null;
   industryId?: string | null;
-  matchedBy?: "business" | "topic" | null;
+  matchedBy?: MatchedBy | null;
+  // 0058: a plain "no" (true = said no, false = offered without a clear yes or no, null = never offered / read before),
+  // a stop request on the call and its line, the business named on the call, and whether a person may confirm consent
+  // with ticked transcript lines.
+  whatsappDeclined?: boolean | null;
+  stopRequested?: boolean | null;
+  stopLine?: string | null;
+  statedBusiness?: string | null;
+  canOverrideConsent?: boolean;
   clientId?: string | null;
   suggestedListingIds?: string[];
   copyId?: string | null;

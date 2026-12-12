@@ -164,7 +164,7 @@ export interface SendOptions {
   topic: string | null;
   location: string | null;
   budget: string | null;
-  matchedBy: "business" | "topic" | null;
+  matchedBy: "business" | "topic" | "stated" | "stated_conflict" | null;
   industry: { id: string; name: string } | null;
   client: { id: string; name: string } | null;
   hasConsentEvidence: boolean;

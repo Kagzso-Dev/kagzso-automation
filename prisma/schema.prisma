@@ -1912,12 +1912,19 @@ model InterestedLead {
   locationHint     String?   @db.VarChar(120)
   budgetHint       String?   @db.VarChar(60)
   industryId       String?   @db.VarChar(191)
-  matchedBy        String?   @db.VarChar(16) // business | topic | null
+  matchedBy        String?   @db.VarChar(16) // business | topic | stated | stated_conflict | null
   agentId          String?   @db.VarChar(191)
   clientId         String?   @db.VarChar(191)
   suggestedListingIds Json? // string[], at most 3
   copyId           String?   @db.VarChar(191)
   listingId        String?   @db.VarChar(191)
+  // 0058: a plain "no" (whatsappDeclined: true = said no, false = offered and not refused (AI-reported), null = never
+  // offered / analysed before 0058), a stop request on the call (a verified transcript line), and the business the
+  // customer named on the call (matching only; the contact record is never changed).
+  whatsappDeclined Boolean?
+  stopRequested    Boolean?
+  stopLine         String?   @db.VarChar(300)
+  statedBusiness   String?   @db.VarChar(60)
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 

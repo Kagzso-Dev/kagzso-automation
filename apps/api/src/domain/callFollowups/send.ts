@@ -25,6 +25,7 @@ import {
   getSettings,
   InterestedLeadsError,
   leadView,
+  logConsentOverride,
   logEvent,
   messagingLimit,
   modeOf,
@@ -309,6 +310,7 @@ export async function sendFollowUp(leadId: string, input: SendInput, actor: Acto
     throw new InterestedLeadsError(502, `Could not queue the message: ${msg}`.slice(0, 300));
   }
   if (e.consent?.picked.length) await logEvent({ type: "consent_evidence", leadId, newValue: "person", detail: `${e.consent.picked.length} transcript line(s) ticked`, actor });
+  if (e.consent?.override) await logConsentOverride(leadId, e.consent.picked.length, actor);
   await logEvent({
     type: "manual_sent",
     leadId,

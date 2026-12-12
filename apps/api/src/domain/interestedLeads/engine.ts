@@ -24,7 +24,7 @@
 
 import { DEFAULT_AI_CALL_LANGUAGE, isInterested, startOfTodayIn, type AiCallInterest } from "@dispatch/shared";
 import type { InterestedLead, InterestedLeadSettings } from "@prisma/client";
-import { ANALYSE_BATCH, RESULT_FOLLOW_MS, SCAN_BATCH, SCAN_SETTLE_MS } from "../../config/interestedLeads.js";
+import { ANALYSE_BATCH, RESULT_FOLLOW_MS, SCAN_BATCH, SCAN_SETTLE_MS, stopAutoOptOut } from "../../config/interestedLeads.js";
 import { whatsappConfig } from "../../config/whatsapp.js";
 import { logger } from "../../logger.js";
 import { prisma } from "../../prisma.js";
@@ -33,7 +33,7 @@ import { analyseTranscript, type Analysis } from "./analysis.js";
 import { qualifyLead, suppressedAmong, suppressNumber } from "./contacts.js";
 import { deps } from "./deps.js";
 import { aiQualifies, evidenceTexts, fullAutoGate, hasCustomerEvidence, isOptOutText, OPT_OUT_ERROR_CODES, resultOf, shadowDecisionOf } from "./rules.js";
-import { consentLinesOf, effectiveMode, allowedFields, getSettings, latestSend, modeOf } from "./store.js";
+import { consentLinesOf, effectiveMode, allowedFields, getSettings, latestSend, logEvent, modeOf } from "./store.js";
 import { convertTemplateMapOnce } from "../callFollowups/convert.js";
 import { matchLead, suggestedOf } from "../callFollowups/matching.js";
 import { evaluate } from "../callFollowups/send.js";
@@ -124,9 +124,39 @@ async function scanCalls(s: InterestedLeadSettings, now: Date): Promise<{ scanne
 
 /* ------------------------------------------------------------------ 2. analyse (+ consent evidence) */
 
-/** Where an analysed lead goes. Interested needs consent AND its evidence to wait for a click; else Needs review. */
+/** 0058: log the stop request; with INTERESTED_LEADS_STOP_AUTO_OPTOUT on, put the number on the opt-out list. */
+async function stopRequestOnCall(lead: InterestedLead, line: string | null, now: Date) {
+  const auto = stopAutoOptOut() && !!lead.waPhone;
+  await logEvent({
+    type: "stop_request",
+    leadId: lead.id,
+    newValue: auto ? "opted_out" : "flagged",
+    detail: `${auto ? "Put on the opt-out list automatically" : "Flagged for a person to confirm"}: “${line ?? ""}”`.slice(0, 500),
+  });
+  if (auto) {
+    await suppressNumber(
+      { phone: lead.waPhone!, reason: "opted_out", leadId: lead.id, note: `Asked on the call not to be contacted: “${line ?? ""}”`, actor: null, source: "stop request on the call" },
+      now,
+    );
+  }
+}
+
+export const DECLINED_REASON = "Declined WhatsApp on the call";
+export const stopFlagReason = (line: string | null) =>
+  `Asked not to be contacted on the call${line ? `: “${line}”` : ""}. Confirm it with “Add to opt-out”.`;
+
+/**
+ * Where an analysed lead goes. Interested needs consent AND its evidence to wait for a click; else Needs review.
+ * 0058: a verified stop request on the call → Needs review, flagged for a person (INTERESTED_LEADS_STOP_AUTO_OPTOUT on:
+ * the opt-out list right after, which dismisses it); a plain "no" to WhatsApp → Dismissed, and NEVER the opt-out list
+ * (a later call where the customer agrees makes a new lead).
+ */
 function nextStatus(a: Analysis): { status: string; reason: string | null } {
+  if (a.stopRequested) return { status: "needs_review", reason: stopFlagReason(a.stopLine).slice(0, 300) };
   if (!a.interested) return { status: "not_interested", reason: "The analysis did not find clear interest" };
+  if (a.stopUnverified)
+    return { status: "needs_review", reason: "The AI heard a request not to be contacted, but its quoted line is not in the transcript: check the call" };
+  if (a.whatsappDeclined === true && !a.whatsappConsent) return { status: "dismissed", reason: DECLINED_REASON };
   if (!a.whatsappConsent) return { status: "needs_review", reason: "No clear WhatsApp consent on the call" };
   if (!hasCustomerEvidence(a.evidence)) return { status: "needs_review", reason: "No consent evidence: the AI's quoted consent lines were not found in the transcript" };
   return { status: "new", reason: null };
@@ -162,6 +192,10 @@ async function analysePending(now: Date): Promise<{ analysed: number; shadowDeci
         topic: a.topic,
         locationHint: a.location,
         budgetHint: a.budget,
+        whatsappDeclined: a.whatsappDeclined,
+        stopRequested: a.stopRequested,
+        stopLine: a.stopLine,
+        statedBusiness: a.statedBusiness,
         analysisError: null,
         analysedAt: now,
         ...evidence,
@@ -169,10 +203,17 @@ async function analysePending(now: Date): Promise<{ analysed: number; shadowDeci
         ...(qualified ? { qualifiedAt: now, qualifiedBy: "ai" } : {}),
       };
       const { count } = await prisma.interestedLead.updateMany({ where: { id: lead.id, status: "analysing" }, data });
+      // 0058: a stop request on the call — flagged for a person, or (switch on) straight onto the opt-out list.
+      if (count && a.stopRequested) await stopRequestOnCall(lead, a.stopLine, now);
       // Phase C: industry, client, listing suggestions and template copy — before the tag, which carries the industry.
-      if (count && next.status !== "not_interested") await matchLead(lead.id, now);
+      const matched = count && next.status !== "not_interested" && next.status !== "dismissed" ? await matchLead(lead.id, now) : null;
+      // 0058: the call names a different industry than the contact record: a person checks first — not tagged, not
+      // counted as qualified by the AI.
+      if (count && qualified && matched?.conflict) {
+        await prisma.interestedLead.updateMany({ where: { id: lead.id, qualifiedBy: "ai" }, data: { qualifiedAt: null, qualifiedBy: null } });
+      }
       // Phase 2a: a real interested lead goes to WhatsApp Contacts (tagged). Its failure never stops the analysis.
-      if (count && qualified) {
+      if (count && qualified && !matched?.conflict) {
         await qualifyLead(lead.id, "ai", null, now, await doNotCallSet(now)).catch((err) =>
           logger.warn({ leadId: lead.id, err: err instanceof Error ? err.message : String(err) }, "interested leads: move to WhatsApp Contacts failed"),
         );

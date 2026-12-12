@@ -336,11 +336,25 @@ export function shadowReadiness(run: ShadowRun, minDays: number, minDecisions: n
 
 /**
  * "Send template": consent must be shown by evidence — the AI's verified lines, or transcript lines a person ticks.
- * When the AI found the customer said NO, a person can't override it.
+ * When the AI found no consent, a person can override it ONLY when WhatsApp was offered on the call and the customer
+ * neither said no nor asked not to be contacted (`override.declined === false`), with transcript lines they tick that
+ * are verified word for word (`override.pickedVerified`) — or such lines already saved by an earlier override. Said no,
+ * a stop request, never offered, or a lead read before 0058 (declined null): never overridden.
  */
-export function manualConsentProblem(whatsappConsent: boolean | null, savedEvidence: boolean, pickedEvidence: boolean): string | null {
-  if (whatsappConsent === false)
-    return "The analysis found the customer did not agree to WhatsApp messages on the call. Consent can't be overridden.";
+export function manualConsentProblem(
+  whatsappConsent: boolean | null,
+  savedEvidence: boolean,
+  pickedEvidence: boolean,
+  override: { declined?: boolean | null; stopRequested?: boolean | null; pickedVerified?: boolean } = {},
+): string | null {
+  if (override.stopRequested === true) return "The customer asked on the call not to be messaged or contacted. Consent can't be overridden.";
+  if (whatsappConsent === false) {
+    if (override.declined === true) return "The customer said no to WhatsApp on the call. Consent can't be overridden.";
+    if (override.declined !== false)
+      return "The analysis found the customer did not agree to WhatsApp messages on the call. Consent can't be overridden.";
+    if (savedEvidence || (pickedEvidence && override.pickedVerified === true)) return null;
+    return "No clear WhatsApp consent on the call: tick the transcript line(s) where the customer agreed to WhatsApp messages.";
+  }
   if (savedEvidence || pickedEvidence) return null;
   return "No consent evidence: tick the transcript line(s) where the customer agreed to receive WhatsApp messages.";
 }

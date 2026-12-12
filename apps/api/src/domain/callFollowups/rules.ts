@@ -204,24 +204,50 @@ function bestIn(text: string, industries: readonly IndustryLite[]): { industry: 
   return { industry: scored[0]!.i, tie: false };
 }
 
-export type MatchedBy = "business" | "topic";
+export type MatchedBy = "business" | "topic" | "stated" | "stated_conflict";
+
+/** 0058: the contact record's industry and the one the customer named on the call differ (both shown, call one used). */
+export interface IndustryConflict {
+  contactIndustry: string;
+  contactBusiness: string;
+  callIndustry: string;
+  callBusiness: string;
+}
+
+export const INDUSTRY_CONFLICT_REASON = "Industry differs from contact record";
+export const conflictText = (c: IndustryConflict) =>
+  `${INDUSTRY_CONFLICT_REASON}: contact record ${c.contactIndustry} (“${c.contactBusiness}”), call ${c.callIndustry} (“${c.callBusiness}”)`;
 
 /**
  * The lead's industry, ONLY from the configured list (never invented):
- *   1. the customer's business name (its words against each industry's name and keywords)
- *   2. else the topic asked on the call (KOT, HMS, …) and the AI's own pick from the list, against the same
- *   3. else none: a Company template and Needs review
- * A tie between industries counts as not found at that step.
+ *   1. the customer's business name on the contact record (its words against each industry's name and keywords) —
+ *      unless the business the customer named ON THE CALL (0058, `stated`) points to a DIFFERENT industry: then the
+ *      call's industry is used (matchedBy stated_conflict) and `conflict` carries both, for Needs review
+ *   2. else the business named on the call (matchedBy stated)
+ *   3. else the topic asked on the call (KOT, HMS, …) and the AI's own pick from the list, against the same
+ *   4. else none: a Company template and Needs review
+ * A tie between industries counts as not found at that step (a tied call business never overrides the record).
  */
 export function matchIndustry(
-  input: { business?: string | null; topic?: string | null; aiField?: string | null },
+  input: { business?: string | null; stated?: string | null; topic?: string | null; aiField?: string | null },
   industries: readonly IndustryLite[],
-): { industry: IndustryLite | null; matchedBy: MatchedBy | null; reason: string } {
+): { industry: IndustryLite | null; matchedBy: MatchedBy | null; reason: string; conflict?: IndustryConflict } {
   const b = bestIn(words(input.business), industries);
+  const s = bestIn(words(input.stated), industries);
+  if (b.industry && s.industry && s.industry.id !== b.industry.id) {
+    const conflict: IndustryConflict = {
+      contactIndustry: b.industry.name,
+      contactBusiness: (input.business ?? "").trim(),
+      callIndustry: s.industry.name,
+      callBusiness: (input.stated ?? "").trim(),
+    };
+    return { industry: s.industry, matchedBy: "stated_conflict", reason: conflictText(conflict), conflict };
+  }
   if (b.industry) return { industry: b.industry, matchedBy: "business", reason: `From the business name: ${b.industry.name}` };
+  if (s.industry) return { industry: s.industry, matchedBy: "stated", reason: `From the business named on the call: ${s.industry.name}` };
   const t = bestIn(words(`${input.topic ?? ""} ${input.aiField ?? ""}`), industries);
   if (t.industry) return { industry: t.industry, matchedBy: "topic", reason: `From the topic asked: ${t.industry.name}` };
-  const why = b.tie || t.tie ? "it matches more than one industry" : "neither the business name nor the topic matches an industry";
+  const why = b.tie || s.tie || t.tie ? "it matches more than one industry" : "neither the business name nor the topic matches an industry";
   return { industry: null, matchedBy: null, reason: `Industry not found (${why}): a company template was picked` };
 }
 

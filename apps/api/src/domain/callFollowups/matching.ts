@@ -4,6 +4,10 @@
 //   industry   from the customer's business name (its words against each industry's name and keywords), else from the
 //              topic asked on the call (and the AI's pick from the industry list), else NONE: a company template is
 //              pre-selected and the lead goes to Needs review. Never an industry outside the configured list.
+//              0058: the business the customer named ON THE CALL is used when the record has none (before the topic),
+//              and when it points to a different industry than the record: then the call's industry is used, the lead
+//              goes to Needs review ("Industry differs from contact record", both shown) and is not auto-tagged. The
+//              contact record (ai_call_customers, whatsapp_contacts) is never written here.
 //   client     the client linked to the AI agent that made the call (in the matched industry).
 //   listings   up to 3 suggestions from the location and budget heard on the call (the client's listings, else the
 //              industry's). A person picks ONE when sending.
@@ -17,7 +21,7 @@ import { deps as leadDeps } from "../interestedLeads/deps.js";
 import { logEvent } from "../interestedLeads/store.js";
 import { copyUnusable, sourcesById } from "./catalog.js";
 import { followUpDeps } from "./deps.js";
-import { matchIndustry, pickCopy, stringList, suggestListings, type CopyLite, type IndustryLite, type ListingLite } from "./rules.js";
+import { INDUSTRY_CONFLICT_REASON, matchIndustry, pickCopy, stringList, suggestListings, type CopyLite, type IndustryLite, type ListingLite } from "./rules.js";
 
 export const copyLite = (c: FollowUpTemplateCopy, unusable: string | null): CopyLite => ({
   id: c.id,
@@ -78,7 +82,7 @@ export async function matchLead(leadId: string, now = new Date()) {
     const business = await leadDeps()
       .businessFor(lead.callLogId, lead.phone, lead.language)
       .catch(() => null);
-    const m = matchIndustry({ business, topic: lead.topic, aiField: lead.field }, industries);
+    const m = matchIndustry({ business, stated: lead.statedBusiness, topic: lead.topic, aiField: lead.field }, industries);
     const agentId = await followUpDeps()
       .agentForCall(lead.callLogId)
       .catch(() => null);
@@ -91,12 +95,15 @@ export async function matchLead(leadId: string, now = new Date()) {
       { industryId: m.industry?.id ?? null, clientId: client?.id ?? null, listingId: suggested[0] ?? null, language: lead.language },
     );
 
-    // Needs review: no industry (a company template is pre-selected), or no copy to send. Only an open lead moves.
+    // Needs review: no industry (a company template is pre-selected), an industry conflict (0058), or no copy to send.
+    // Only an open lead moves.
     const review = !m.industry
       ? m.reason
-      : !copy
-        ? `No approved template copy for ${m.industry.name} in this call's language: add one in WhatsApp follow-ups → Templates`
-        : null;
+      : m.conflict
+        ? m.reason
+        : !copy
+          ? `No approved template copy for ${m.industry.name} in this call's language: add one in WhatsApp follow-ups → Templates`
+          : null;
     const data: Prisma.InterestedLeadUpdateManyMutationInput = {
       industryId: m.industry?.id ?? null,
       matchedBy: m.matchedBy,
@@ -110,6 +117,10 @@ export async function matchLead(leadId: string, now = new Date()) {
     await prisma.interestedLead.update({ where: { id: lead.id }, data });
     if (review && lead.status === "new") {
       await prisma.interestedLead.updateMany({ where: { id: lead.id, status: "new" }, data: { status: "needs_review", reason: review.slice(0, 300) } });
+    } else if (m.conflict && lead.status === "needs_review" && !(lead.reason ?? "").includes(INDUSTRY_CONFLICT_REASON)) {
+      // Already in Needs review for another reason: the conflict is added to it, so both are seen.
+      const reason = lead.reason ? `${lead.reason}; ${m.reason}` : m.reason;
+      await prisma.interestedLead.updateMany({ where: { id: lead.id, status: "needs_review" }, data: { reason: reason.slice(0, 300) } });
     }
     await logEvent({
       type: "matched",
@@ -119,7 +130,7 @@ export async function matchLead(leadId: string, now = new Date()) {
         .join("; ")
         .slice(0, 500),
     });
-    return { ...data, review, at: now };
+    return { ...data, review, conflict: m.conflict ?? null, at: now };
   } catch (err) {
     logger.warn({ leadId, err: err instanceof Error ? err.message : String(err) }, "call follow-ups: matching failed — the lead is unchanged");
     return null;
