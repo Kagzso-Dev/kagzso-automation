@@ -31,7 +31,8 @@ export function useGoogleAds(allowed: boolean): { loading: boolean; enabled: boo
   return { loading: allowed && q.isLoading, enabled: !!config, config };
 }
 
-export const GOOGLE_ADS_NAV_ITEM = { to: GOOGLE_ADS_PATH, label: "Google Ads", icon: "campaigns" as const };
+/** The menu item, with the Google mark (components/automation/BrandIcons, AdBrand). */
+export const GOOGLE_ADS_NAV_ITEM = { to: GOOGLE_ADS_PATH, label: "Google Ads", icon: "campaigns" as const, brand: "google" as const };
 
 /** Flag on: the Automation section gets "Google Ads" at the end. Off: `group` itself, untouched. */
 export function withGoogleAdsItem<G extends { items: readonly object[] }>(group: G, on: boolean): G {

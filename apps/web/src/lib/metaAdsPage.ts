@@ -34,8 +34,8 @@ export function useMetaAdsPage(allowed: boolean): { loading: boolean; enabled: b
   return { loading: allowed && q.isLoading, enabled: !!config, config };
 }
 
-/** The menu item (no brand mark: the shared brand set stays LinkedIn + Instagram). */
-export const META_ADS_NAV_ITEM = { to: META_ADS_PATH, label: "Meta Ads", icon: "campaigns" as const };
+/** The menu item, with the Meta mark (components/automation/BrandIcons, AdBrand). */
+export const META_ADS_NAV_ITEM = { to: META_ADS_PATH, label: "Meta Ads", icon: "campaigns" as const, brand: "meta" as const };
 
 /** Flag on: the Automation section gets "Meta Ads" at the end. Off: `group` itself, untouched. */
 export function withMetaAdsItem<G extends { items: readonly object[] }>(group: G, on: boolean): G {

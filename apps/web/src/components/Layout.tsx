@@ -13,7 +13,7 @@ import { useGoogleAds, withGoogleAdsItem } from "../lib/googleAds";
 import { useLinkedInAssistant, withLinkedInAssistantItem } from "../lib/linkedinAssistant";
 import { withFollowUpItems } from "../lib/callFollowups";
 import { useInterestedLeadsConfig } from "../lib/interestedLeads";
-import { BrandIcon, type Brand } from "./automation/BrandIcons";
+import { BrandIcon, type AdBrand, type Brand } from "./automation/BrandIcons";
 import { aiCallLanguagePath, splitAiCallLanguagePath, type AiCallLanguageInfo, type HideableNavItem } from "@dispatch/shared";
 import { Icon, type IconName } from "./icons";
 import { Logo } from "./Logo";
@@ -26,8 +26,8 @@ type NavEntry = {
   end?: boolean;
   /** Set only on items an admin may hide from Settings → Sidebar menu. */
   hideKey?: HideableNavItem;
-  /** Automation items only (ENABLE_AUTOMATION): the LinkedIn / Instagram mark instead of `icon`. */
-  brand?: Brand;
+  /** Automation items only (ENABLE_AUTOMATION): the LinkedIn / Instagram / Meta / Google mark instead of `icon`. */
+  brand?: Brand | AdBrand;
   /** Shown but not a link (Call follow-ups: "Email follow-ups"), with a short note such as "Coming soon". */
   disabled?: boolean;
   note?: string;

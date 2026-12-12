@@ -11,6 +11,7 @@ import { useConfirm } from "../../confirm";
 import { PageHeader, ROW_ACTIONS_CELL, TABLE_ROW } from "../../PageHeader";
 import { Tooltip } from "../../Tooltip";
 import { Badge, EmptyState, ErrorNote, SkeletonCards, Spinner, Table, type BadgeTone } from "../../ui";
+import { BrandIcon } from "../BrandIcons";
 import { MetaInsightsLink } from "../metaInsights/MetaInsightsLink";
 import { MetaAdsHistory } from "./MetaAdsHistory";
 import { MetaAdsWizard } from "./MetaAdsWizard";
@@ -68,6 +69,7 @@ export function MetaAdsPage({ config }: { config: MetaAdsConfig }) {
     <div>
       <PageHeader
         title="Meta Ads"
+        logo={<BrandIcon brand="meta" size={30} />}
         subtitle="Facebook and Instagram ads through Meta's Marketing API. Everything is created paused, with an end date; nothing spends until you publish and resume."
         primaryAction={{ label: "Create ad", onClick: () => setWizard({ campaignId: null }), disabled: !connected, title: connected ? "Create a Facebook / Instagram ad (it starts paused)" : "Connect Meta ads first" }}
         secondaryActions={[{ label: "Refresh", onClick: () => void qc.invalidateQueries({ queryKey: ["automation", "meta-ads"] }), title: "Load campaigns again" }]}

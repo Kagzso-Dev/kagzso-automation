@@ -9,6 +9,7 @@ import { fullNumber } from "../../../lib/numberFormat";
 import { useConfirm } from "../../confirm";
 import { PageHeader, ROW_ACTIONS_CELL, TABLE_ROW } from "../../PageHeader";
 import { Badge, EmptyState, ErrorNote, SkeletonCards, Spinner, Table, type BadgeTone } from "../../ui";
+import { BrandIcon } from "../BrandIcons";
 import { GoogleAdsHistory } from "./GoogleAdsHistory";
 import { GoogleAdsWizard } from "./GoogleAdsWizard";
 
@@ -61,6 +62,7 @@ export function GoogleAdsPage({ config }: { config: GoogleAdsConfig }) {
     <div>
       <PageHeader
         title="Google Ads"
+        logo={<BrandIcon brand="google" size={26} />}
         subtitle="Google Search campaigns through the Google Ads API. Everything is created paused, with an end date; nothing spends until you publish."
         primaryAction={{ label: "Create ad", onClick: () => setWizard(true), disabled: !connected, title: connected ? "Create a Search campaign and ad (paused)" : "Connect Google Ads first" }}
         secondaryActions={[{ label: "Refresh", onClick: () => void qc.invalidateQueries({ queryKey: ["automation", "google-ads"] }), title: "Load campaigns again" }]}

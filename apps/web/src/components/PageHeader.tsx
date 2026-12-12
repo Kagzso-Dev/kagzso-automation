@@ -79,6 +79,7 @@ export function HeaderButton({ action, primary = false }: { action: PageHeaderAc
 
 export function PageHeader({
   title,
+  logo,
   badge,
   subtitle,
   primaryAction,
@@ -87,6 +88,8 @@ export function PageHeader({
   helper,
 }: {
   title: string;
+  /** A brand mark before the title (Meta Ads, Google Ads). Decorative. */
+  logo?: ReactNode;
   /** A small pill next to the title, e.g. the page's language ("Tamil"). */
   badge?: string;
   subtitle?: ReactNode;
@@ -104,6 +107,7 @@ export function PageHeader({
     <div className="mb-4">
       <div className="flex flex-col items-start gap-4 lg:flex-row lg:flex-nowrap lg:items-center lg:justify-between">
         <div className="flex min-w-0 items-center gap-2.5">
+          {logo ? <span className="flex shrink-0 items-center">{logo}</span> : null}
           <h1 className="whitespace-nowrap text-[22px] font-bold leading-tight tracking-[-0.02em] text-ink sm:text-[28px]">
             <GradientLastWord text={title} />
           </h1>
