@@ -126,7 +126,17 @@ export async function removeLeadFromOptOut(leadId: string, actor: Actor) {
   const phone = suppressionKey(lead);
   const row = phone ? await prisma.interestedLeadSuppression.findUnique({ where: { phone } }) : null;
   if (!phone || !row) throw new InterestedLeadsError(404, "This number is not on the opt-out list.");
-  await prisma.interestedLeadSuppression.delete({ where: { id: row.id } });
+  return removeSuppressionRow(row, leadId, actor);
+}
+
+/**
+ * The removal itself, shared by the lead's "Remove from opt-out" and the Opt-outs tab (migration 0059's page change),
+ * which works with no lead row for the number at all. Same behaviour and the same "unsuppressed" event (number masked).
+ */
+async function removeSuppressionRow(row: { id: string; phone: string; reason: string }, leadId: string | null, actor: Actor) {
+  const phone = row.phone;
+  const { count } = await prisma.interestedLeadSuppression.deleteMany({ where: { id: row.id } });
+  if (!count) throw new InterestedLeadsError(404, "This number is not on the opt-out list.");
   const unsubscribedByOptOut = await prisma.interestedLeadEvent.findFirst({ where: { type: CONTACT_UNSUBSCRIBED_EVENT, detail: { contains: row.id } }, select: { id: true } });
   const contact = unsubscribedByOptOut ? await prisma.whatsAppContact.findUnique({ where: { phone }, select: { status: true } }) : null;
   const contactNote =
@@ -143,6 +153,58 @@ export async function removeLeadFromOptOut(leadId: string, actor: Actor) {
     actor,
   });
   return { removed: true, phone: maskPhone(phone), reason, contactNote };
+}
+
+/* ================================================================== the Opt-outs tab (ADMIN; the number masked in the list) */
+
+const reasonLabel = (reason: string) => SUPPRESSION_LABEL[reason as SuppressionReason] ?? reason;
+
+/** The opt-out list, newest first. The number is MASKED here; only optOutDetail shows it whole. */
+export async function listOptOuts(q: { reason?: SuppressionReason; page: number; pageSize: number }) {
+  const where: Prisma.InterestedLeadSuppressionWhereInput = q.reason ? { reason: q.reason } : {};
+  const [total, rows] = await Promise.all([
+    prisma.interestedLeadSuppression.count({ where }),
+    prisma.interestedLeadSuppression.findMany({ where, orderBy: [{ addedAt: "desc" }, { id: "desc" }], skip: (q.page - 1) * q.pageSize, take: q.pageSize }),
+  ]);
+  return {
+    total,
+    items: rows.map((r) => ({
+      id: r.id,
+      phone: maskPhone(r.phone),
+      reason: r.reason,
+      reasonLabel: reasonLabel(r.reason),
+      addedByEmail: r.addedByEmail, // null = added automatically (an opt-out reply to a message)
+      automatic: r.addedByEmail === null,
+      addedAt: r.addedAt,
+    })),
+  };
+}
+
+/** One opt-out row with the FULL number (admins), its note, and how many leads have that number (deleted ones too). */
+export async function optOutDetail(id: string) {
+  const r = await prisma.interestedLeadSuppression.findUnique({ where: { id } });
+  if (!r) throw new InterestedLeadsError(404, "This number is not on the opt-out list.");
+  const leads = await prisma.interestedLead.count({ where: { waPhone: r.phone } });
+  return {
+    id: r.id,
+    phone: `+${r.phone}`,
+    maskedPhone: maskPhone(r.phone),
+    reason: r.reason,
+    reasonLabel: reasonLabel(r.reason),
+    note: r.note,
+    leadId: r.leadId,
+    leads,
+    addedByEmail: r.addedByEmail,
+    automatic: r.addedByEmail === null,
+    addedAt: r.addedAt,
+  };
+}
+
+/** "Remove from opt-out" on the Opt-outs tab: works with or without a lead for the number. Restores nothing. */
+export async function removeOptOut(id: string, actor: Actor) {
+  const row = await prisma.interestedLeadSuppression.findUnique({ where: { id } });
+  if (!row) throw new InterestedLeadsError(404, "This number is not on the opt-out list.");
+  return removeSuppressionRow(row, row.leadId, actor);
 }
 
 async function applySuppression(phone: string, reason: SuppressionReason, now: Date): Promise<void> {
@@ -357,11 +419,13 @@ export async function tagLabels(): Promise<{ label: string; count: number }[]> {
  *                    of all leads a message went to
  */
 export async function measurement() {
-  const ai: Prisma.InterestedLeadWhereInput = { qualifiedBy: "ai", qualifiedAt: { not: null } };
+  // 0059: a deleted lead is left out of the false-positive counts (the opt-out rate is unchanged: a lead with a message
+  // can't be deleted).
+  const ai: Prisma.InterestedLeadWhereInput = { qualifiedBy: "ai", qualifiedAt: { not: null }, deletedAt: null };
   const [qualified, wrongLead, wrongLeadAll, sent, optedOut, ...byReason] = await Promise.all([
     prisma.interestedLead.count({ where: ai }),
     prisma.interestedLead.count({ where: { ...ai, wrongLeadAt: { not: null } } }),
-    prisma.interestedLead.count({ where: { wrongLeadAt: { not: null } } }),
+    prisma.interestedLead.count({ where: { wrongLeadAt: { not: null }, deletedAt: null } }),
     prisma.interestedLead.count({ where: { sentAt: { not: null } } }),
     prisma.interestedLead.count({ where: { sentAt: { not: null }, result: "opted_out" } }),
     ...SUPPRESSION_REASONS.map((reason) => prisma.interestedLeadSuppression.count({ where: { reason } })),

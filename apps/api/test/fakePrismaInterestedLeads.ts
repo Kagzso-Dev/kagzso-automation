@@ -32,6 +32,8 @@ const DEFAULTS: Record<string, () => Row> = {
     templateMapConvertedAt: null, // 0056
   }),
   interestedLead: () => ({
+    deletedAt: null,
+    deletedByEmail: null,
     waPhone: null,
     customerName: null,
     language: "en",

@@ -32,6 +32,7 @@ import * as catalog from "../../domain/callFollowups/catalog.js";
 import { convertTemplateMapOnce } from "../../domain/callFollowups/convert.js";
 import * as followUpSend from "../../domain/callFollowups/send.js";
 import { InterestedLeadsError } from "../../domain/interestedLeads/store.js";
+import { assertLeadNotDeleted } from "../../domain/interestedLeads/deleteLeads.js";
 import { COPY_KINDS, PLACEHOLDER_SOURCES, SOURCE_LABEL } from "../../domain/callFollowups/rules.js";
 import { authRequired, requireRole } from "../middleware/auth.js";
 import { AppError, badRequest } from "../errors.js";
@@ -70,6 +71,13 @@ const parse = <S extends z.ZodTypeAny>(schema: S, body: unknown): z.output<S> =>
   return r.data;
 };
 const me = (req: Request) => ({ id: req.user!.id, email: req.user!.email });
+/** Migration 0059: a deleted interested lead can't be previewed or sent (409, details.code lead_deleted). */
+const liveLead = (req: Request, res: Response, next: NextFunction) => {
+  assertLeadNotDeleted(String(req.params.id)).then(
+    () => next(),
+    (err: unknown) => safe(() => Promise.reject(err))(req, res, next), // the same error answers as the routes
+  );
+};
 const id = z.string().min(1).max(191);
 const text = (max: number) => z.string().max(max * 4); // the domain checks the exact limits and says which
 
@@ -254,6 +262,7 @@ callFollowupsRouter.get(
   "/leads/:id/send-options",
   read,
   admin,
+  liveLead,
   safe(async (req, res) => {
     res.json(await followUpSend.sendOptions(req.params.id));
   }),
@@ -262,6 +271,7 @@ callFollowupsRouter.post(
   "/leads/:id/preview",
   read,
   admin,
+  liveLead,
   safe(async (req, res) => {
     res.json(await followUpSend.previewSend(req.params.id, parse(sendBody, req.body ?? {}), me(req)));
   }),
@@ -270,6 +280,7 @@ callFollowupsRouter.post(
   "/leads/:id/send",
   write,
   admin,
+  liveLead,
   safe(async (req, res) => {
     res.json(await followUpSend.sendFollowUp(req.params.id, parse(sendBody, req.body ?? {}), me(req)));
   }),

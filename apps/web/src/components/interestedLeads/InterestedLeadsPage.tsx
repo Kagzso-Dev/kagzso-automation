@@ -11,8 +11,13 @@
 //                     did: counters, agreement, filters
 //   All
 //   Templates         Industry → Clients → Listings and the template copies (components/callFollowups/TemplatesTab)
+//   Deleted           (admins, migration 0059) soft-deleted leads, with Restore (a warning when the number is on the
+//                     opt-out list: it stays Dismissed)
+//   Opt-outs          (admins) this feature's opt-out list: masked numbers, the full one in the detail, Remove (OptOutsTab)
+// Rows keep WhatsApp and Approve visible; the other actions (Add to opt-out, Remove from opt-out, Wrong lead, Dismiss,
+// Delete) sit in the row's "…" menu. Admins can tick rows and "Delete selected" (at most 50; LeadDelete.tsx).
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../lib/api";
 import {
@@ -27,9 +32,11 @@ import {
   STATUS_LABEL,
   SUPPRESSION_LABEL,
   useInterestedLeadsConfig,
+  BULK_DELETE_MAX,
   type ConsentEvidence,
   type InterestedLeadsConfig,
   type Lead,
+  type RestoreResult,
   type ShadowDecision,
   type ShadowFilters,
   type ShadowRow,
@@ -42,10 +49,12 @@ import { TemplatesTab } from "../callFollowups/TemplatesTab";
 import { useConfirm } from "../confirm";
 import { PageHeader } from "../PageHeader";
 import { RemoveOptOutModal } from "./RemoveOptOutModal";
+import { BulkDeleteModal, DeleteLeadModal, RowActionsMenu, type RowAction } from "./LeadDelete";
+import { OptOutsTab } from "./OptOutsTab";
 import { useToast } from "../toast";
 import { Badge, EmptyState, ErrorNote, Modal, Spinner, Table, Tabs, type BadgeTone } from "../ui";
 
-type Tab = "leads" | "needs_review" | "shadow" | "all" | "templates";
+type Tab = "leads" | "needs_review" | "shadow" | "all" | "templates" | "deleted" | "optouts";
 const TABS: { value: Tab; label: string }[] = [
   { value: "leads", label: "Leads" },
   { value: "needs_review", label: "Needs review" },
@@ -53,6 +62,12 @@ const TABS: { value: Tab; label: string }[] = [
   { value: "shadow", label: "Shadow decisions" },
   { value: "all", label: "All" },
 ];
+/** Migration 0059: admins only (the API answers 403 to editors). */
+const ADMIN_TABS: { value: Tab; label: string }[] = [
+  { value: "deleted", label: "Deleted" },
+  { value: "optouts", label: "Opt-outs" },
+];
+type LeadListTab = Exclude<Tab, "shadow" | "templates" | "optouts">;
 
 /** The follow-up status shown in the Leads table (New / Sent manually / Sent automatically / Needs review, else the lead's own). */
 export function followUpStatus(l: Pick<Lead, "status" | "sentBy">): string {
@@ -86,10 +101,12 @@ export function InterestedLeadsPage({ language = "en" }: { language?: string }) 
           Shadow mode: the Full auto rules run on every lead and only log what they would send (see Shadow decisions). Nothing is sent without a person's click.
         </p>
       ) : null}
-      <Tabs tabs={TABS} value={tab} onChange={setTab} idPrefix="il" ariaLabel="Interested leads" />
+      <Tabs tabs={c.canEdit ? [...TABS, ...ADMIN_TABS] : TABS} value={tab} onChange={setTab} idPrefix="il" ariaLabel="Interested leads" />
       <div id="il-panel" role="tabpanel" className="mt-4">
         {tab === "templates" ? (
           <TemplatesTab language={language} languageName={languageName} canEdit={c.canEdit} />
+        ) : tab === "optouts" ? (
+          c.canEdit ? <OptOutsTab /> : null
         ) : tab === "shadow" ? (
           <ShadowTab config={c} language={language} />
         ) : (
@@ -211,13 +228,24 @@ function Evidence({ consent, confirmed }: { consent: ConsentEvidence; confirmed?
 
 /* ================================================================== leads */
 
-function LeadsTab({ tab, config, language }: { tab: Exclude<Tab, "shadow" | "templates">; config: InterestedLeadsConfig; language: string }) {
+function LeadsTab({ tab, config, language }: { tab: LeadListTab; config: InterestedLeadsConfig; language: string }) {
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
   const [sending, setSending] = useState<Lead | null>(null);
   const [approving, setApproving] = useState<Lead | null>(null);
   const [flagging, setFlagging] = useState<{ lead: Lead; kind: "opt-out" | "wrong-lead" } | null>(null);
   const [unlisting, setUnlisting] = useState<Lead | null>(null);
+  // Migration 0059 (admins): delete one, tick rows and "Delete selected", restore from the Deleted tab.
+  const [deleting, setDeleting] = useState<Lead | null>(null);
+  const [selected, setSelected] = useState<Map<string, Lead>>(new Map());
+  const [bulk, setBulk] = useState(false);
+  const [restoreWarning, setRestoreWarning] = useState<string | null>(null);
+  useEffect(() => {
+    setSelected(new Map());
+    setRestoreWarning(null);
+  }, [tab]);
+  const deletedTab = tab === "deleted";
+  const canSelect = config.canEdit && !deletedTab;
   const qc = useQueryClient();
   const toast = useToast();
   const confirm = useConfirm();
@@ -236,20 +264,95 @@ function LeadsTab({ tab, config, language }: { tab: Exclude<Tab, "shadow" | "tem
     onError: (err) => toast.fromError(err),
     onSettled: () => void qc.invalidateQueries({ queryKey: INTERESTED_LEADS_KEY }),
   });
+  const restore = useMutation({
+    mutationFn: (id: string) => api<RestoreResult>(`${INTERESTED_LEADS_API}/leads/${id}/restore`, { method: "POST", notify: false }),
+    onSuccess: (r) => {
+      toast.success(`${r.lead.customerName ?? "The lead"} restored`);
+      setRestoreWarning(r.warning);
+    },
+    onError: (err) => toast.fromError(err),
+    onSettled: () => void qc.invalidateQueries({ queryKey: INTERESTED_LEADS_KEY }),
+  });
   if (q.isLoading) return <Spinner />;
   if (q.error) return <ErrorNote error={q.error} />;
   const d = q.data!;
+  const full = selected.size >= BULK_DELETE_MAX;
+  const toggle = (l: Lead, on: boolean) =>
+    setSelected((m) => {
+      const next = new Map(m);
+      if (on && next.size < BULK_DELETE_MAX) next.set(l.id, l);
+      else if (!on) next.delete(l.id);
+      return next;
+    });
+  const pageAllSelected = d.items.length > 0 && d.items.every((l) => selected.has(l.id));
+  const togglePage = (on: boolean) =>
+    setSelected((m) => {
+      const next = new Map(m);
+      for (const l of d.items) {
+        if (!on) next.delete(l.id);
+        else if (next.size < BULK_DELETE_MAX) next.set(l.id, l);
+      }
+      return next;
+    });
+  const head: ReactNode[] = ["Contact", "Business", "Language", "Call", "Interest", "Template", "Status", deletedTab ? "Deleted" : "Sent by", ""];
+  if (canSelect)
+    head.unshift(
+      <input
+        key="all"
+        type="checkbox"
+        aria-label="Select every lead on this page"
+        checked={pageAllSelected}
+        disabled={!pageAllSelected && full}
+        onChange={(e) => togglePage(e.target.checked)}
+      />,
+    );
   return (
     <div className="space-y-3">
       <input type="search" className="input max-w-xs" placeholder="Search name or phone" aria-label="Search leads" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
+      {restoreWarning ? (
+        <div role="alert" className="flex items-start justify-between gap-3 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-sm text-warn" data-testid="il-restore-warning">
+          <span>{restoreWarning}</span>
+          <button type="button" className="btn-ghost py-0.5 text-xs" onClick={() => setRestoreWarning(null)}>
+            Close
+          </button>
+        </div>
+      ) : null}
+      {canSelect && selected.size ? (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-line bg-surface-muted px-3 py-2 text-sm" data-testid="il-selection-bar">
+          <span>
+            {selected.size} selected{full ? ` (at most ${BULK_DELETE_MAX} at a time)` : ""}
+          </span>
+          <button type="button" className="btn-danger" onClick={() => setBulk(true)}>
+            Delete selected
+          </button>
+          <button type="button" className="btn-ghost" onClick={() => setSelected(new Map())}>
+            Clear selection
+          </button>
+        </div>
+      ) : null}
       {!d.items.length ? (
-        <EmptyState title={tab === "needs_review" ? "Nothing needs review" : "No interested leads yet"}>
-          {tab === "needs_review" ? "Leads without consent evidence, and failed analyses, show up here with the reason." : "Interested customers from AI calls show up here a few minutes after the call ends."}
-        </EmptyState>
+        deletedTab ? (
+          <EmptyState title="No deleted leads">Leads an admin deletes show up here and can be restored.</EmptyState>
+        ) : (
+          <EmptyState title={tab === "needs_review" ? "Nothing needs review" : "No interested leads yet"}>
+            {tab === "needs_review" ? "Leads without consent evidence, and failed analyses, show up here with the reason." : "Interested customers from AI calls show up here a few minutes after the call ends."}
+          </EmptyState>
+        )
       ) : (
-        <Table head={["Contact", "Business", "Language", "Call", "Interest", "Template", "Status", "Sent by", ""]}>
+        <Table head={head}>
           {d.items.map((l) => (
             <tr key={l.id} className="border-b border-line/60 align-top" data-testid="il-lead-row">
+              {canSelect ? (
+                <td className="px-4 py-2">
+                  <input
+                    type="checkbox"
+                    aria-label={`Select ${l.customerName ?? l.phone}`}
+                    checked={selected.has(l.id)}
+                    disabled={!selected.has(l.id) && full}
+                    onChange={(e) => toggle(l, e.target.checked)}
+                  />
+                </td>
+              ) : null}
               <td className="px-4 py-2">
                 <div className="font-medium text-ink">{l.customerName ?? "—"}</div>
                 <div className="text-xs text-slate-550">{l.phone}</div>
@@ -278,7 +381,12 @@ function LeadsTab({ tab, config, language }: { tab: Exclude<Tab, "shadow" | "tem
                 <ContactState lead={l} />
               </td>
               <td className="px-4 py-2 text-xs">
-                {l.sentBy ? (
+                {deletedTab ? (
+                  <div data-testid="il-deleted-by">
+                    <div>{l.deletedByEmail ?? "an admin"}</div>
+                    <div className="text-slate-550">{when(l.deletedAt)}</div>
+                  </div>
+                ) : l.sentBy ? (
                   <>
                     <div>{l.sentBy}</div>
                     <div className="text-slate-550">{when(l.sentByAt)}</div>
@@ -288,42 +396,45 @@ function LeadsTab({ tab, config, language }: { tab: Exclude<Tab, "shadow" | "tem
                 )}
               </td>
               <td className="whitespace-nowrap px-4 py-2 text-right">
-                {config.canEdit && ["new", "needs_review", "failed"].includes(l.status) && l.canRetry && config.mode !== "off" && (l.whatsappConsent !== false || l.canOverrideConsent) ? (
-                  <button type="button" className="btn-primary" onClick={() => setSending(l)}>
-                    WhatsApp
-                  </button>
-                ) : null}
-                {config.canEdit && ["new", "needs_review"].includes(l.status) && !l.qualifiedAt && !l.wrongLead && !l.suppressed && config.mode !== "off" && (l.whatsappConsent !== false || l.canOverrideConsent) ? (
-                  <button type="button" className="btn-ghost ml-2" title="Confirm it as a real interested lead: it goes to WhatsApp Contacts with its tag. Nothing is sent." onClick={() => setApproving(l)}>
-                    Approve
-                  </button>
-                ) : null}
-                {config.canFlag && !l.suppressed ? (
-                  <button type="button" className="btn-ghost ml-2" onClick={() => setFlagging({ lead: l, kind: "opt-out" })}>
-                    Add to opt-out
-                  </button>
-                ) : null}
-                {config.canEdit && l.suppressed ? (
-                  <button type="button" className="btn-ghost ml-2" onClick={() => setUnlisting(l)}>
-                    Remove from opt-out
-                  </button>
-                ) : null}
-                {config.canFlag && !l.wrongLead ? (
-                  <button type="button" className="btn-ghost ml-2" onClick={() => setFlagging({ lead: l, kind: "wrong-lead" })}>
-                    Wrong lead
-                  </button>
-                ) : null}
-                {config.canEdit && ["new", "needs_review", "failed", "not_interested"].includes(l.status) ? (
-                  <button
-                    type="button"
-                    className="btn-ghost ml-2"
-                    onClick={async () => {
-                      if (await confirm({ title: `Dismiss ${l.customerName ?? l.phone}?`, body: "Nothing is sent. The lead stays under All.", confirmText: "Dismiss" })) dismiss.mutate(l.id);
-                    }}
-                  >
-                    Dismiss
-                  </button>
-                ) : null}
+                {deletedTab ? (
+                  config.canEdit ? (
+                    <button type="button" className="btn-ghost" disabled={restore.isPending} onClick={() => restore.mutate(l.id)}>
+                      Restore
+                    </button>
+                  ) : null
+                ) : (
+                  <>
+                    {config.canEdit && ["new", "needs_review", "failed"].includes(l.status) && l.canRetry && config.mode !== "off" && (l.whatsappConsent !== false || l.canOverrideConsent) ? (
+                      <button type="button" className="btn-primary" onClick={() => setSending(l)}>
+                        WhatsApp
+                      </button>
+                    ) : null}
+                    {config.canEdit && ["new", "needs_review"].includes(l.status) && !l.qualifiedAt && !l.wrongLead && !l.suppressed && config.mode !== "off" && (l.whatsappConsent !== false || l.canOverrideConsent) ? (
+                      <button type="button" className="btn-ghost ml-2" title="Confirm it as a real interested lead: it goes to WhatsApp Contacts with its tag. Nothing is sent." onClick={() => setApproving(l)}>
+                        Approve
+                      </button>
+                    ) : null}
+                    <RowActionsMenu
+                      label={`More actions for ${l.customerName ?? l.phone}`}
+                      actions={[
+                        ...(config.canFlag && !l.suppressed ? [{ label: "Add to opt-out", onSelect: () => setFlagging({ lead: l, kind: "opt-out" }) }] : []),
+                        ...(config.canEdit && l.suppressed ? [{ label: "Remove from opt-out", onSelect: () => setUnlisting(l) }] : []),
+                        ...(config.canFlag && !l.wrongLead ? [{ label: "Wrong lead", onSelect: () => setFlagging({ lead: l, kind: "wrong-lead" }) }] : []),
+                        ...(config.canEdit && ["new", "needs_review", "failed", "not_interested"].includes(l.status)
+                          ? [
+                              {
+                                label: "Dismiss",
+                                onSelect: async () => {
+                                  if (await confirm({ title: `Dismiss ${l.customerName ?? l.phone}?`, body: "Nothing is sent. The lead stays under All.", confirmText: "Dismiss" })) dismiss.mutate(l.id);
+                                },
+                              },
+                            ]
+                          : []),
+                        ...(config.canEdit ? [{ label: "Delete", danger: true, onSelect: () => setDeleting(l) }] : []),
+                      ] satisfies RowAction[]}
+                    />
+                  </>
+                )}
               </td>
             </tr>
           ))}
@@ -334,6 +445,20 @@ function LeadsTab({ tab, config, language }: { tab: Exclude<Tab, "shadow" | "tem
       {approving ? <ApproveModal lead={approving} onClose={() => setApproving(null)} /> : null}
       {flagging ? <FlagModal lead={flagging.lead} kind={flagging.kind} unsubscribes={!!config.optOutUnsubscribes} onClose={() => setFlagging(null)} /> : null}
       {unlisting ? <RemoveOptOutModal lead={unlisting} onClose={() => setUnlisting(null)} /> : null}
+      {deleting ? <DeleteLeadModal lead={deleting} onClose={() => setDeleting(null)} /> : null}
+      {bulk ? (
+        <BulkDeleteModal
+          leads={[...selected.values()]}
+          onClose={() => setBulk(false)}
+          onDone={(ids) =>
+            setSelected((m) => {
+              const next = new Map(m);
+              for (const id of ids) next.delete(id);
+              return next;
+            })
+          }
+        />
+      ) : null}
     </div>
   );
 }
@@ -598,6 +723,9 @@ function ShadowTab({ config, language }: { config: InterestedLeadsConfig; langua
             Shadow run: {d.summary.progress.days} of {d.summary.progress.needDays} days, {d.summary.progress.decisions} of {d.summary.progress.needDecisions} decisions
             {d.summary.progress.ready ? " — enough for Full auto (Phase 2)" : ""}
             {d.summary.progress.running ? " (running)" : d.summary.progress.startedAt ? " (ended)" : " (not started)"}.
+          </p>
+          <p className="text-xs text-slate-550" data-testid="il-shadow-deleted-note">
+            The decision count includes decisions on leads that were later deleted; the list and the counters above leave them out.
           </p>
         </>
       ) : null}

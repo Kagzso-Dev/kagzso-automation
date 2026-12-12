@@ -304,7 +304,7 @@ describe("pages", () => {
     renderAt("/whatsapp-followups", "app");
     const ravi = (await screen.findByText("Ravi")).closest("tr")!;
     const table = ravi.closest("table")!;
-    expect(within(table).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Contact", "Business", "Language", "Call", "Interest", "Template", "Status", "Sent by", ""]);
+    expect(within(table).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["", "Contact", "Business", "Language", "Call", "Interest", "Template", "Status", "Sent by", ""]); // 0059: admins' row checkboxes first
     expect(within(ravi).getByText("Ravi Foods")).toBeTruthy();
     expect(within(ravi).getByTestId("il-interest").textContent).toBe("Restaurant · KOT"); // Phase C: the topic asked
     expect(within(ravi).getByText("Restaurant intro")).toBeTruthy(); // Phase C: the pre-selected template copy

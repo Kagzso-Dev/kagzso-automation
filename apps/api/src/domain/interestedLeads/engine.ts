@@ -100,6 +100,7 @@ async function scanCalls(s: InterestedLeadSettings, now: Date): Promise<{ scanne
     if (wa && suppressed.has(wa)) continue; // on the opt-out list: never a lead
     if (dnc.has(log.phone) || (wa && dnc.has(`+${wa}`))) continue; // on the do-not-contact / unsubscribe lists: never a lead
     try {
+      // A lead for this call exists — deleted ones too (0059 soft delete: the row stays), so a call is never re-added.
       const exists = await prisma.interestedLead.findUnique({ where: { callLogId: log.id }, select: { id: true } });
       if (exists) continue;
       await prisma.interestedLead.create({
@@ -187,7 +188,8 @@ function nextStatus(a: Analysis): { status: string; reason: string | null } {
 }
 
 async function analysePending(now: Date): Promise<{ analysed: number; shadowDecisions: number }> {
-  const pending = await prisma.interestedLead.findMany({ where: { status: "analysing" }, orderBy: { createdAt: "asc" }, take: ANALYSE_BATCH });
+  // 0059: a deleted lead is never analysed (restored, it is picked up again).
+  const pending = await prisma.interestedLead.findMany({ where: { status: "analysing", deletedAt: null }, orderBy: { createdAt: "asc" }, take: ANALYSE_BATCH });
   let analysed = 0;
   let shadowDecisions = 0;
   for (const lead of pending) {
@@ -281,7 +283,7 @@ async function doNotCallSet(now: Date): Promise<Set<string>> {
  */
 async function shadowDecide(leadId: string, s: InterestedLeadSettings, now: Date): Promise<boolean> {
   const lead = await prisma.interestedLead.findUnique({ where: { id: leadId } });
-  if (!lead || lead.status === "not_interested" || lead.status === "analysing") return false;
+  if (!lead || lead.deletedAt || lead.status === "not_interested" || lead.status === "analysing") return false;
   if (await prisma.interestedLeadShadow.findUnique({ where: { leadId }, select: { id: true } })) return false;
   // Phase C: the matched template COPY (never Settings' old map) and the first suggested listing, through the same
   // checks as a person's send (Meta's cached answer).

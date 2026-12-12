@@ -259,6 +259,7 @@ describe("Settings → Interested leads", () => {
     fireEvent.click(fullAuto);
     expect(writes()).toEqual([]);
     expect(screen.getByTestId("il-full-auto-note").textContent).toMatch(/Phase 2.*7 days or 50 decisions.*2\.5 days, 12 decisions/);
+    expect(screen.getByTestId("il-full-auto-note").textContent).toMatch(/The decision count includes decisions on leads that were later deleted\./); // 0059
     expect(screen.queryByRole("button", { name: "Stop all now" })).toBeNull();
     cleanup();
     s.calls = [];
@@ -376,8 +377,11 @@ describe("Phase 2a", () => {
     expect(within(screen.getByText("Skipped").closest("tr")!).getByTestId("il-contact-state").textContent).toMatch(/Not added to WhatsApp Contacts: On a do-not-contact/);
     const flagged = screen.getByText("Flagged").closest("tr")!;
     expect(within(flagged).getByText("Wrong lead", { selector: "span" })).toBeTruthy();
-    expect(within(flagged).queryByRole("button", { name: "Wrong lead" })).toBeNull();
-    expect(within(flagged).queryByRole("button", { name: "Add to opt-out" })).toBeNull(); // already on the list
+    // 0059: the flags sit in the row's "…" menu
+    fireEvent.click(within(flagged).getByRole("button", { name: "More actions for Flagged" }));
+    const menu = screen.getByRole("menu", { name: "More actions for Flagged" });
+    expect(within(menu).queryByRole("menuitem", { name: "Wrong lead" })).toBeNull();
+    expect(within(menu).queryByRole("menuitem", { name: "Add to opt-out" })).toBeNull(); // already on the list
   });
 
   it("Approve (admins): a qualified or said-no lead has none; with saved evidence it approves at once", async () => {
@@ -417,7 +421,10 @@ describe("Phase 2a", () => {
     expect(within(ravi).queryByRole("button", { name: "WhatsApp" })).toBeNull();
     expect(within(screen.getByText("Low").closest("tr")!).queryByRole("button", { name: "Approve" })).toBeNull();
 
-    fireEvent.click(within(ravi).getByRole("button", { name: "Add to opt-out" }));
+    expect(within(ravi).queryByRole("checkbox")).toBeNull(); // no "Delete selected" for editors
+    fireEvent.click(within(ravi).getByRole("button", { name: "More actions for Ravi" }));
+    expect(within(screen.getByRole("menu")).queryByRole("menuitem", { name: "Delete" })).toBeNull(); // admins only
+    fireEvent.click(screen.getByRole("menuitem", { name: "Add to opt-out" }));
     fireEvent.change(await screen.findByLabelText("Reason"), { target: { value: "do_not_contact" } });
     fireEvent.change(screen.getByLabelText("Note (optional)"), { target: { value: "asked on the phone" } });
     expect(writes()).toEqual([]);
@@ -425,7 +432,8 @@ describe("Phase 2a", () => {
     await waitFor(() => expect(writes()).toEqual([{ path: "/api/interested-leads/leads/Ravi/opt-out", method: "POST", json: { reason: "do_not_contact", note: "asked on the phone" } }]));
 
     s.calls = [];
-    fireEvent.click(within(screen.getByText("Low").closest("tr")!).getByRole("button", { name: "Wrong lead" }));
+    fireEvent.click(within(screen.getByText("Low").closest("tr")!).getByRole("button", { name: "More actions for Low" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Wrong lead" }));
     expect(await screen.findByText(/counts in the false-positive rate/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Mark wrong lead" }));
     await waitFor(() => expect(writes()).toEqual([{ path: "/api/interested-leads/leads/Low/wrong-lead", method: "POST", json: { note: null } }]));
@@ -438,6 +446,7 @@ describe("Phase 2a", () => {
     wrap(<InterestedLeadsPage />);
     await screen.findByText("Ravi");
     expect(screen.queryByRole("button", { name: /Add to opt-out|Wrong lead|Approve|^WhatsApp$/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^More actions for/ })).toBeNull(); // an empty "…" menu is not shown
   });
 
   it("WhatsApp Contacts: a badge per tag, nothing without tags; the filter only once tags exist", async () => {

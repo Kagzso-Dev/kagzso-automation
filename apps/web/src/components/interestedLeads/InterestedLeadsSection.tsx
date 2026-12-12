@@ -200,7 +200,8 @@ function Section() {
             <p className="text-xs text-slate-550" data-testid="il-full-auto-note">
               Full auto is not available yet (Phase 2). It will also need INTERESTED_LEADS_FULL_AUTO_ENABLED on the server (now {s.fullAutoFlag ? "on" : "off"}) and a Shadow run of{" "}
               {s.shadowMinDays} days or {s.shadowMinDecisions} decisions — so far {s.shadow.days} days, {s.shadow.decisions} decisions
-              {s.shadow.running ? " (Shadow is running)" : s.shadow.startedAt ? " (last run ended)" : " (Shadow has not run)"}.
+              {s.shadow.running ? " (Shadow is running)" : s.shadow.startedAt ? " (last run ended)" : " (Shadow has not run)"}. The decision count
+              includes decisions on leads that were later deleted.
             </p>
           ) : null}
           {setMode.error ? <ErrorNote error={setMode.error} /> : null}

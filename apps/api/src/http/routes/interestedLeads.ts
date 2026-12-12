@@ -8,7 +8,7 @@
 //                                             override), risks confirmed, and Phase 2 (refused in Phase 1)
 //   POST /stop-all                    ADMIN   kill switch: back to Review first, cancel this feature's waiting messages
 //   GET  /templates                   ADMIN   WhatsApp templates + Meta approval
-//   GET  /leads?tab=leads|needs_review|all
+//   GET  /leads?tab=leads|needs_review|all|deleted   (deleted: ADMIN only; every other tab leaves deleted leads out)
 //   GET  /leads/:id/transcript        ADMIN   numbered transcript lines (to tick consent evidence)
 //   POST /leads/:id/send              ADMIN   { copyId?, listingId?, consentLines?, consentConfirmed? } — Phase C: the same as
 //                                             /api/call-followups/leads/:id/send (template copies only; a templateId is ignored)
@@ -19,6 +19,14 @@
 //   POST /leads/:id/opt-out           { reason?: opted_out | do_not_contact, note? } — Phase 2a: the number on the opt-out list
 //   POST /leads/:id/wrong-lead        { note? } — Phase 2a: the false-positive flag (+ the number on the list)
 //   POST /leads/:id/remove-opt-out    ADMIN   the number off the opt-out list (restores nothing; logged, number masked)
+//   POST /leads/:id/delete            ADMIN   SOFT delete (migration 0059): hidden from every list and counter; refused (409,
+//                                             details.code has_sends) when the lead has any row in this feature's send log.
+//                                             Changes nothing else: opt-out list, WhatsApp contact, AI call settings.
+//   POST /leads/:id/restore           ADMIN   back as it was; { warning } when the number is on the opt-out list
+//   POST /leads/bulk-delete           ADMIN   { ids } at most 50; one result per id
+//                                     Every other /leads/:id action answers 409 (details.code lead_deleted) on a deleted lead.
+//   GET  /opt-outs                    ADMIN   the opt-out list, number masked; GET /opt-outs/:id the full number
+//   POST /opt-outs/:id/remove         ADMIN   the same removal and log as /leads/:id/remove-opt-out, with or without a lead
 //   GET  /contact-tags                any signed-in user: the tag labels for the WhatsApp Contacts filter
 //   GET  /shadow                      Shadow mode's "would send" decisions vs what a person did
 //   GET  /events                      ADMIN   audit log (?settings=1: mode and settings changes only)
@@ -33,6 +41,8 @@ import * as contacts from "../../domain/interestedLeads/contacts.js";
 import * as store from "../../domain/interestedLeads/store.js";
 import { sendFollowUp } from "../../domain/callFollowups/send.js";
 import { undoDoNotCallFromStop } from "../../domain/interestedLeads/doNotCall.js";
+import { assertLeadNotDeleted, BULK_DELETE_MAX, bulkDeleteLeads, deleteLead, restoreLead } from "../../domain/interestedLeads/deleteLeads.js";
+import { SUPPRESSION_REASONS } from "../../domain/interestedLeads/rules.js";
 import { authRequired, requireRole } from "../middleware/auth.js";
 import { AppError, badRequest } from "../errors.js";
 
@@ -76,6 +86,19 @@ const parse = <S extends z.ZodTypeAny>(schema: S, body: unknown): z.output<S> =>
   return r.data;
 };
 const me = (req: Request) => ({ id: req.user!.id, email: req.user!.email });
+/** 0059: every action on one lead is refused while it is deleted (after the role check, so editors still get 403). */
+const liveLead = (req: Request, _res: Response, next: NextFunction) => {
+  assertLeadNotDeleted(String(req.params.id)).then(
+    () => next(),
+    (err) => {
+      try {
+        toHttp(err);
+      } catch (e) {
+        next(e);
+      }
+    },
+  );
+};
 const paging = (q: Request["query"], max = 100) => ({
   page: Math.max(1, Number.parseInt(String(q.page ?? "1"), 10) || 1),
   pageSize: Math.min(max, Math.max(1, Number.parseInt(String(q.pageSize ?? "25"), 10) || 25)),
@@ -170,7 +193,8 @@ interestedLeadsRouter.get(
   viewer,
   safe(async (req, res) => {
     const tab = String(req.query.tab ?? "leads");
-    if (!(tab in store.LEAD_TABS)) throw badRequest("tab must be leads, needs_review or all");
+    if (!(tab in store.LEAD_TABS)) throw badRequest("tab must be leads, needs_review, all or deleted");
+    if (tab === "deleted" && req.user!.role !== "ADMIN") throw new AppError(403, "Only admins can see deleted leads.", "forbidden");
     const language = str(req.query.language, 8);
     if (language && !languages.some((l) => l.code === language)) throw badRequest("Unknown language");
     res.json(await store.listLeads({ tab: tab as store.LeadTab, search: str(req.query.search), language, ...paging(req.query) }));
@@ -181,6 +205,7 @@ interestedLeadsRouter.get(
   "/leads/:id/transcript",
   read,
   admin,
+  liveLead,
   safe(async (req, res) => {
     res.json(await store.leadTranscript(req.params.id));
   }),
@@ -190,6 +215,7 @@ interestedLeadsRouter.post(
   "/leads/:id/send",
   write,
   admin,
+  liveLead,
   safe(async (req, res) => {
     const b = parse(
       z.object({
@@ -209,6 +235,7 @@ interestedLeadsRouter.post(
   "/leads/:id/dismiss",
   write,
   admin,
+  liveLead,
   safe(async (req, res) => {
     await store.dismissLead(req.params.id, me(req));
     res.json({ ok: true });
@@ -221,6 +248,7 @@ interestedLeadsRouter.post(
   "/leads/:id/approve",
   write,
   admin,
+  liveLead,
   safe(async (req, res) => {
     const b = parse(z.object({ consentLines: z.array(z.number().int().min(0).max(100_000)).max(20).optional(), consentConfirmed: z.boolean().optional() }), req.body ?? {});
     res.json(await store.approveLead(req.params.id, b, me(req)));
@@ -234,6 +262,7 @@ interestedLeadsRouter.post(
   "/leads/:id/undo-do-not-call",
   write,
   admin,
+  liveLead,
   safe(async (req, res) => {
     res.json(await undoDoNotCallFromStop(req.params.id, me(req)));
   }),
@@ -243,6 +272,7 @@ interestedLeadsRouter.post(
   "/leads/:id/opt-out",
   write,
   viewer,
+  liveLead,
   safe(async (req, res) => {
     const b = parse(z.object({ reason: z.enum(["opted_out", "do_not_contact"]).optional(), note: z.string().trim().max(300).nullish() }), req.body ?? {});
     res.json(await contacts.addLeadToOptOut(req.params.id, b, me(req)));
@@ -253,6 +283,7 @@ interestedLeadsRouter.post(
   "/leads/:id/wrong-lead",
   write,
   viewer,
+  liveLead,
   safe(async (req, res) => {
     const b = parse(z.object({ note: z.string().trim().max(300).nullish() }), req.body ?? {});
     res.json(await contacts.markWrongLead(req.params.id, b, me(req)));
@@ -265,8 +296,71 @@ interestedLeadsRouter.post(
   "/leads/:id/remove-opt-out",
   write,
   admin,
+  liveLead,
   safe(async (req, res) => {
     res.json(await contacts.removeLeadFromOptOut(req.params.id, me(req)));
+  }),
+);
+
+/* ================================================================== 0059: delete / restore (soft), the Opt-outs tab */
+
+interestedLeadsRouter.post(
+  "/leads/bulk-delete",
+  write,
+  admin,
+  safe(async (req, res) => {
+    const b = parse(
+      z.object({ ids: z.array(z.string().min(1).max(191)).min(1, "Pick at least one lead.").max(BULK_DELETE_MAX, `At most ${BULK_DELETE_MAX} leads can be deleted at a time.`) }),
+      req.body ?? {},
+    );
+    res.json(await bulkDeleteLeads(b.ids, me(req)));
+  }),
+);
+
+interestedLeadsRouter.post(
+  "/leads/:id/delete",
+  write,
+  admin,
+  safe(async (req, res) => {
+    res.json(await deleteLead(req.params.id, me(req)));
+  }),
+);
+
+interestedLeadsRouter.post(
+  "/leads/:id/restore",
+  write,
+  admin,
+  safe(async (req, res) => {
+    res.json(await restoreLead(req.params.id, me(req)));
+  }),
+);
+
+interestedLeadsRouter.get(
+  "/opt-outs",
+  read,
+  admin,
+  safe(async (req, res) => {
+    const reason = str(req.query.reason, 16);
+    if (reason && !(SUPPRESSION_REASONS as readonly string[]).includes(reason)) throw badRequest(`reason must be one of ${SUPPRESSION_REASONS.join(", ")}`);
+    res.json(await contacts.listOptOuts({ reason: reason as (typeof SUPPRESSION_REASONS)[number] | undefined, ...paging(req.query) }));
+  }),
+);
+
+interestedLeadsRouter.get(
+  "/opt-outs/:id",
+  read,
+  admin,
+  safe(async (req, res) => {
+    res.json(await contacts.optOutDetail(req.params.id));
+  }),
+);
+
+interestedLeadsRouter.post(
+  "/opt-outs/:id/remove",
+  write,
+  admin,
+  safe(async (req, res) => {
+    res.json(await contacts.removeOptOut(req.params.id, me(req)));
   }),
 );
 

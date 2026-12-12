@@ -1925,6 +1925,9 @@ model InterestedLead {
   stopRequested    Boolean?
   stopLine         String?   @db.VarChar(300)
   statedBusiness   String?   @db.VarChar(60)
+  // 0059: SOFT delete (admin only). The row stays, so the engine never re-creates a lead from the same call.
+  deletedAt        DateTime?
+  deletedByEmail   String?   @db.VarChar(191)
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 

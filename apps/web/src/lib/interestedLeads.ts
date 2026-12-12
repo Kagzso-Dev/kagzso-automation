@@ -212,6 +212,9 @@ export interface Lead {
   /** "Full auto" or the person's email, for the last send. */
   sentBy?: string | null;
   sentByAt?: string | null;
+  /** Migration 0059: a soft delete (admins' Deleted tab only). */
+  deletedAt?: string | null;
+  deletedByEmail?: string | null;
   createdAt: string;
 }
 
@@ -233,6 +236,44 @@ export interface RemoveOptOutResult {
   contactNote: string | null;
 }
 export const SUPPRESSION_LABEL: Record<SuppressionReason, string> = { opted_out: "Opted out", wrong_lead: "Wrong lead", do_not_contact: "Do not contact" };
+
+/* ------------------------------------------------------------------ migration 0059: delete (soft) + the Opt-outs tab */
+
+/** The confirmation dialog's text (the API's DELETE_EFFECT_TEXT). */
+export const DELETE_EFFECT_TEXT = "Hides the lead from every list. The opt-out list, the WhatsApp contact and any AI call settings are not changed";
+/** The most leads one "Delete selected" takes (the API refuses more). */
+export const BULK_DELETE_MAX = 50;
+
+/** POST /leads/bulk-delete (admins). */
+export interface BulkDeleteResult {
+  deleted: number;
+  refused: number;
+  results: { id: string; ok: boolean; error?: string; code?: string }[];
+}
+/** POST /leads/:id/restore (admins). warning: the number is on the opt-out list (the lead stays Dismissed). */
+export interface RestoreResult {
+  restored: true;
+  warning: string | null;
+  onOptOutList: boolean;
+  lead: Lead;
+}
+/** GET /opt-outs (admins): the number is masked. addedByEmail null = added automatically. */
+export interface OptOutRow {
+  id: string;
+  phone: string;
+  reason: SuppressionReason;
+  reasonLabel: string;
+  addedByEmail: string | null;
+  automatic: boolean;
+  addedAt: string;
+}
+/** GET /opt-outs/:id (admins): the full number. */
+export interface OptOutDetail extends OptOutRow {
+  maskedPhone: string;
+  note: string | null;
+  leadId: string | null;
+  leads: number;
+}
 
 /** A tag on a WhatsApp contact (Interested leads, migration 0054). */
 export interface ContactTag {

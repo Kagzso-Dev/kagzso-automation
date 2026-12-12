@@ -172,8 +172,8 @@ export async function shadowProgress(s: InterestedLeadSettings, now = new Date()
 
 export async function settingsView(s: InterestedLeadSettings) {
   const [needsReview, waiting, limit, shadow, comparison, measured, fields] = await Promise.all([
-    prisma.interestedLead.count({ where: { status: "needs_review" } }),
-    prisma.interestedLead.count({ where: { status: "new" } }),
+    prisma.interestedLead.count({ where: { status: "needs_review", deletedAt: null } }), // 0059: deleted leads not counted
+    prisma.interestedLead.count({ where: { status: "new", deletedAt: null } }),
     messagingLimit(),
     shadowProgress(s),
     shadowComparison({}),
@@ -620,6 +620,9 @@ export function leadView(
     listingId: l.listingId,
     sentBy: extra.sentBy ?? null,
     sentByAt: extra.sentByAt ?? null,
+    // 0059: a soft delete (admins' Deleted tab only)
+    deletedAt: l.deletedAt ?? null,
+    deletedByEmail: l.deletedByEmail ?? null,
     createdAt: l.createdAt,
   };
 }
@@ -631,19 +634,22 @@ async function templatesById(ids: (string | null | undefined)[]): Promise<Map<st
   return new Map(rows.map((r) => [r.id, r]));
 }
 
-export const LEAD_TABS = { leads: ["new", "sending", "sent", "failed"], needs_review: ["needs_review"], all: null } as const;
+// "deleted" (migration 0059, ADMIN only — the route checks): the soft-deleted leads, any status. Every other tab leaves
+// deleted leads out.
+export const LEAD_TABS = { leads: ["new", "sending", "sent", "failed"], needs_review: ["needs_review"], all: null, deleted: null } as const;
 export type LeadTab = keyof typeof LEAD_TABS;
 
 export async function listLeads(q: { tab: LeadTab; search?: string; language?: string; page: number; pageSize: number }) {
   const statuses = LEAD_TABS[q.tab];
   const where: Prisma.InterestedLeadWhereInput = {
+    deletedAt: q.tab === "deleted" ? { not: null } : null,
     ...(statuses ? { status: { in: [...statuses] } } : {}),
     ...(q.language ? { language: q.language } : {}),
     ...(q.search ? { OR: [{ customerName: { contains: q.search } }, { phone: { contains: q.search } }] } : {}),
   };
   const [total, rows, s] = await Promise.all([
     prisma.interestedLead.count({ where }),
-    prisma.interestedLead.findMany({ where, orderBy: { createdAt: "desc" }, skip: (q.page - 1) * q.pageSize, take: q.pageSize }),
+    prisma.interestedLead.findMany({ where, orderBy: q.tab === "deleted" ? [{ deletedAt: "desc" }, { id: "desc" }] : { createdAt: "desc" }, skip: (q.page - 1) * q.pageSize, take: q.pageSize }),
     getSettings(),
   ]);
   const map = templateMapOf(s);
@@ -774,8 +780,17 @@ function shadowRow(r: InterestedLeadShadow, lead: InterestedLead | undefined, te
   };
 }
 
+/**
+ * 0059: the decisions of deleted leads are left out of the Shadow decisions list and its summary. (The readiness count,
+ * shadowDecisionsIn, and the Shadow daily cap still count them: those decisions were made.)
+ */
+async function withoutDeleted(where: Prisma.InterestedLeadShadowWhereInput): Promise<Prisma.InterestedLeadShadowWhereInput> {
+  const deleted = await prisma.interestedLead.findMany({ where: { deletedAt: { not: null } }, select: { id: true } });
+  return deleted.length ? { ...where, leadId: { notIn: deleted.map((l) => l.id) } } : where;
+}
+
 async function shadowComparison(f: ShadowFilters, tz: string = DEFAULTS.timezone) {
-  const rows = await prisma.interestedLeadShadow.findMany({ where: shadowWhere(f, tz), select: { leadId: true, decision: true }, take: 20_000 });
+  const rows = await prisma.interestedLeadShadow.findMany({ where: await withoutDeleted(shadowWhere(f, tz)), select: { leadId: true, decision: true }, take: 20_000 });
   const leads = rows.length ? await prisma.interestedLead.findMany({ where: { id: { in: rows.map((r) => r.leadId) } }, select: { id: true, status: true } }) : [];
   const statusOf = new Map(leads.map((l) => [l.id, l.status]));
   const byDecision = Object.fromEntries(SHADOW_DECISIONS.map((d) => [d, 0])) as Record<ShadowDecision, number>;
@@ -793,7 +808,7 @@ async function shadowComparison(f: ShadowFilters, tz: string = DEFAULTS.timezone
 
 export async function shadowList(f: ShadowFilters, page: number, pageSize: number) {
   const s = await getSettings();
-  const where = shadowWhere(f, s.timezone);
+  const where = await withoutDeleted(shadowWhere(f, s.timezone));
   const [total, rows, summary] = await Promise.all([
     prisma.interestedLeadShadow.count({ where }),
     prisma.interestedLeadShadow.findMany({ where, orderBy: [{ decidedAt: "desc" }, { id: "desc" }], skip: (page - 1) * pageSize, take: pageSize }),
@@ -808,7 +823,7 @@ export async function shadowList(f: ShadowFilters, page: number, pageSize: numbe
 /** For the Interested leads page header and the menu: mode and whether there is anything to show. Any signed-in user. */
 export async function publicConfig() {
   const s = await getSettings();
-  const any = await prisma.interestedLead.count();
+  const any = await prisma.interestedLead.count({ where: { deletedAt: null } });
   return {
     mode: modeOf(s),
     effectiveMode: effectiveMode(s),
