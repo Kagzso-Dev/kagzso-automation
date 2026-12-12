@@ -32,6 +32,9 @@ export interface AiCallCustomer {
   archiveReason?: string | null;
   /** Sentiment and interest from the newest AI Agent call that has them (list only); shown beside the stage, never instead. */
   lastInsight?: { sentiment: AiCallSentiment | null; interest: AiCallInterest | null; at: string } | null;
+  /** No answer retry (0057): no-answers counted so far, and when the last one came in. Absent on an older server. */
+  noAnswerCount?: number;
+  lastAttemptAt?: string | null;
 }
 
 /** The lists a customer can also go into: languages switched on in Settings, this page's own first. */
@@ -55,6 +58,8 @@ export interface CopyToLanguageResult {
 }
 
 export interface AiCallCustomerPage {
+  /** No answer retry: the attempt limit for "No answer (1/3)" (0 = retry off; absent on an older server). */
+  noAnswerMax?: number;
   items: AiCallCustomer[];
   total: number;
   page: number;
@@ -124,6 +129,8 @@ export interface TimelineItem {
 
 export interface AiCallCustomerDetail {
   customer: AiCallCustomer & { deletedAt: string | null };
+  /** No answer retry: the attempt limit (0 = off; absent on an older server). */
+  noAnswerMax?: number;
   calls: AiCallCustomerCall[];
   followups: AiCallFollowup[];
   timeline: TimelineItem[];

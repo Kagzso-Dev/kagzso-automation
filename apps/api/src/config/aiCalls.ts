@@ -46,12 +46,26 @@ export const aiCallsConfig = {
   flowEditorEnabled: ["true", "1", "yes"].includes((process.env.ENABLE_CALL_FLOW_EDITOR ?? "").trim().toLowerCase()),
   /** AI Call Customers: how many "call again" drafts a No answer may create per customer. */
   followupMaxRetries: intIn(process.env.AI_CALL_FOLLOWUP_MAX_RETRIES, 2, 0, 10),
+  /**
+   * No answer retry (every call language): a saved customer whose call ends as No answer (no answer, busy, voicemail)
+   * stays pending for the scheduled calls until this many no-answers, then moves to Not interested. 0 = off: nothing is
+   * counted and No answer customers are not retried by the schedule (the behaviour before this setting existed).
+   */
+  noAnswerMaxAttempts: intIn(process.env.AI_CALL_NO_ANSWER_MAX_ATTEMPTS, 3, 0, 20),
+  /** No answer retry: hours after the last no-answer before the schedule calls that customer again. */
+  noAnswerRetryGapHours: intIn(process.env.AI_CALL_NO_ANSWER_RETRY_GAP_HOURS, 4, 0, 720),
   /** E.164 numbers the "Test call to my number" button may dial (comma-separated). Empty = test calls off. */
   flowTestNumbers: (process.env.AI_CALL_FLOW_TEST_NUMBERS ?? "")
     .split(",")
     .map((n) => n.trim())
     .filter((n) => /^\+[1-9]\d{7,14}$/.test(n)),
 } as const;
+
+/** No answer retry settings; enabled = false when AI_CALL_NO_ANSWER_MAX_ATTEMPTS is 0. */
+export function noAnswerRetry(): { enabled: boolean; maxAttempts: number; gapMs: number } {
+  const maxAttempts = aiCallsConfig.noAnswerMaxAttempts;
+  return { enabled: maxAttempts > 0, maxAttempts, gapMs: aiCallsConfig.noAnswerRetryGapHours * 3_600_000 };
+}
 
 /** Both flags: AI calls on and the Call Flows editor on. */
 export function isCallFlowEditorEnabled(): boolean {

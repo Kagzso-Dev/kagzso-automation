@@ -3,11 +3,16 @@
 // point is a no-op for calls that aren't linked to a saved customer (calls
 // started from an uploaded file), and never throws: a problem here is logged
 // and must not disturb the call run itself.
+//
+// No answer retry (AI_CALL_NO_ANSWER_MAX_ATTEMPTS, 0 = off): every result whose stage is No answer (no answer, busy,
+// voicemail) is counted once per call; at the limit the customer becomes Not interested ("No answer after N
+// attempts"). Shared by every call language: nothing here depends on the language.
 
 import type { AiCallCustomer, AiCallCustomerStage } from "@prisma/client";
 import { DEFAULT_AI_CALL_LANGUAGE, knownBusiness, maskPhone, stageForCallResult, type AiCallLanguage } from "@dispatch/shared";
 import { prisma } from "../prisma.js";
 import { logger } from "../logger.js";
+import { noAnswerRetry } from "../config/aiCalls.js";
 import { addCustomerEvent, cancelPendingFollowups, createFollowupDrafts } from "./aiCallFollowups.js";
 import { archiveCallCustomerForStage } from "./contactArchive.js";
 
@@ -169,27 +174,87 @@ export function syncCustomerFromLog(logId: string): Promise<void> {
     if (customer.lastCallLogId && customer.lastCallLogId !== logId) return;
     if (prev && !customer.needsReview && customer.stage !== "CALLING") return;
 
-    const updated = await prisma.aiCallCustomer.update({
-      where: { id: customer.id },
-      data: { stage, needsReview: !FACT_STAGES.includes(stage), lastCallLogId: logId },
-    });
+    const retry = noAnswerRetry();
+    let updated: AiCallCustomer;
+    if (retry.enabled && stage === "NO_ANSWER") {
+      // No answer retry: count it and set the stage in one update (No answer below the limit, Not interested at it).
+      const counted = await countNoAnswer(customer.id, logId, retry.maxAttempts);
+      if (!counted) return; // already counted: a repeated callback, or another worker got here first
+      updated = counted;
+      await afterNoAnswerCounted(counted, logId, retry.maxAttempts);
+    } else {
+      // An answered call with a classified result restarts the no-answer count; its stage is set exactly as before.
+      const answered =
+        retry.enabled && customer.noAnswerCount > 0 && log.status === "COMPLETED" && !!log.outcome && stage !== "FAILED";
+      updated = await prisma.aiCallCustomer.update({
+        where: { id: customer.id },
+        data: { stage, needsReview: !FACT_STAGES.includes(stage), lastCallLogId: logId, ...(answered ? { noAnswerCount: 0 } : {}) },
+      });
+    }
+    const finalStage = updated.stage;
     // A refined result for the same call replaces the drafts the earlier one created.
     await prisma.aiCallFollowup.updateMany({
       where: { customerId: customer.id, status: "PENDING_APPROVAL", sourceCallLogId: logId },
       data: { status: "CANCELLED", error: "Replaced by a newer call result" },
     });
-    await createFollowupDrafts(updated, stage, { sourceCallLogId: logId });
+    await createFollowupDrafts(updated, finalStage, { sourceCallLogId: logId });
     // "Remove contact after Interested / Not interested" (this language's switch, default off). Other results stay in
     // the list so the next run retries them.
     const archived = await archiveCallCustomerForStage(
       { id: customer.id, language: customer.language, archivedAt: customer.archivedAt },
-      stage,
+      finalStage,
       logId,
     );
     if (archived === "archived") {
-      await addCustomerEvent({ customerId: customer.id, type: "archived", stage, detail: "Removed from the list after the call result", refId: logId });
+      await addCustomerEvent({ customerId: customer.id, type: "archived", stage: finalStage, detail: "Removed from the list after the call result", refId: logId });
     } else if (archived === "restored") {
-      await addCustomerEvent({ customerId: customer.id, type: "restored", stage, detail: "Back in the list: the call result changed", refId: logId });
+      await addCustomerEvent({ customerId: customer.id, type: "restored", stage: finalStage, detail: "Back in the list: the call result changed", refId: logId });
     }
   });
+}
+
+/* ------------------------------------------------------------------ no answer retry */
+
+/**
+ * Count one no-answer for this call and set the stage, in ONE conditional update (compare-and-set on the count and
+ * the last counted call): of two callbacks / workers racing on the same result exactly one counts it, and the stage
+ * can never disagree with the count. Below the limit: No answer; at it: Not interested. Returns the updated customer,
+ * or null when this call was already counted (or the customer became do-not-call meanwhile).
+ */
+async function countNoAnswer(customerId: string, logId: string, maxAttempts: number): Promise<AiCallCustomer | null> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const cur = await prisma.aiCallCustomer.findUnique({
+      where: { id: customerId },
+      select: { noAnswerCount: true, noAnswerLogId: true, doNotCall: true },
+    });
+    if (!cur || cur.doNotCall || cur.noAnswerLogId === logId) return null;
+    const count = cur.noAnswerCount + 1;
+    const { count: changed } = await prisma.aiCallCustomer.updateMany({
+      where: { id: customerId, noAnswerCount: cur.noAnswerCount, noAnswerLogId: cur.noAnswerLogId, doNotCall: false },
+      data: {
+        noAnswerCount: count,
+        noAnswerLogId: logId,
+        lastAttemptAt: new Date(),
+        stage: count >= maxAttempts ? "NOT_INTERESTED" : "NO_ANSWER",
+        needsReview: false,
+        lastCallLogId: logId,
+      },
+    });
+    if (changed === 1) return prisma.aiCallCustomer.findUnique({ where: { id: customerId } });
+    // Someone else changed the row between the read and the write: read again.
+  }
+  logger.warn({ customerId, logId }, "ai call customer: no-answer not counted (the row kept changing)");
+  return null;
+}
+
+/**
+ * After a counted no-answer. At the limit: the reason on the timeline and the pending call-again drafts cancelled (the
+ * schedule never picks Not interested). Below it nothing more: the schedule picks the customer after the retry gap.
+ */
+async function afterNoAnswerCounted(c: AiCallCustomer, logId: string, maxAttempts: number): Promise<void> {
+  if (c.stage !== "NOT_INTERESTED") return;
+  const reason = `No answer after ${maxAttempts} attempts`;
+  await addCustomerEvent({ customerId: c.id, type: "no_answer_limit", stage: "NOT_INTERESTED", detail: reason, refId: logId });
+  await cancelPendingFollowups(c.id, reason.toLowerCase());
+  logger.info({ customerId: c.id, logId, phone: maskPhone(c.phone), attempts: c.noAnswerCount }, "ai call customer moved to not interested after no answers");
 }

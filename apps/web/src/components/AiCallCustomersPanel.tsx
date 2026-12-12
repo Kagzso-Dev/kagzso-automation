@@ -12,7 +12,9 @@ import {
   archiveReasonLabel,
   checkAiCallCustomerRow,
   formatPhoneDisplay,
+  noAnswerLimitNote,
   parseOptIn,
+  stageLabelWithAttempts,
   type AiCallCustomerColumnMapping,
   type AiCallCustomerField,
   type AiCallLanguage,
@@ -309,8 +311,9 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
                 </td>
                 <td className="whitespace-nowrap px-4 py-2.5">
                   <button onClick={() => setDetailId(c.id)} title="Open call detail">
-                    <StageBadge stage={c.stage} />
+                    <StageBadge stage={c.stage} noAnswerCount={c.noAnswerCount} noAnswerMax={query.data?.noAnswerMax} />
                   </button>
+                  <NoAnswerLimitNote stage={c.stage} noAnswerCount={c.noAnswerCount} noAnswerMax={query.data?.noAnswerMax} />
                   {c.lastInsight?.interest && (
                     <div className="mt-0.5 text-[11px] text-slate-550" title="Interest on the latest AI Agent call (the stage is separate)">
                       Interest: <InterestBadge interest={c.lastInsight.interest} />
@@ -389,8 +392,19 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
   );
 }
 
-export function StageBadge({ stage }: { stage: AiCallStage }) {
-  return <Badge tone={STAGE_TONE[stage]}>{AI_CALL_STAGE_LABELS[stage]}</Badge>;
+/** The stage; "No answer (1/3)" when the no-answer count and limit are given (No answer retry). */
+export function StageBadge({ stage, noAnswerCount, noAnswerMax }: { stage: AiCallStage; noAnswerCount?: number; noAnswerMax?: number }) {
+  return <Badge tone={STAGE_TONE[stage]}>{stageLabelWithAttempts(stage, noAnswerCount, noAnswerMax)}</Badge>;
+}
+
+/** "No answer ×3" under a Not interested the no-answer limit set; nothing otherwise. */
+function NoAnswerLimitNote({ stage, noAnswerCount, noAnswerMax }: { stage: AiCallStage; noAnswerCount?: number; noAnswerMax?: number }) {
+  const note = noAnswerLimitNote(stage, noAnswerCount, noAnswerMax);
+  return note ? (
+    <div className="mt-0.5 text-[11px] text-slate-550" title="Moved to Not interested automatically: no answer on every attempt">
+      {note}
+    </div>
+  ) : null;
 }
 
 /** "male" -> "Male", "unspecified" -> "Not specified"; any older value as it is. */
@@ -1076,6 +1090,7 @@ const EVENT_LABEL: Record<string, string> = {
   call_started: "Calling",
   call_cancelled: "Call cancelled before dialling",
   call_result: "Call result",
+  no_answer_limit: "Moved to Not interested: no answer",
   business_learned: "Business learned on the call",
   archived: "Removed from the list (archived)",
   restored: "Restored to the list",
@@ -1160,7 +1175,8 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
           {c.followUpDetail && <div className="mt-1 text-slate-550">Follow-up: {c.followUpDetail}</div>}
         </div>
         <div className="text-right">
-          <StageBadge stage={c.stage} />
+          <StageBadge stage={c.stage} noAnswerCount={c.noAnswerCount} noAnswerMax={d.noAnswerMax} />
+          <NoAnswerLimitNote stage={c.stage} noAnswerCount={c.noAnswerCount} noAnswerMax={d.noAnswerMax} />
           {c.needsReview && <div className="mt-1 text-xs text-warn">Suggested from the call — please review</div>}
           {c.doNotCall && <div className="mt-1 text-xs text-crit">Permanently blocked from calls</div>}
           {c.deletedAt && <div className="mt-1 text-xs text-slate-550">Deleted</div>}

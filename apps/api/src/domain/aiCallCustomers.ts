@@ -173,7 +173,13 @@ export async function setCustomerStage(
 
   const updated = await prisma.aiCallCustomer.update({
     where: { id },
-    data: { stage, needsReview: false, ...(stage === "DO_NOT_CALL" ? { doNotCall: true } : {}) },
+    data: {
+      stage,
+      needsReview: false,
+      ...(stage === "DO_NOT_CALL" ? { doNotCall: true } : {}),
+      // No answer retry: an admin's stage change starts the no-answer count again (e.g. Not interested → Not called).
+      ...(c.noAnswerCount > 0 ? { noAnswerCount: 0 } : {}),
+    },
   });
   await addCustomerEvent({
     customerId: id,
@@ -248,6 +254,8 @@ export async function listCustomers(q: {
   for (const r of elsewhere) if (!setIn.has(r.phone)) setIn.set(r.phone, asAiCallLanguage(r.language));
   const insight = await latestInsights(items.map((c) => c.id));
   return {
+    // No answer retry: the limit for the badge ("No answer (1/3)"); 0 = retry off.
+    noAnswerMax: aiCallsConfig.noAnswerMaxAttempts,
     items: items.map((c) => ({
       ...c,
       doNotCallSetIn: c.doNotCall ? null : (setIn.get(c.phone) ?? null),
@@ -622,6 +630,7 @@ export async function customerDetail(id: string) {
 
   return {
     customer: c,
+    noAnswerMax: aiCallsConfig.noAnswerMaxAttempts,
     calls,
     followups: followups.map((f) => ({ ...f, delivery: delivery.get(f.id) ?? null })),
     timeline,

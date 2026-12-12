@@ -741,6 +741,11 @@ model AiCallCustomer {
   // checks still see it. Restore clears both.
   archivedAt   DateTime?
   archiveReason String? @db.VarChar(16) // sent | interested | not_interested
+  // No answer retry (0057): no-answers counted from call results (no answer, busy, voicemail). Below
+  // AI_CALL_NO_ANSWER_MAX_ATTEMPTS a No answer customer stays pending for the schedule; at it, Not interested.
+  noAnswerCount Int       @default(0) @map("no_answer_count")
+  lastAttemptAt DateTime? @map("last_attempt_at") // when the last counted no-answer came in (the retry gap runs from here)
+  noAnswerLogId String?   @db.VarChar(191) @map("no_answer_log_id") // the call last counted: one call is never counted twice
 
   @@unique([activePhone, language])
   @@index([language, archivedAt])

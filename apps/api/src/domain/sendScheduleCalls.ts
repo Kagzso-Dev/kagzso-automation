@@ -8,10 +8,14 @@
 // schedule only adds, before EACH call: stop at the window's end (or when switched off) and the "already called"
 // ledger. A call already connected at the end always finishes; the calls not reached are cancelled before dialling,
 // which puts those customers back to "Not called", so the next run picks them up.
-// "Applied" = the call was placed (answered or not). No answer / busy / failed customers keep that stage and are not
-// called again by the schedule unless their stage is set back to "Not called".
+// "Applied" = the call was placed (answered or not). Busy / failed customers keep that stage and are not called again
+// by the schedule unless their stage is set back to "Not called".
+// No answer retry (AI_CALL_NO_ANSWER_MAX_ATTEMPTS, default 3; 0 = off): a "No answer" customer below the limit is
+// pending like a "Not called" one, once AI_CALL_NO_ANSWER_RETRY_GAP_HOURS (default 4) have passed since its last
+// no-answer. At the limit the call result moves it to "Not interested" (domain/aiCallCustomerSync.ts), which is never
+// picked. Same code for every call language.
 
-import type { AiCallRun, ScheduledSendRun } from "@prisma/client";
+import type { AiCallRun, Prisma, ScheduledSendRun } from "@prisma/client";
 import {
   alreadyRunMessage,
   callLanguageOfChannel,
@@ -23,7 +27,7 @@ import {
 } from "@dispatch/shared";
 import { logger } from "../logger.js";
 import { prisma } from "../prisma.js";
-import { aiCallsConfig } from "../config/aiCalls.js";
+import { aiCallsConfig, noAnswerRetry } from "../config/aiCalls.js";
 import { callsCountedTowardDailyCap } from "./aiCalls.js";
 import { syncCustomerFromLog } from "./aiCallCustomerSync.js";
 import { flowHasIdentityOpening } from "./aiAgents.js";
@@ -50,13 +54,59 @@ function languageOf(channel: string) {
   return lang;
 }
 
+/**
+ * Who is pending: "Not called", plus (No answer retry on) "No answer" below the attempt limit whose last no-answer is
+ * at least the retry gap ago. Also what the "Pending for this template" card counts.
+ */
+export function pendingStageWhere(now = new Date()): Prisma.AiCallCustomerWhereInput {
+  const retry = noAnswerRetry();
+  if (!retry.enabled) return { stage: "NOT_CALLED" };
+  return {
+    OR: [
+      { stage: "NOT_CALLED" },
+      {
+        stage: "NO_ANSWER",
+        noAnswerCount: { lt: retry.maxAttempts },
+        OR: [{ lastAttemptAt: null }, { lastAttemptAt: { lte: new Date(now.getTime() - retry.gapMs) } }],
+      },
+    ],
+  };
+}
+
 async function notCalledCustomers(channel: string) {
   return prisma.aiCallCustomer.findMany({
-    where: { deletedAt: null, archivedAt: null, language: languageOf(channel), doNotCall: false, stage: "NOT_CALLED" },
+    where: { deletedAt: null, archivedAt: null, language: languageOf(channel), doNotCall: false, ...pendingStageWhere() },
     orderBy: { createdAt: "asc" },
     take: 5000,
-    select: { id: true, customerName: true, gender: true, followUpDetail: true, phone: true },
+    select: { id: true, customerName: true, gender: true, followUpDetail: true, phone: true, stage: true, lastAttemptAt: true },
   });
+}
+
+/**
+ * No answer retry: a "sent" ledger row for a No answer customer is the call that went unanswered (placed before its
+ * last counted no-answer), so it doesn't make the customer "already called". A "sent" row newer than that is a real
+ * send and still blocks.
+ */
+function sentBeforeLastNoAnswer(row: { status: string; sentAt: Date | null; updatedAt: Date }, c: { stage: string; lastAttemptAt: Date | null }): boolean {
+  if (row.status !== "sent" || c.stage !== "NO_ANSWER" || !c.lastAttemptAt || !noAnswerRetry().enabled) return false;
+  return (row.sentAt ?? row.updatedAt).getTime() <= c.lastAttemptAt.getTime();
+}
+
+/**
+ * At dial time (scheduledCallStep), the ledger said "already sent": take the row over for this run when that send was
+ * the unanswered call of a No answer customer still below the limit. Conditional on the row as read, so of two runs
+ * racing here only one wins. True = this run may call now.
+ */
+async function reclaimForNoAnswerRetry(sched: ScheduledSendRun, customerId: string): Promise<boolean> {
+  const retry = noAnswerRetry();
+  if (!retry.enabled) return false;
+  const c = await prisma.aiCallCustomer.findUnique({ where: { id: customerId }, select: { noAnswerCount: true, lastAttemptAt: true } });
+  if (!c?.lastAttemptAt || c.noAnswerCount < 1 || c.noAnswerCount >= retry.maxAttempts) return false;
+  const { count } = await prisma.scheduledSendLedger.updateMany({
+    where: { channel: sched.channel, templateId: sched.templateId, contactId: customerId, status: "sent", sentAt: { lte: c.lastAttemptAt } },
+    data: { status: "sending", runId: sched.id, error: null },
+  });
+  return count === 1;
 }
 
 /** Not-called customers this schedule may call: never claimed, or claimed before but put back to "Not called". */
@@ -65,7 +115,7 @@ async function candidates(channel: string, templateId: string) {
   const ledger = await ledgerFor(channel, templateId, customers.map((c) => c.id));
   return customers.filter((c) => {
     const row = ledger.get(c.id);
-    return !row || row.status === "failed" || row.status === "skipped";
+    return !row || row.status === "failed" || row.status === "skipped" || sentBeforeLastNoAnswer(row, c);
   });
 }
 
@@ -266,6 +316,7 @@ export async function scheduledCallStep(run: AiCallRun): Promise<{ handled: fals
 
   const lock = await claimLedger(sched.channel, sched.templateId, link.customerId, sched.id);
   if (lock.kind === "ok") return { handled: false };
+  if (lock.kind === "already_sent" && (await reclaimForNoAnswerRetry(sched, link.customerId))) return { handled: false };
   const error =
     lock.kind === "already_sent"
       ? alreadyRunMessage(lock.sentAt, await scheduleTimezone(sched.channel))

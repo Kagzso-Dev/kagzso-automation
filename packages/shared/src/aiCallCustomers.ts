@@ -239,6 +239,35 @@ export function stageForCallResult(status: string, outcome: string | null | unde
   }
 }
 
+/* ------------------------------------------------------------------ no answer retry */
+
+/**
+ * The stage badge's text: "No answer (1/3)" while a No answer customer has counted attempts (maxAttempts = the
+ * server's AI_CALL_NO_ANSWER_MAX_ATTEMPTS, 0 = retry off). Every other case: the plain stage label.
+ */
+export function stageLabelWithAttempts(
+  stage: AiCallStage,
+  noAnswerCount: number | null | undefined,
+  maxAttempts: number | null | undefined,
+): string {
+  const label = AI_CALL_STAGE_LABELS[stage];
+  if (stage !== "NO_ANSWER" || !maxAttempts || !noAnswerCount) return label;
+  return `${label} (${Math.min(noAnswerCount, maxAttempts)}/${maxAttempts})`;
+}
+
+/**
+ * The small note under a Not interested badge that the no-answer limit set ("No answer ×3"); null otherwise. The count
+ * is reset by an answered call and by an admin's stage change, so a Not interested at the limit is the automatic one.
+ */
+export function noAnswerLimitNote(
+  stage: AiCallStage,
+  noAnswerCount: number | null | undefined,
+  maxAttempts: number | null | undefined,
+): string | null {
+  if (stage !== "NOT_INTERESTED" || !maxAttempts || (noAnswerCount ?? 0) < maxAttempts) return null;
+  return `No answer ×${noAnswerCount}`;
+}
+
 /* ------------------------------------------------------------------ follow-up rules */
 
 export type AiCallFollowupChannel = "WHATSAPP" | "CALL";
