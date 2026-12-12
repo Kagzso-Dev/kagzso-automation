@@ -11,7 +11,8 @@ false-positive and opt-out rates. Full auto sending, auto-pause and the Auto-sen
   available yet), Stop all now, the limits and the change log.
 - **WhatsApp → Interested leads** (`/interested-leads`, admins and editors): Leads, Needs review, Shadow decisions,
   All. The menu item appears once the mode is not Off. Admins send and approve; editors may also **Add to opt-out**
-  and mark a **Wrong lead**.
+  and mark a **Wrong lead**. (Now **WhatsApp follow-ups** under each Calls section. Since migration 0059 admins also
+  get **Delete**, a **Deleted** tab and an **Opt-outs** tab: see [Delete and the Opt-outs tab](#delete-and-the-opt-outs-tab-migration-0059).)
 
 ## How it works
 
@@ -440,7 +441,8 @@ Adds a number:
 
 Removes a number (removing restores nothing: dismissed leads stay dismissed, contacts are not changed back):
 
-- Admin: Remove from opt-out (logged).
+- Admin: Remove from opt-out (logged), on the lead or on the **Opt-outs** tab (migration 0059; works with no lead for
+  the number). Both log the same "unsuppressed" event with the number masked.
 - The one-time clean-up script `apps/api/scripts/il-remove-plain-no-optouts.ts`: a dry run by default, which lists
   the stop-type words found in each call; `--apply --as <admin email> --ids …` removes only the listed rows, re-checked,
   through the same logged Remove action.
@@ -560,7 +562,7 @@ ADDS:
   - Stop request on the call (switch on, and the lead has a WhatsApp number)
   - NEVER: a plain "no" to WhatsApp
 REMOVES (restores nothing):
-  - Admin: Remove from opt-out (logged)
+  - Admin: Remove from opt-out (logged), on the lead or on the Opt-outs tab (0059; no lead needed)
   - One-time clean-up script (dry run first; listed rows only; re-checked; logged)
 EFFECTS:
   - Later calls: no new lead for that number
@@ -604,3 +606,84 @@ The lists are waiting for a native speaker's review. The opt-out note records th
 request with the switch on: flagged, opt-out row, Do not call, "Call again" refused, on the do-not-call list, the admin
 undo restores the stage; and with the switch off: nothing written), then drops the database. In the normal test run
 that file is skipped.
+
+## Delete and the Opt-outs tab (migration 0059)
+
+Migration **0059_interested_leads_soft_delete** adds two nullable columns to `interested_leads`: `deletedAt` and
+`deletedByEmail`. Existing rows stay as they are (both empty). No index, no new environment variable. `down.sql` drops
+the two columns: stop the API and worker first; deleted leads become visible again. Then remove the
+`_prisma_migrations` row as its last comment says.
+
+The changes are on the shared WhatsApp follow-ups page, so they work the same on every language view:
+`/whatsapp-followups`, `/ta/whatsapp-followups`, `/hi/whatsapp-followups`, `/kn/whatsapp-followups`.
+
+### Row actions
+
+- **WhatsApp** and **Approve** stay on the row.
+- The other actions are in the row's **…** menu: Add to opt-out, Remove from opt-out (when the number is listed),
+  Wrong lead, Dismiss and Delete. Each shows only to the people and for the leads it did before. A row with no such
+  action has no menu.
+- Admins get a checkbox on each row (and one for the page) and a **Delete selected** bar. At most 50 leads at a time;
+  once 50 are ticked the other boxes are disabled.
+
+### Delete (admins only; editors don't see it and the API answers 403)
+
+- **Soft delete only.** The row is never removed: it gets `deletedAt` and `deletedByEmail`. There is no hard delete
+  and no purge.
+- The dialog shows the contact name, the masked number and the status, and says: "Hides the lead from every list. The
+  opt-out list, the WhatsApp contact and any AI call settings are not changed".
+- **Refused** when the lead has any row in this feature's send log (`interested_leads_sends`: queued, sent, delivered,
+  read, replied or failed). The reason names the latest send status, so the message history stays visible.
+- **Hidden** from Leads, Needs review, All, Shadow decisions (the list and its counters), the Needs review / New
+  counts, the false-positive counts and the page header's "has leads". Every other action on a deleted lead (send,
+  preview, approve, dismiss, opt-out, wrong lead, undo Do not call, transcript) is refused with "This lead was deleted.
+  An admin can restore it from the Deleted tab."
+- **Not changed:** the opt-out row, the WhatsApp contact and its tags, the AI Call Customer, Do not call and its
+  follow-ups. Nothing is cancelled.
+- **Still counted:** the Shadow readiness count (days and decisions toward Full auto) and the Shadow daily cap. Those
+  decisions were made. The Shadow screen and Settings say the count includes deleted leads. The opt-out rate is
+  unchanged (a lead with a message can't be deleted).
+- **The engine:** the row stays, so the same call never makes a new lead (the scan skips any call that has a lead,
+  deleted or not). The analysis step skips deleted leads. A lead deleted while "Analysing" stays so until it is
+  restored, and is analysed on the next pass after that.
+- **An opt-out still applies** to a deleted lead: if its number is added to the opt-out list, the lead is closed
+  (Dismissed) like any other.
+- **Logged** in the event log: `lead_deleted` and `lead_restored`, with who, when, the status at the time and the
+  number masked (`+91******0001`).
+
+### Deleted tab and Restore (admins)
+
+- The **Deleted** tab lists deleted leads for that language view, with who deleted them and when.
+- **Restore** brings a lead back exactly as it was (its status is not changed).
+- When the number is on the opt-out list, the page shows a warning: the lead stays Dismissed and nothing can be sent
+  to it until the number is removed from the Opt-outs tab. Removing the number does not reopen the lead by itself.
+  The restore is logged as usual.
+
+### Opt-outs tab (admins)
+
+- Lists `interested_leads_suppressions`, newest first. Shows the number **masked**, the reason (Opted out / Wrong
+  lead / Do not contact), who added it ("Automatic" when added by an opt-out reply) and when. The reason can be
+  filtered.
+- **Details** shows the full number, the note and how many leads have that number (deleted ones included).
+- **Remove from opt-out** is the same removal as on a lead, with the same "unsuppressed" log entry and the number
+  masked. It works when no lead has the number. It restores nothing.
+- The tab is the same on every language view; the list is not split by language.
+
+### API (all admin only)
+
+| Call | What it does |
+| --- | --- |
+| `POST /api/interested-leads/leads/:id/delete` | soft delete; 409 `has_sends` with the reason, 409 `already_deleted` |
+| `POST /api/interested-leads/leads/:id/restore` | `{ restored, warning, onOptOutList, lead }` |
+| `POST /api/interested-leads/leads/bulk-delete` | `{ ids }`, 1–50; one result per id |
+| `GET /api/interested-leads/leads?tab=deleted` | the Deleted tab (403 for editors) |
+| `GET /api/interested-leads/opt-outs` | masked list; `?reason=` |
+| `GET /api/interested-leads/opt-outs/:id` | one row with the full number |
+| `POST /api/interested-leads/opt-outs/:id/remove` | remove, logged as `unsuppressed` |
+
+### Checking the migration
+
+`node apps/api/scripts/il-0059-migration-check.mjs` (repo root, a local MySQL from `.env`) creates a throwaway database
+`il_mig_<random>` as it is before 0059, then runs 0059 up, down and up again. After each step it checks with
+`prisma migrate diff` that the database matches the schema exactly, and that a lead saved before 0059 survives every
+step. Then it drops the database. The connection URL is never printed.
