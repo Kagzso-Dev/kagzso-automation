@@ -32,7 +32,8 @@ false-positive and opt-out rates. Full auto sending, auto-pause and the Auto-sen
 
    **No evidence → Needs review, never sent.** To send such a lead, an admin ticks the transcript lines where the
    customer agreed in the Send dialog; at least one must be a "Customer:" line. When the AI found the customer said
-   no, nobody can send it. Since migration 0058 the exact rules for a person's confirmation are in
+   no, nobody can send it. Ticked lines also need the box "I confirm this line shows the customer agreed to
+   WhatsApp". Since migration 0058 the exact rules for a person's confirmation are in
    [Decision flow](#decision-flow-migration-0058) (figure 1, step 9).
 4. **Review first.** An interested lead with consent evidence waits under **Leads** for an admin's **Send template**.
    The send still checks that:
@@ -59,7 +60,8 @@ false-positive and opt-out rates. Full auto sending, auto-pause and the Auto-sen
    The **Shadow decisions** tab shows each verdict with the contact, field, language, template, confidence and
    reason, next to what a person did (sent, dismissed, not yet). It counts how often the two agree.
 6. **Follow.** A message a person sent is followed afterwards: sent, delivered, read, replied (a WhatsApp Inbox
-   message), failed, or opted out (a STOP-type reply — English words; the "Stop / நிறுத்து" button counts — a contact
+   message), failed, or opted out (a STOP-type reply — English, Tamil, Hindi or Kannada phrases, see
+   [STOP-type replies](#stop-type-replies); the "Stop / நிறுத்து" button counts; a bare "no" never does — a contact
    that became unsubscribed or blocked, or Meta 131050). An opt-out puts the number on the opt-out list automatically
    (Phase 2a).
 
@@ -331,10 +333,13 @@ and finds the old tags too; old tags keep the name they were written with.
 ## Decision flow (migration 0058)
 
 Commit 9aaf184, migration **0058_interested_leads_declined_industry** (four nullable columns on `interested_leads`:
-`whatsappDeclined`, `stopRequested`, `stopLine`, `statedBusiness`). Two switches, both **off** by default:
+`whatsappDeclined`, `stopRequested`, `stopLine`, `statedBusiness`). Since then, without a migration: a verified stop
+request also sets **Do not call** (switch on), STOP-type replies in **Tamil, Hindi and Kannada**, and the **confirmation
+tick** for ticked consent lines. Two switches, both **off** by default:
 
 - `INTERESTED_LEADS_STOP_AUTO_OPTOUT`: off = a verified stop request on the call is only flagged for a person; on =
-  it goes on the opt-out list automatically.
+  it goes on the opt-out list automatically **and the call's AI Call Customer is set to Do not call, which blocks AI
+  calls and "Call again" for that customer** (see step 5).
 - `INTERESTED_LEADS_OPTOUT_UNSUBSCRIBES`: on = an *Opted out* row also sets an Active or Paused WhatsApp contact to
   Unsubscribed.
 
@@ -360,10 +365,24 @@ The checks run top to bottom; the first one that answers decides.
      opt-out”." A person uses Add to opt-out.
    - **on** → the opt-out list (Opted out, the line goes in the note), lead Dismissed: "On the Interested leads opt-out
      list (Opted out)". Only if the lead has a WhatsApp number; otherwise it is only flagged.
-   - **Required step for a person:** When a lead shows "Asked not to be contacted", a person must also click "Mark Do
-     not call" on the call detail screen, because a stop request alone does not stop AI calls unless both switches are
-     on. (Voicecall Contacts → open the customer's call detail → **Mark Do not call**. It asks for confirmation and
-     can't be undone.)
+     **And** the call's AI Call Customer (the customer the call was made for, else the same number in the call
+     language's list) is set to **Do not call**, with or without a WhatsApp number: the same as a person's "Mark Do not
+     call" — stage Do not call, pending follow-ups cancelled, the number on the do-not-call list for every language
+     list, AI calls and "Call again" refused. Logged in this feature's change log and on the customer's timeline
+     ("Set automatically by Interested leads: …"). The lead shows "Do not call set on the AI Call Customer".
+     No AI Call Customer record for the call → nothing is set; the lead shows why. Already Do not call → nothing
+     changes.
+   - **Undo (admins only):** the lead's **Undo Do not call** lifts it again, only when this feature set it and nobody
+     changed that customer since (a person's edit or stage change, another Do not call, a call). The stage it had
+     before comes back (Queued / Calling come back as Not called); follow-ups that were cancelled are not restored. It
+     is logged with who and when, in the change log and on the customer's timeline. A Do not call set by a person can't
+     be undone this way.
+   - **Required step for a person:** When a lead shows "Asked not to be contacted" without "Do not call set", a person
+     must also click "Mark Do not call" on the call detail screen: with `INTERESTED_LEADS_STOP_AUTO_OPTOUT` off, or when
+     the call has no AI Call Customer record, a stop request alone does not stop AI calls. (Voicecall Contacts → open
+     the customer's call detail → **Mark Do not call**. It asks for confirmation and can't be undone there.)
+   - If a write fails (the opt-out row or the Do not call), the lead stays in Needs review, flagged, and the change log
+     says which one failed, so a person can do it by hand.
 6. **Customer interested?** No → Not interested: "The analysis did not find clear interest".
    - **Stop said, but the line isn't in the transcript** (checked here, after "interested?") → Needs review: "The AI
      heard a request not to be contacted, but its quoted line is not in the transcript: check the call". A
@@ -378,8 +397,11 @@ The checks run top to bottom; the first one that answers decides.
    were not found in the transcript".
    - **A person's confirmation:** If the AI found no consent: a person may confirm it only if WhatsApp was offered, the
      customer didn't refuse and didn't ask to stop, by ticking lines that include at least one customer line, each
-     checked word for word. If consent was found but its lines weren't: tick at least one customer line. Logged (who,
-     when) on Approve or Send.
+     checked word for word. If consent was found but its lines weren't: tick at least one customer line. **In both
+     cases** the person must also tick "I confirm this line shows the customer agreed to WhatsApp"; Approve and Send
+     stay disabled until then. The lines are saved with the lead and the change log records who ticked it, when, and
+     the lines; the lead shows "Confirmed by <person>". A screen opened before this rule gets "This page is out of
+     date: reload it, …". Logged (who, when) on Approve or Send.
 10. **Confidence at or above the threshold (default 0.85)?** Yes → moved to WhatsApp Contacts with its tag. No → stays
     New; a person clicks Approve.
 11. **Industry match.** Every lead except Not interested and Dismissed → industry match (figure 2); matching can move a
@@ -411,9 +433,9 @@ Adds a number:
 - Person (admin or editor): Add to opt-out (reason Opted out or Do not contact).
 - Person: Wrong lead (same opt-out list, reason Wrong lead; removes the "Interested" tag; counts as a false positive;
   never unsubscribes the contact).
-- After this feature's message: a STOP-type reply (English words; the "Stop / நிறுத்து" button counts), Meta's opt-out
-  error 131050, or the WhatsApp contact already Unsubscribed or Blocked.
-- Stop request on the call (switch on, and the lead has a WhatsApp number).
+- After this feature's message: a STOP-type reply (English, Tamil, Hindi or Kannada phrases; the "Stop / நிறுத்து" button counts; a bare "no" never does), Meta's opt-out error 131050, or the WhatsApp contact already
+  Unsubscribed or Blocked. The note says which phrase matched.
+- Stop request on the call (switch on, and the lead has a WhatsApp number; the switch also sets Do not call).
 - **Never:** a plain "no" to WhatsApp.
 
 Removes a number (removing restores nothing: dismissed leads stay dismissed, contacts are not changed back):
@@ -430,7 +452,8 @@ What a listed number means:
 - **AI calls:** The opt-out row itself does not affect AI calls or "Call again". But if
   `INTERESTED_LEADS_OPTOUT_UNSUBSCRIBES` is on and the number has an Active or Paused WhatsApp contact, an *Opted out*
   row sets that contact to Unsubscribed, which puts the number on the do-not-call list and blocks AI calls and "Call
-  again".
+  again". Separately, a verified stop request with `INTERESTED_LEADS_STOP_AUTO_OPTOUT` on sets the AI Call Customer to
+  Do not call (step 5), which blocks AI calls and "Call again" too.
 - **WhatsApp Contacts:** bulk and scheduled sends are not blocked, unless the contact was set to Unsubscribed (the
   switch above).
 - A call the voice agent marked Do not call never becomes a lead; that number is already on the do-not-call list.
@@ -438,7 +461,8 @@ What a listed number means:
 ### Plain-text copy
 
 ```text
-INTERESTED LEADS DECISION FLOW (migration 0058, commit 9aaf184)
+INTERESTED LEADS DECISION FLOW (migration 0058, commit 9aaf184, + stop -> Do not call, multilingual
+STOP replies, the confirmation tick)
 
 FIGURE 1 - FROM A FINISHED CALL TO A LEAD (top to bottom; the first check that answers decides)
 
@@ -465,9 +489,13 @@ FIGURE 1 - FROM A FINISHED CALL TO A LEAD (top to bottom; the first check that a
    |           on            --> OPT-OUT LIST (Opted out, line in the note), lead DISMISSED
    |                             "On the Interested leads opt-out list (Opted out)"
    |                             (only if the lead has a WhatsApp number; otherwise only flagged)
-   |         REQUIRED: when a lead shows "Asked not to be contacted", a person must also click
-   |         "Mark Do not call" on the call detail screen, because a stop request alone does not
-   |         stop AI calls unless both switches are on.
+   |                         AND Do not call on the call's AI Call Customer (blocks AI calls and
+   |                             "Call again"); no record -> nothing set, logged
+   |                             UNDO (admins): only if this feature set it and nobody changed the
+   |                             customer since; the earlier stage comes back; logged
+   |         REQUIRED: when a lead shows "Asked not to be contacted" without "Do not call set", a
+   |         person must also click "Mark Do not call" on the call detail screen: with the switch
+   |         off, or no AI Call Customer record, a stop request alone does not stop AI calls.
    | no
 <Customer interested?> --no--> NOT INTERESTED "The analysis did not find clear interest"
    | yes
@@ -488,7 +516,8 @@ FIGURE 1 - FROM A FINISHED CALL TO A LEAD (top to bottom; the first check that a
    |   A person's confirmation: if the AI found no consent, only if WhatsApp was offered, the
    |   customer didn't refuse and didn't ask to stop, by ticking lines that include at least one
    |   customer line, each checked word for word. If consent was found but its lines weren't: tick
-   |   at least one customer line. Logged (who, when) on Approve or Send.
+   |   at least one customer line. In both cases also tick "I confirm this line shows the customer
+   |   agreed to WhatsApp". Logged (who, when, the lines) on Approve or Send.
    | yes
 <Confidence at or above the threshold (default 0.85)?>
    | yes --> moved to WhatsApp Contacts with its tag
@@ -525,8 +554,9 @@ ADDS:
   - Person (admin or editor): Add to opt-out (reason Opted out or Do not contact)
   - Person: Wrong lead (same opt-out list, reason Wrong lead; removes the "Interested" tag;
     counts as a false positive; never unsubscribes the contact)
-  - After this feature's message: a STOP-type reply (English words; the "Stop / நிறுத்து" button
-    counts), Meta's opt-out error 131050, or the WhatsApp contact already Unsubscribed or Blocked
+  - After this feature's message: a STOP-type reply (English, Tamil, Hindi or Kannada phrases;
+    the "Stop / நிறுத்து" button counts; a bare "no" never does), Meta's opt-out error 131050, or
+    the WhatsApp contact already Unsubscribed or Blocked
   - Stop request on the call (switch on, and the lead has a WhatsApp number)
   - NEVER: a plain "no" to WhatsApp
 REMOVES (restores nothing):
@@ -538,13 +568,39 @@ EFFECTS:
   - AI calls: the opt-out row itself does not affect AI calls or "Call again". But if
     INTERESTED_LEADS_OPTOUT_UNSUBSCRIBES is on and the number has an Active or Paused WhatsApp
     contact, an Opted out row sets that contact to Unsubscribed, which puts the number on the
-    do-not-call list and blocks AI calls and "Call again".
+    do-not-call list and blocks AI calls and "Call again". Separately, a verified stop request
+    with INTERESTED_LEADS_STOP_AUTO_OPTOUT on sets the AI Call Customer to Do not call.
   - WhatsApp Contacts: bulk and scheduled sends not blocked unless the contact became Unsubscribed
   - A call the voice agent marked Do not call never becomes a lead; that number is already on
     the do-not-call list.
 
 SWITCHES (both off by default):
   INTERESTED_LEADS_STOP_AUTO_OPTOUT     off: a verified stop request is only flagged; on: opt-out list
+                                        + Do not call on the AI Call Customer (AI calls and
+                                        "Call again" blocked; admin undo)
   INTERESTED_LEADS_OPTOUT_UNSUBSCRIBES  on: an Opted out row sets an Active/Paused WhatsApp contact
                                         to Unsubscribed
 ```
+
+### STOP-type replies
+
+A reply after this feature's message counts as a STOP only when it is short and contains one of the phrases in
+`apps/api/src/domain/interestedLeads/optOutPhrases.ts`, as whole words (case and punctuation ignored):
+
+- **English:** the pattern that was live before, unchanged (stop, unsubscribe, opt out, stop promotions, remove me,
+  don't message / contact, no more messages). Replies up to 60 characters.
+- **Tamil, Hindi, Kannada:** one list per language in its own script (`OPT_OUT_PHRASES_TA`, `OPT_OUT_PHRASES_HI`,
+  `OPT_OUT_PHRASES_KN`), and the romanised spellings apart in `OPT_OUT_PHRASES_ROMANISED`, so any of them can be removed
+  on its own. Replies up to 80 characters.
+- **Never:** a bare "no" in any language (`PLAIN_NO_WORDS`: no, வேண்டாம், இல்லை, नहीं, नहीं चाहिए, ಬೇಡ, ಇಲ್ಲ and their
+  romanised forms). A reply that is only that is just a reply.
+
+The lists are waiting for a native speaker's review. The opt-out note records the phrase that matched and its language.
+
+### Checking it end to end
+
+`node apps/api/scripts/il-e2e-throwaway-db.mjs` (repo root, a local MySQL from `.env`) creates a throwaway database
+`il_e2e_<random>` from the schema, runs `apps/api/test/interestedLeadsStopE2E.db.test.ts` against it (a verified stop
+request with the switch on: flagged, opt-out row, Do not call, "Call again" refused, on the do-not-call list, the admin
+undo restores the stage; and with the switch off: nothing written), then drops the database. In the normal test run
+that file is skipped.
