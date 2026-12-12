@@ -269,7 +269,8 @@ describe("the fixed consent question in agent prompts", () => {
     const t = consentQuestionText("hi");
     expect(t).toContain(CONSENT_QUESTION.hi);
     expect(t).toMatch(/ONCE/);
-    expect(t).toMatch(/only to a customer who is interested/);
+    expect(t).toMatch(/As soon as the customer has shown interest/); // only when interested (reworded with the exception, 2026-12-12)
+    expect(t).toMatch(/never to a customer who said no, is not interested/);
   });
 });
 

@@ -167,6 +167,7 @@ async function stopRequestOnCall(lead: InterestedLead, line: string | null, now:
 }
 
 export const DECLINED_REASON = "Declined WhatsApp on the call";
+export const CONSENT_UNTIED_REASON = "The customer's yes is not an answer to a WhatsApp question: check the call";
 export const stopFlagReason = (line: string | null) =>
   `Asked not to be contacted on the call${line ? `: “${line}”` : ""}. Confirm it with “Add to opt-out”.`;
 
@@ -183,6 +184,7 @@ function nextStatus(a: Analysis): { status: string; reason: string | null } {
     return { status: "needs_review", reason: "The AI heard a request not to be contacted, but its quoted line is not in the transcript: check the call" };
   if (a.whatsappDeclined === true && !a.whatsappConsent) return { status: "dismissed", reason: DECLINED_REASON };
   if (!a.whatsappConsent) return { status: "needs_review", reason: "No clear WhatsApp consent on the call" };
+  if (a.consentUntied) return { status: "needs_review", reason: CONSENT_UNTIED_REASON };
   if (!hasCustomerEvidence(a.evidence)) return { status: "needs_review", reason: "No consent evidence: the AI's quoted consent lines were not found in the transcript" };
   return { status: "new", reason: null };
 }

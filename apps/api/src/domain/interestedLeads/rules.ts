@@ -206,6 +206,30 @@ export function verifyEvidence(transcript: string | null | undefined, quoted: re
 /** Evidence counts only when at least one line is the CUSTOMER's own words. */
 export const hasCustomerEvidence = (lines: readonly Pick<TranscriptLine, "speaker">[]) => lines.some((l) => l.speaker === "customer");
 
+/**
+ * "WhatsApp" as a transcript writes it: in English letters (also "whats app", "what's app", "watsapp"), or in the
+ * script of an AI call language (the fixed consent question of each language says it this way).
+ */
+const WHATSAPP_RE = /what'?s\s*-?\s*app|whatsap|watsap|வாட்ஸ|வாட்ச|व्हाट्स|वॉट्स|व्हॉट्स|वाट्स|ವಾಟ್ಸ|వాట్స|വാട്സ|વૉટ્સ|વોટ્સ|হোয়াটস|ਵਟਸ|ਵ੍ਹਟਸ|ହ୍ୱାଟସ/i;
+export const mentionsWhatsApp = (text: string) => WHATSAPP_RE.test(text.normalize("NFC"));
+
+/**
+ * Does the AI's consent evidence show a yes TO WHATSAPP? A customer line counts only when it names WhatsApp itself, or
+ * when the agent's last line before it (the question that customer turn answers) does. A "yes" to any other question
+ * (a demo, a meeting, "shall I explain") is never WhatsApp consent, whatever the AI answered.
+ */
+export function consentAnswersWhatsApp(transcript: string | null | undefined, evidence: readonly TranscriptLine[]): boolean {
+  const lines = transcriptLines(transcript);
+  return evidence.some((e) => {
+    if (e.speaker !== "customer") return false;
+    if (mentionsWhatsApp(e.text)) return true;
+    for (let i = lines.findIndex((l) => l.index === e.index) - 1; i >= 0; i--) {
+      if (lines[i]!.speaker === "agent") return mentionsWhatsApp(lines[i]!.text);
+    }
+    return false;
+  });
+}
+
 /** The lines as stored with the lead: exact transcript text, each cut to EVIDENCE_LINE_MAX. */
 export const evidenceTexts = (lines: readonly TranscriptLine[]) => lines.map((l) => l.text.slice(0, EVIDENCE_LINE_MAX));
 

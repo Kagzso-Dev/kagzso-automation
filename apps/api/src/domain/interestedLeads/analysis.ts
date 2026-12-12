@@ -12,7 +12,7 @@
 import { z } from "zod";
 import { AI_CALL_LANGUAGE_NAMES, type AiCallLanguage } from "@dispatch/shared";
 import { EVIDENCE_LINE_MAX, SNIPPET_MAX, TRANSCRIPT_MAX_CHARS } from "../../config/interestedLeads.js";
-import { allowedField, verifyEvidence, type TranscriptLine } from "./rules.js";
+import { allowedField, consentAnswersWhatsApp, hasCustomerEvidence, verifyEvidence, type TranscriptLine } from "./rules.js";
 
 export class AnalysisError extends Error {
   constructor(message: string) {
@@ -50,6 +50,11 @@ export interface Analysis {
   stopUnverified: boolean;
   /** 0058: the business the customer said they run on the call, in English, or null. Matching only. */
   statedBusiness: string | null;
+  /**
+   * The AI said consent and its customer line is in the transcript, but that line answers another question (a demo, a
+   * meeting…), not WhatsApp: no evidence is kept and a person checks (rules.consentAnswersWhatsApp).
+   */
+  consentUntied?: boolean;
 }
 
 /** Longest topic / location / budget / stated business kept (the lead's columns are 60 / 120 / 60 / 60). */
@@ -72,11 +77,12 @@ export function buildPrompt(transcript: string, fields: readonly string[], langu
     '  "interested": true only if the CUSTOMER clearly showed interest in the offer (not just politeness or questions).',
     '  "whatsapp_consent": true only if the CUSTOMER clearly agreed, on this call, to receive details on WhatsApp',
     "      (for example: the agent asked to send details on WhatsApp and the customer said yes). Otherwise false.",
+    '      A yes to any other question (a demo, a meeting, a visit, "shall I explain", "is this a good time") is NOT WhatsApp consent.',
     '  "confidence": a number from 0 to 1 — how sure you are that BOTH answers above are right.',
     `  "field": which ONE of these interest fields the customer wanted: ${list}. Copy it exactly, or null if none fits.`,
     `  "evidence": the customer's own words that show the interest (at most ${SNIPPET_MAX} characters).`,
     '  "consent_lines": the transcript lines that show the WhatsApp consent, copied EXACTLY as written, one string each',
-    "      (the agent's question and the customer's yes), at most 3. An empty list when there is no consent.",
+    "      (the agent's WhatsApp question and the customer's yes to it), at most 3. An empty list when there is no consent.",
     `  "topic": the product or topic the customer asked about, in at most ${HINT_MAX.topic} characters, as they named it`,
     '      (for example "KOT", "HMS", "billing software", "2BHK flat"), or null if none.',
     '  "location": the place the customer mentioned for it (area, city), as said, or null.',
@@ -149,13 +155,16 @@ export function parseAnalysis(raw: unknown, fields: readonly string[], transcrip
   const stopQuoted = d.stop_request === true;
   const stopVerified = stopQuoted ? verifyEvidence(transcript, d.stop_lines ?? []).find((l) => l.speaker === "customer") : undefined;
   const whatsappConsent = d.interested && d.whatsapp_consent && !stopVerified;
+  // The quoted lines must be in the transcript word for word AND the customer's yes must answer a WhatsApp question.
+  const verified = whatsappConsent ? verifyEvidence(transcript, d.consent_lines) : [];
+  const answersWhatsApp = consentAnswersWhatsApp(transcript, verified);
   return {
     interested: d.interested,
     whatsappConsent,
     confidence: Math.round(d.confidence * 1000) / 1000,
     field: allowedField(fields, d.field),
     snippet,
-    evidence: whatsappConsent ? verifyEvidence(transcript, d.consent_lines) : [],
+    evidence: answersWhatsApp ? verified : [],
     topic: hint(d.topic, HINT_MAX.topic),
     location: hint(d.location, HINT_MAX.location),
     budget: hint(d.budget, HINT_MAX.budget),
@@ -164,6 +173,7 @@ export function parseAnalysis(raw: unknown, fields: readonly string[], transcrip
     stopLine: stopVerified ? stopVerified.text.slice(0, EVIDENCE_LINE_MAX) : null,
     stopUnverified: stopQuoted && !stopVerified,
     statedBusiness: hint(d.stated_business, HINT_MAX.statedBusiness),
+    consentUntied: hasCustomerEvidence(verified) && !answersWhatsApp,
   };
 }
 

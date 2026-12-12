@@ -30,15 +30,34 @@ export const CONSENT_QUESTION: Record<AiCallLanguage, string> = {
   od: "ମୁଁ ବିବରଣୀ ହ୍ୱାଟସଆପରେ ପଠାଇବି କି?",
 };
 
-/** The prompt block that makes the agent ask the fixed question (pure). */
+/**
+ * The prompt block that makes the agent ask the fixed question (pure). It is the last block of the prompt, after the
+ * compiler's HONEST ANSWERS and WHAT YOU CAN AND CANNOT DO rules ("you cannot send anything", "never ask for contact
+ * details"), so it names itself their one exception: without that, the agent has two rules that disagree and may skip
+ * the question. It says when to ask (after interest, before any goodbye, never in the opening or to someone who is not
+ * the customer) and what to do with each kind of answer.
+ */
 export function consentQuestionText(language: AiCallLanguage): string {
   const q = CONSENT_QUESTION[language] ?? CONSENT_QUESTION.en;
   return (
     "# WHATSAPP CONSENT QUESTION (FIXED)\n\n" +
-    `When the customer has shown interest, before the call ends, ask this question ONCE, word for word: "${q}"\n\n` +
-    "* Ask it only to a customer who is interested. Never to a customer who said no, is busy or asked not to be contacted.\n" +
-    "* If they say yes, thank them briefly. Do not promise when the message will arrive.\n" +
-    "* If they say no or are unsure, accept it politely and do not ask again.\n" +
+    `Ask this question ONCE, word for word: "${q}"\n\n` +
+    "When to ask it:\n" +
+    "* As soon as the customer has shown interest in what you offer, and in any case before you say goodbye to an interested " +
+    "customer: also before a closing because of the call length, and before you ask who decides or whether someone else should join.\n" +
+    "* Never in the opening: only after you have introduced yourself and the customer has shown interest.\n" +
+    "* Never to someone who said they are not the customer, and never to a customer who said no, is not interested, is busy, " +
+    "wants to end the call or asked not to be contacted.\n\n" +
+    "This question is the one exception to HONEST ANSWERS and WHAT YOU CAN AND CANNOT DO: asking it is allowed. The rest of " +
+    "those rules stays: never say that anything was sent or when it will arrive, and never ask for a phone number, an email " +
+    "address or other contact details.\n\n" +
+    "Their answer:\n" +
+    "* Yes: thank them briefly and continue. Do not promise when the message will arrive.\n" +
+    "* No, maybe or unsure: accept it politely, do not push and do not ask again.\n" +
+    "* No answer (silence, or they talk about something else): do not repeat the question; carry on with the conversation.\n" +
+    "* They want it another way (email, another call, an explanation now): say that from this call you can only offer the " +
+    "details on WhatsApp, never ask for an email address, and answer their questions on the call. Do not ask the WhatsApp " +
+    "question again.\n" +
     "* Never say that something was already sent on WhatsApp.\n\n---\n\n"
   );
 }
