@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { BrandIcon } from "../components/automation/BrandIcons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { MessageCircle, PhoneCall, Plus, Send, Trash2, Upload } from "lucide-react";
@@ -228,6 +229,7 @@ export function ContactsPage() {
     <div>
       <PageHeader
         title="Contacts"
+        logo={<BrandIcon brand="mail" size={30} />}
         dangerAction={<SectionHardStopButton section="EMAIL" />}
         secondaryActions={[
           SHOW_AI_CALL &&

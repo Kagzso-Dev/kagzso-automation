@@ -592,19 +592,31 @@ export function Layout({ children }: { children: ReactNode }) {
 
 export function PageHeader({
   title,
+  logo,
   subtitle,
   action,
 }: {
   title: string;
+  /** A brand mark before the title (WhatsApp, Email pages). Decorative. */
+  logo?: ReactNode;
   subtitle?: ReactNode;
   action?: ReactNode;
 }) {
   return (
     <div className="mb-6 flex flex-wrap items-start justify-between gap-3">
       <div className="min-w-0">
-        <h1 className="page-title">
-          <GradientLastWord text={title} />
-        </h1>
+        {logo ? (
+          <div className="flex items-center gap-2.5">
+            <span className="flex shrink-0 items-center">{logo}</span>
+            <h1 className="page-title">
+              <GradientLastWord text={title} />
+            </h1>
+          </div>
+        ) : (
+          <h1 className="page-title">
+            <GradientLastWord text={title} />
+          </h1>
+        )}
         {subtitle ? <p className="page-subtitle">{subtitle}</p> : null}
       </div>
       {action ? <div className="flex shrink-0 flex-wrap gap-2">{action}</div> : null}

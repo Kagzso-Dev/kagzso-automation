@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { BrandIcon } from "../components/automation/BrandIcons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { Pause, Play, Plus, Send, Trash2, Upload } from "lucide-react";
@@ -334,6 +335,7 @@ export function WhatsAppContactsPage() {
     <div>
       <PageHeader
         title="WhatsApp Contacts"
+        logo={<BrandIcon brand="whatsapp" size={30} />}
         dangerAction={<SectionHardStopButton section="WHATSAPP" />}
         secondaryActions={[{ label: "Import file", icon: Upload, onClick: () => fileRef.current?.click() }]}
         primaryAction={{ label: "Add contact", icon: Plus, onClick: () => setShowAdd(true) }}

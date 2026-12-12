@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { BrandIcon } from "../components/automation/BrandIcons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { PageHeader } from "../components/Layout";
@@ -106,6 +107,7 @@ export function WhatsAppTemplatesPage() {
     <div>
       <PageHeader
         title="WhatsApp Templates"
+        logo={<BrandIcon brand="whatsapp" size={30} />}
         subtitle="Meta-approved message templates with quick-reply buttons. Create and get the template approved in WhatsApp Manager, then register its exact name and language here."
         action={
           <div className="flex flex-wrap gap-2">

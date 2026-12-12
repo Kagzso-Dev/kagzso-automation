@@ -1,4 +1,5 @@
 import { FailureHelpBox } from "../components/FailureHelpBox";
+import { BrandIcon } from "../components/automation/BrandIcons";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { BUTTON_REPLY_INTENT_LABELS, formatPhoneDisplay } from "@dispatch/shared";
@@ -93,7 +94,7 @@ export function WhatsAppInboxPage() {
   if (!isAdmin) {
     return (
       <div>
-        <PageHeader title="WhatsApp Inbox" />
+        <PageHeader title="WhatsApp Inbox" logo={<BrandIcon brand="whatsapp" size={30} />} />
         <EmptyState icon="inbox" title="Admins only">
           Customer messages and files are visible to admins only.
         </EmptyState>
@@ -107,6 +108,7 @@ export function WhatsAppInboxPage() {
     <div>
       <PageHeader
         title="WhatsApp Inbox"
+        logo={<BrandIcon brand="whatsapp" size={30} />}
         subtitle="Messages customers sent you, with their photos, videos, voice notes and documents. Reply within 24 hours of their last message."
       />
       <SectionHardStopBar section="WHATSAPP" />

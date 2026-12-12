@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { BrandIcon } from "../components/automation/BrandIcons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
@@ -124,6 +125,7 @@ export function TemplatesPage() {
     <div>
       <PageHeader
         title="Templates"
+        logo={<BrandIcon brand="mail" size={30} />}
         action={
           isAdmin ? (
             <button className="btn-primary" onClick={() => void startNew()}>
