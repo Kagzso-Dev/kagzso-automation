@@ -352,8 +352,40 @@ export type BlockCode =
   | "template_not_approved"
   | "template_changed"
   | "placeholder_missing"
+  | "mapping_unsafe"
   | "outside_window"
   | "cap_reached";
+
+/* ================================================================== mapping guard: follow-up-only templates */
+
+/**
+ * WhatsApp templates whose variables carry CONTACT-field names (the "Create in Meta" form only offers those) but MEAN
+ * industry / client / listing values. Known by their Meta template name; the "Call follow-up only" display-name marker
+ * is a second signal (for later templates), never the only one.
+ */
+export const FOLLOW_UP_ONLY_TEMPLATES: readonly string[] = ["industry_interest_v1", "client_visit_v1", "listing_share_v1"];
+export const FOLLOW_UP_ONLY_MARK = "call follow-up only";
+const CATALOG_SOURCE = /^(industry|client|listing)\./;
+
+/** True for a follow-up-only template: its Meta name is in the list, or its display name carries the marker. */
+export function isFollowUpOnlyTemplate(t: { metaTemplateName?: string | null; displayName?: string | null }): boolean {
+  return FOLLOW_UP_ONLY_TEMPLATES.includes((t.metaTemplateName ?? "").trim()) || (t.displayName ?? "").toLowerCase().includes(FOLLOW_UP_ONLY_MARK);
+}
+
+/**
+ * In a follow-up-only template, the placeholders (all but first_name) NOT filled from Industry, Client or Listing —
+ * left on a contact field (the default mapping: the customer's own name, business or phone) or not mapped at all.
+ * Empty for any other template.
+ */
+export function unsafeMappings(placeholders: readonly string[], map: Record<string, string>, followUpOnly: boolean): string[] {
+  if (!followUpOnly) return [];
+  return placeholders.filter((p) => p !== "first_name" && !CATALOG_SOURCE.test(map[p] ?? ""));
+}
+
+/** The reason shown on the copy ("Not ready") and on the send (block mapping_unsafe). */
+export function unsafeMappingText(unsafe: readonly string[]): string {
+  return `${unsafe.map((p) => `{{${p}}}`).join(", ")} must be filled from the industry, client or listing (this is a Call follow-up template), not from the customer's own details: change the mapping in Templates.`;
+}
 
 export interface Block {
   code: BlockCode;
@@ -378,6 +410,8 @@ export interface BlockInput {
   /** The source template was changed / deleted, or its header needs a parameter: the copy can't be sent. */
   copyProblem: string | null;
   missing: readonly string[];
+  /** A follow-up-only template's placeholders still filled from the customer's own details (unsafeMappings). */
+  unsafeMapping?: readonly string[];
   window: { open: boolean; opensAt: Date | null };
   sentToday: number;
   dailyCap: number;
@@ -397,6 +431,7 @@ export function followUpBlocks(i: BlockInput): Block[] {
     if (!i.approval.checked) add("template_not_approved", `Meta could not be asked whether “${i.copyName}” is approved right now (${i.approval.detail}). Try again.`);
     else if (!i.approval.approved) add("template_not_approved", `“${i.copyName}” is not approved in Meta (${i.approval.detail}).`);
     if (i.copyProblem) add("template_changed", i.copyProblem);
+    if (i.unsafeMapping?.length) add("mapping_unsafe", `“${i.copyName}”: ${unsafeMappingText(i.unsafeMapping)}`);
     if (i.missing.length) add("placeholder_missing", `No value for ${i.missing.map((m) => `{{${m}}}`).join(", ")}: pick a listing, or fill the customer's details.`);
   }
   if (!i.window.open) add("outside_window", `Outside the sending hours${i.window.opensAt ? `: next window opens ${i.window.opensAt.toISOString()}` : ""}.`);

@@ -10,6 +10,12 @@
 //     get the fixed WhatsApp consent question in their prompt ("May I send details on WhatsApp?"), on their next
 //     publish. unset / empty (default): no agent changes at all (not even its "unpublished changes" hash).
 //
+//   INTERESTED_LEADS_OPTOUT_UNSUBSCRIBES=true: when a number OPTS OUT (a STOP reply to this feature's message, Meta's
+//     opt-out error, or "Add to opt-out" with the reason Opted out), its WhatsApp contact is also set to Unsubscribed —
+//     only an Active or Paused one (Blocked stays Blocked, no contact is ever created). Unsubscribed contacts get no
+//     WhatsApp bulk or scheduled message and are on the AI-call do-not-call list. "Wrong lead" and "Do not contact"
+//     never do this. unset, empty or anything else: off (default) — only this feature's own opt-out list is written.
+//
 // The feature itself is switched in the UI (Off / Review first / Shadow / Full auto; default Off, needs migration
 // 0053). Off: no call is read, nothing is analysed and nothing is sent.
 
@@ -20,6 +26,11 @@ const ON_VALUES = ["true", "1", "yes", "on"];
 /** True only when INTERESTED_LEADS_FULL_AUTO_ENABLED says on. */
 export function isFullAutoAllowed(): boolean {
   return ON_VALUES.includes((process.env.INTERESTED_LEADS_FULL_AUTO_ENABLED ?? "").trim().toLowerCase());
+}
+
+/** True only when INTERESTED_LEADS_OPTOUT_UNSUBSCRIBES says on: an opt-out also unsubscribes the WhatsApp contact. */
+export function optOutUnsubscribesContact(): boolean {
+  return ON_VALUES.includes((process.env.INTERESTED_LEADS_OPTOUT_UNSUBSCRIBES ?? "").trim().toLowerCase());
 }
 
 /** Phase 1: Full auto sending (and its auto-pause) is not built. Phase 2 turns this on. */

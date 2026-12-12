@@ -34,7 +34,7 @@ import {
 import { copyUnusable, copyView, sourcesById, templateCheck } from "./catalog.js";
 import { followUpDeps } from "./deps.js";
 import { copiesFor, copyLite, listingsFor, suggestedOf } from "./matching.js";
-import { approvalOf, followUpBlocks, pickCopy, renderBody, resolvePlaceholders, stringList, type Block } from "./rules.js";
+import { approvalOf, followUpBlocks, isFollowUpOnlyTemplate, pickCopy, renderBody, resolvePlaceholders, stringList, unsafeMappings, type Block } from "./rules.js";
 
 /** The statuses a person may send from (a failed lead: its one retry). */
 export const SENDABLE = ["new", "needs_review", "failed"];
@@ -124,6 +124,7 @@ export async function evaluate(
   let approval = { checked: false, approved: false, detail: "no template copy" };
   let copyProblem: string | null = null;
   let duplicate = false;
+  let unsafeMapping: string[] = [];
   if (copy) {
     const check = await templateCheck(copy.sourceTemplateId, o.fresh);
     approval = { checked: check.checked, approved: check.approved, detail: check.detail };
@@ -136,7 +137,11 @@ export async function evaluate(
       });
       copy.headerType = check.headerType;
     }
-    copyProblem = copyUnusable(copy, await sourcesById([copy.sourceTemplateId]));
+    const sources = await sourcesById([copy.sourceTemplateId]);
+    copyProblem = copyUnusable(copy, sources);
+    // A follow-up-only template still filled from the customer's own details (the default mapping) is never sent.
+    const followUpOnly = isFollowUpOnlyTemplate({ metaTemplateName: copy.metaTemplateName, displayName: sources.get(copy.sourceTemplateId)?.name });
+    unsafeMapping = unsafeMappings(placeholders, map, followUpOnly);
     if (!copyProblem && copy.language !== lead.language) copyProblem = `“${copy.name}” is for ${copy.language} calls; this call was in ${lead.language}.`;
     duplicate = await alreadyReceived(lead.waPhone, copy.sourceTemplateId);
   }
@@ -161,6 +166,7 @@ export async function evaluate(
     approval,
     copyProblem,
     missing,
+    unsafeMapping,
     window: window.open ? { open: true, opensAt: null } : { open: false, opensAt: window.opensAt },
     sentToday: o.sentToday,
     dailyCap,

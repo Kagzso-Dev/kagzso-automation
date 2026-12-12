@@ -16,6 +16,7 @@
 //   POST /leads/:id/approve           ADMIN   { consentLines? } — Phase 2a: a person confirms the lead (→ WhatsApp Contacts)
 //   POST /leads/:id/opt-out           { reason?: opted_out | do_not_contact, note? } — Phase 2a: the number on the opt-out list
 //   POST /leads/:id/wrong-lead        { note? } — Phase 2a: the false-positive flag (+ the number on the list)
+//   POST /leads/:id/remove-opt-out    ADMIN   the number off the opt-out list (restores nothing; logged, number masked)
 //   GET  /contact-tags                any signed-in user: the tag labels for the WhatsApp Contacts filter
 //   GET  /shadow                      Shadow mode's "would send" decisions vs what a person did
 //   GET  /events                      ADMIN   audit log (?settings=1: mode and settings changes only)
@@ -24,7 +25,7 @@ import { Router, type NextFunction, type Request, type Response } from "express"
 import { rateLimit } from "express-rate-limit";
 import { z } from "zod";
 import { AI_CALL_LANGUAGE_NAMES } from "@dispatch/shared";
-import { MODES } from "../../config/interestedLeads.js";
+import { MODES, optOutUnsubscribesContact } from "../../config/interestedLeads.js";
 import { SHADOW_DECISIONS, type ShadowDecision } from "../../domain/interestedLeads/rules.js";
 import * as contacts from "../../domain/interestedLeads/contacts.js";
 import * as store from "../../domain/interestedLeads/store.js";
@@ -85,7 +86,14 @@ interestedLeadsRouter.get(
   "/config",
   read,
   safe(async (req, res) => {
-    res.json({ ...(await store.publicConfig()), canEdit: req.user!.role === "ADMIN", canFlag: ["ADMIN", "EDITOR"].includes(req.user!.role), languages, decisions: SHADOW_DECISIONS });
+    res.json({
+      ...(await store.publicConfig()),
+      canEdit: req.user!.role === "ADMIN",
+      canFlag: ["ADMIN", "EDITOR"].includes(req.user!.role),
+      optOutUnsubscribes: optOutUnsubscribesContact(),
+      languages,
+      decisions: SHADOW_DECISIONS,
+    });
   }),
 );
 
@@ -232,6 +240,17 @@ interestedLeadsRouter.post(
   safe(async (req, res) => {
     const b = parse(z.object({ note: z.string().trim().max(300).nullish() }), req.body ?? {});
     res.json(await contacts.markWrongLead(req.params.id, b, me(req)));
+  }),
+);
+
+// "Remove from opt-out list" (admins only): deletes this lead's number from the list. Restores nothing; a WhatsApp
+// contact the opt-out set to Unsubscribed stays so (the answer's contactNote says to change it by hand).
+interestedLeadsRouter.post(
+  "/leads/:id/remove-opt-out",
+  write,
+  admin,
+  safe(async (req, res) => {
+    res.json(await contacts.removeLeadFromOptOut(req.params.id, me(req)));
   }),
 );
 

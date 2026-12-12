@@ -149,6 +149,7 @@ export type BlockCode =
   | "template_not_approved"
   | "template_changed"
   | "placeholder_missing"
+  | "mapping_unsafe"
   | "outside_window"
   | "cap_reached";
 

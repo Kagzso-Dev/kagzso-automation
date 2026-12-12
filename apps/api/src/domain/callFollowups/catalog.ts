@@ -26,11 +26,14 @@ import {
   defaultPlaceholderMap,
   fillScope,
   industryNameProblem,
+  isFollowUpOnlyTemplate,
   LIMITS,
   photoUrlProblem,
   placeholderMapProblems,
   stringList,
   tidy,
+  unsafeMappings,
+  unsafeMappingText,
   type CopyKind,
 } from "./rules.js";
 
@@ -467,10 +470,12 @@ export function copyView(c: FollowUpTemplateCopy, sources: Map<string, Source>) 
   const placeholders = stringList(c.placeholders);
   const map = (c.placeholderMap && typeof c.placeholderMap === "object" ? c.placeholderMap : {}) as Record<string, string>;
   const problems = placeholderMapProblems(placeholders, map, fillScope(c));
+  const src = sources.get(c.sourceTemplateId);
+  const unsafe = unsafeMappings(placeholders, map, isFollowUpOnlyTemplate({ metaTemplateName: c.metaTemplateName, displayName: src?.name }));
+  if (unsafe.length) problems.push(unsafeMappingText(unsafe));
   if (c.headerType && c.headerType !== "TEXT") problems.push(`The template has a ${c.headerType} header, which the WhatsApp send path can't fill: it can't be sent.`);
   else if (c.headerType === "TEXT") problems.push("The template's header has a variable, which the WhatsApp send path can't fill: it can't be sent.");
   if (c.approvalStatus !== "approved") problems.push(c.approvalStatus === "unchecked" ? "Approval not checked yet: use Re-check status." : "Not approved in Meta.");
-  const src = sources.get(c.sourceTemplateId);
   const sourceState = sourceStateOf(c, sources);
   if (sourceState === "deleted") problems.push("The WhatsApp template it was copied from was deleted.");
   if (sourceState === "changed") problems.push("The WhatsApp template changed since it was copied: copy it again.");

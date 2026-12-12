@@ -39,6 +39,7 @@ import { FollowUpSendModal } from "../callFollowups/SendModal";
 import { TemplatesTab } from "../callFollowups/TemplatesTab";
 import { useConfirm } from "../confirm";
 import { PageHeader } from "../PageHeader";
+import { RemoveOptOutModal } from "./RemoveOptOutModal";
 import { useToast } from "../toast";
 import { Badge, EmptyState, ErrorNote, Modal, Spinner, Table, Tabs, type BadgeTone } from "../ui";
 
@@ -125,6 +126,7 @@ function LeadsTab({ tab, config, language }: { tab: Exclude<Tab, "shadow" | "tem
   const [sending, setSending] = useState<Lead | null>(null);
   const [approving, setApproving] = useState<Lead | null>(null);
   const [flagging, setFlagging] = useState<{ lead: Lead; kind: "opt-out" | "wrong-lead" } | null>(null);
+  const [unlisting, setUnlisting] = useState<Lead | null>(null);
   const qc = useQueryClient();
   const toast = useToast();
   const confirm = useConfirm();
@@ -205,6 +207,11 @@ function LeadsTab({ tab, config, language }: { tab: Exclude<Tab, "shadow" | "tem
                     Add to opt-out
                   </button>
                 ) : null}
+                {config.canEdit && l.suppressed ? (
+                  <button type="button" className="btn-ghost ml-2" onClick={() => setUnlisting(l)}>
+                    Remove from opt-out
+                  </button>
+                ) : null}
                 {config.canFlag && !l.wrongLead ? (
                   <button type="button" className="btn-ghost ml-2" onClick={() => setFlagging({ lead: l, kind: "wrong-lead" })}>
                     Wrong lead
@@ -229,7 +236,8 @@ function LeadsTab({ tab, config, language }: { tab: Exclude<Tab, "shadow" | "tem
       <Pager page={page} pageSize={pageSize} total={d.total} onPage={setPage} />
       {sending ? <SendModal lead={sending} onClose={() => setSending(null)} /> : null}
       {approving ? <ApproveModal lead={approving} onClose={() => setApproving(null)} /> : null}
-      {flagging ? <FlagModal lead={flagging.lead} kind={flagging.kind} onClose={() => setFlagging(null)} /> : null}
+      {flagging ? <FlagModal lead={flagging.lead} kind={flagging.kind} unsubscribes={!!config.optOutUnsubscribes} onClose={() => setFlagging(null)} /> : null}
+      {unlisting ? <RemoveOptOutModal lead={unlisting} onClose={() => setUnlisting(null)} /> : null}
     </div>
   );
 }
@@ -342,7 +350,7 @@ function ApproveModal({ lead, onClose }: { lead: Lead; onClose: () => void }) {
 }
 
 /** "Add to opt-out" / "Wrong lead" (admins and editors). */
-function FlagModal({ lead, kind, onClose }: { lead: Lead; kind: "opt-out" | "wrong-lead"; onClose: () => void }) {
+function FlagModal({ lead, kind, unsubscribes = false, onClose }: { lead: Lead; kind: "opt-out" | "wrong-lead"; unsubscribes?: boolean; onClose: () => void }) {
   const qc = useQueryClient();
   const toast = useToast();
   const [reason, setReason] = useState<"opted_out" | "do_not_contact">("opted_out");
@@ -365,7 +373,10 @@ function FlagModal({ lead, kind, onClose }: { lead: Lead; kind: "opt-out" | "wro
             ? "Flags the AI's mistake (it counts in the false-positive rate) and puts the number on the opt-out list. "
             : ""}
           The number ({lead.waPhone ?? lead.phone}) gets no new lead, no “Interested” tag and no message from Interested leads, in any mode. Its open leads are closed and a message still
-          waiting is cancelled. The WhatsApp contact itself is not changed or deleted.
+          waiting is cancelled.{" "}
+          {kind === "opt-out" && reason === "opted_out" && unsubscribes
+            ? "Its WhatsApp contact is also set to Unsubscribed (if Active or Paused), so it gets no WhatsApp bulk or scheduled message and no AI call."
+            : "The WhatsApp contact itself is not changed or deleted."}
         </p>
         {kind === "opt-out" ? (
           <div>

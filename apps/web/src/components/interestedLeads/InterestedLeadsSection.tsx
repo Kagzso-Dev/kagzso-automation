@@ -80,7 +80,14 @@ function toBody(f: Form) {
   };
 }
 
-const EVENT_LABEL: Record<string, string> = { mode_changed: "Mode", setting_changed: "Setting", kill_switch: "Stop all now", shadow_overridden: "Shadow override" };
+const EVENT_LABEL: Record<string, string> = {
+  mode_changed: "Mode",
+  setting_changed: "Setting",
+  kill_switch: "Stop all now",
+  shadow_overridden: "Shadow override",
+  contact_unsubscribed: "Contact unsubscribed",
+  unsuppressed: "Removed from opt-out list",
+};
 
 export function InterestedLeadsSection({ isAdmin }: { isAdmin: boolean }) {
   if (!isAdmin) return null;

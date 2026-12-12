@@ -42,6 +42,8 @@ export interface InterestedLeadsConfig {
   canEdit: boolean;
   /** Phase 2a: "Add to opt-out" and "Wrong lead" (admins and editors). */
   canFlag?: boolean;
+  /** INTERESTED_LEADS_OPTOUT_UNSUBSCRIBES: an opt-out also sets the WhatsApp contact to Unsubscribed. */
+  optOutUnsubscribes?: boolean;
   languages: { code: string; name: string }[];
   decisions: ShadowDecision[];
 }
@@ -195,6 +197,13 @@ export interface Lead {
 }
 
 export type SuppressionReason = "opted_out" | "wrong_lead" | "do_not_contact";
+/** POST /leads/:id/remove-opt-out (admins). contactNote: the WhatsApp contact stays Unsubscribed — set it back by hand. */
+export interface RemoveOptOutResult {
+  removed: true;
+  phone: string;
+  reason: SuppressionReason;
+  contactNote: string | null;
+}
 export const SUPPRESSION_LABEL: Record<SuppressionReason, string> = { opted_out: "Opted out", wrong_lead: "Wrong lead", do_not_contact: "Do not contact" };
 
 /** A tag on a WhatsApp contact (Interested leads, migration 0054). */

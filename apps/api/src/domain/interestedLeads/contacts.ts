@@ -15,6 +15,8 @@
 // message still waiting in the queue, and removes its "Interested" tag. Nothing here sends a message.
 
 import type { InterestedLead, Prisma } from "@prisma/client";
+import { maskPhone } from "@dispatch/shared";
+import { optOutUnsubscribesContact } from "../../config/interestedLeads.js";
 import { logger } from "../../logger.js";
 import { prisma } from "../../prisma.js";
 import { deps } from "./deps.js";
@@ -50,7 +52,8 @@ export const suppressionText = (reason: SuppressionReason) => `On the Interested
 /**
  * Put a number on the list (a number is listed once: the first reason stays) and apply it: open leads of that number
  * dismissed, its waiting message cancelled, its "Interested" tag removed, and — for an opt-out — its sent lead's result
- * set to opted out. Returns whether it was newly added.
+ * set to opted out. Returns whether it was newly added. With INTERESTED_LEADS_OPTOUT_UNSUBSCRIBES on, an OPT-OUT (only that
+ * reason) also unsubscribes the number's Active / Paused WhatsApp contact (unsubscribeContactOnOptOut).
  */
 export async function suppressNumber(
   input: { phone: string; reason: SuppressionReason; leadId?: string | null; note?: string | null; actor: Actor | null },
@@ -58,16 +61,20 @@ export async function suppressNumber(
 ): Promise<{ added: boolean; reason: SuppressionReason }> {
   let added = true;
   let reason = input.reason;
+  let rowId: string | null = null;
   try {
-    await prisma.interestedLeadSuppression.create({
+    const row = await prisma.interestedLeadSuppression.create({
       data: { phone: input.phone, reason: input.reason, leadId: input.leadId ?? null, note: input.note?.slice(0, 300) || null, addedByEmail: input.actor?.email ?? null, addedAt: now },
     });
+    rowId = row.id;
   } catch (err) {
     if ((err as { code?: string })?.code !== "P2002") throw err;
     added = false;
     reason = (await suppressionOf(input.phone))?.reason ?? input.reason;
+    rowId = (await prisma.interestedLeadSuppression.findUnique({ where: { phone: input.phone }, select: { id: true } }))?.id ?? null;
   }
   await applySuppression(input.phone, reason, now);
+  if (input.reason === "opted_out" && optOutUnsubscribesContact()) await unsubscribeContactOnOptOut(input.phone, rowId, input.leadId ?? null, input.actor);
   if (added) {
     await logEvent({
       type: "suppressed",
@@ -78,6 +85,64 @@ export async function suppressNumber(
     });
   }
   return { added, reason };
+}
+
+/** Contact statuses an opt-out may change to UNSUBSCRIBED; BLOCKED (and UNSUBSCRIBED itself) stay as they are. */
+const UNSUBSCRIBABLE = ["ACTIVE", "PAUSED"];
+/** The change-log type that marks "this opt-out unsubscribed the WhatsApp contact" (its detail names the opt-out row). */
+export const CONTACT_UNSUBSCRIBED_EVENT = "contact_unsubscribed";
+
+/**
+ * INTERESTED_LEADS_OPTOUT_UNSUBSCRIBES: the opted-out number's WhatsApp contact → UNSUBSCRIBED, when it exists and is
+ * Active or Paused. Never creates a contact, never touches another status. Logged with the opt-out row's id, so
+ * "Remove from opt-out list" can tell the person it stays Unsubscribed. NEVER throws: the opt-out itself is already saved.
+ */
+async function unsubscribeContactOnOptOut(phone: string, rowId: string | null, leadId: string | null, actor: Actor | null): Promise<void> {
+  try {
+    const contact = await prisma.whatsAppContact.findUnique({ where: { phone }, select: { id: true, status: true } });
+    if (!contact || !UNSUBSCRIBABLE.includes(contact.status)) return;
+    const { count } = await prisma.whatsAppContact.updateMany({ where: { id: contact.id, status: { in: UNSUBSCRIBABLE as ("ACTIVE" | "PAUSED")[] } }, data: { status: "UNSUBSCRIBED" } });
+    if (!count) return;
+    await logEvent({
+      type: CONTACT_UNSUBSCRIBED_EVENT,
+      leadId,
+      oldValue: contact.status,
+      newValue: "UNSUBSCRIBED",
+      detail: `WhatsApp contact ${maskPhone(phone)} set to Unsubscribed after the opt-out (INTERESTED_LEADS_OPTOUT_UNSUBSCRIBES); opt-out row ${rowId ?? "?"}`,
+      actor,
+    });
+  } catch (err) {
+    logger.warn({ err, phone: maskPhone(phone) }, "interested leads: the opt-out could not unsubscribe the WhatsApp contact");
+  }
+}
+
+/**
+ * "Remove from opt-out list" (admins): deletes this lead's number from the list. Restores NOTHING — leads stay as they
+ * are, no tag comes back, no message is sent. A WhatsApp contact the opt-out set to Unsubscribed stays Unsubscribed (the
+ * answer says so: set it back by hand in WhatsApp Contacts). Logged with the number masked.
+ */
+export async function removeLeadFromOptOut(leadId: string, actor: Actor) {
+  const lead = await leadOrThrow(leadId);
+  const phone = suppressionKey(lead);
+  const row = phone ? await prisma.interestedLeadSuppression.findUnique({ where: { phone } }) : null;
+  if (!phone || !row) throw new InterestedLeadsError(404, "This number is not on the opt-out list.");
+  await prisma.interestedLeadSuppression.delete({ where: { id: row.id } });
+  const unsubscribedByOptOut = await prisma.interestedLeadEvent.findFirst({ where: { type: CONTACT_UNSUBSCRIBED_EVENT, detail: { contains: row.id } }, select: { id: true } });
+  const contact = unsubscribedByOptOut ? await prisma.whatsAppContact.findUnique({ where: { phone }, select: { status: true } }) : null;
+  const contactNote =
+    contact?.status === "UNSUBSCRIBED"
+      ? "The WhatsApp contact was set to Unsubscribed when this number opted out, and it stays Unsubscribed. If the customer agrees to messages again, set it back by hand in WhatsApp Contacts."
+      : null;
+  const reason = row.reason as SuppressionReason;
+  await logEvent({
+    type: "unsuppressed",
+    leadId,
+    oldValue: reason,
+    newValue: maskPhone(phone),
+    detail: `${maskPhone(phone)} removed from the opt-out list (was ${SUPPRESSION_LABEL[reason] ?? reason}); nothing restored${contactNote ? "; the WhatsApp contact stays Unsubscribed" : ""}`,
+    actor,
+  });
+  return { removed: true, phone: maskPhone(phone), reason, contactNote };
 }
 
 async function applySuppression(phone: string, reason: SuppressionReason, now: Date): Promise<void> {
