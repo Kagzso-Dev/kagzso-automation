@@ -4,7 +4,7 @@
 // started from an uploaded file), and never throws: a problem here is logged
 // and must not disturb the call run itself.
 //
-// No answer retry (AI_CALL_NO_ANSWER_MAX_ATTEMPTS, 0 = off): every result whose stage is No answer (no answer, busy,
+// No answer retry (Settings, else AI_CALL_NO_ANSWER_MAX_ATTEMPTS; 0 = off): every result whose stage is No answer (no answer, busy,
 // voicemail) is counted once per call; at the limit the customer becomes Not interested ("No answer after N
 // attempts"). Shared by every call language: nothing here depends on the language.
 
@@ -12,7 +12,7 @@ import type { AiCallCustomer, AiCallCustomerStage } from "@prisma/client";
 import { DEFAULT_AI_CALL_LANGUAGE, knownBusiness, maskPhone, stageForCallResult, type AiCallLanguage } from "@dispatch/shared";
 import { prisma } from "../prisma.js";
 import { logger } from "../logger.js";
-import { noAnswerRetry } from "../config/aiCalls.js";
+import { getNoAnswerRetry } from "./aiCallNoAnswerRetry.js";
 import { addCustomerEvent, cancelPendingFollowups, createFollowupDrafts } from "./aiCallFollowups.js";
 import { archiveCallCustomerForStage } from "./contactArchive.js";
 
@@ -174,7 +174,7 @@ export function syncCustomerFromLog(logId: string): Promise<void> {
     if (customer.lastCallLogId && customer.lastCallLogId !== logId) return;
     if (prev && !customer.needsReview && customer.stage !== "CALLING") return;
 
-    const retry = noAnswerRetry();
+    const retry = await getNoAnswerRetry(); // Settings → No answer retry, else .env
     let updated: AiCallCustomer;
     if (retry.enabled && stage === "NO_ANSWER") {
       // No answer retry: count it and set the stage in one update (No answer below the limit, Not interested at it).

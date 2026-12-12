@@ -1,6 +1,7 @@
 import { Router } from "express";
 import {
   aiAgentInstructionsSettingInput,
+  aiCallNoAnswerRetryInput,
   allowedDomainInput,
   brandingInput,
   brandingResetQuery,
@@ -33,6 +34,7 @@ import { isSmtpSettingsEnabled } from "../../config/smtpSettings.js";
 import { isAutomationCredentialSettingsEnabled } from "../../config/automation.js";
 import { isFailureHelpEnabled } from "../../config/failureHelp.js";
 import { getFailureHelpState, setFailureHelpShown } from "../../domain/failureHelpSetting.js";
+import { getNoAnswerRetryView, resetNoAnswerRetry, setNoAnswerRetry } from "../../domain/aiCallNoAnswerRetry.js";
 import { z } from "zod";
 import {
   automationCredentialsInput,
@@ -119,6 +121,34 @@ settingsRouter.put(
     const saved = await setAiAgentInstructionsMax(maxChars);
     logger.info({ from, to: saved, by: req.user!.email }, "ai agent instructions limit changed");
     res.json({ maxChars: saved });
+  }),
+);
+
+// AI calls → No answer retry (every call language): attempts before Not interested (0 = off) and hours between
+// attempts. Saved in the Setting table; nothing saved = the .env values. Applies at once (API and worker), no restart.
+// Lowering the limit moves the No answer customers already at or past it to Not interested (the response says how many).
+settingsRouter.get(
+  "/ai-call-no-answer-retry",
+  wrap(async (_req, res) => {
+    res.json(await getNoAnswerRetryView());
+  }),
+);
+
+settingsRouter.put(
+  "/ai-call-no-answer-retry",
+  requireRole("ADMIN"),
+  wrap(async (req, res) => {
+    const input = aiCallNoAnswerRetryInput.parse(req.body);
+    res.json(await setNoAnswerRetry(input, req.user!.email));
+  }),
+);
+
+// Back to the .env values.
+settingsRouter.delete(
+  "/ai-call-no-answer-retry",
+  requireRole("ADMIN"),
+  wrap(async (req, res) => {
+    res.json(await resetNoAnswerRetry(req.user!.email));
   }),
 );
 

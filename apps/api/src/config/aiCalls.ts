@@ -61,10 +61,12 @@ export const aiCallsConfig = {
     .filter((n) => /^\+[1-9]\d{7,14}$/.test(n)),
 } as const;
 
-/** No answer retry settings; enabled = false when AI_CALL_NO_ANSWER_MAX_ATTEMPTS is 0. */
-export function noAnswerRetry(): { enabled: boolean; maxAttempts: number; gapMs: number } {
-  const maxAttempts = aiCallsConfig.noAnswerMaxAttempts;
-  return { enabled: maxAttempts > 0, maxAttempts, gapMs: aiCallsConfig.noAnswerRetryGapHours * 3_600_000 };
+/**
+ * No answer retry from .env only. The values in use come from domain/aiCallNoAnswerRetry.ts (Settings first, these as
+ * the fallback).
+ */
+export function noAnswerRetryFromEnv(): { maxAttempts: number; gapHours: number } {
+  return { maxAttempts: aiCallsConfig.noAnswerMaxAttempts, gapHours: aiCallsConfig.noAnswerRetryGapHours };
 }
 
 /** Both flags: AI calls on and the Call Flows editor on. */

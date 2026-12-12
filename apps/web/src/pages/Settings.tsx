@@ -21,6 +21,7 @@ import { SendingDomainModeSection } from "../components/SendingDomainModeSection
 import { SmtpSettingsSection } from "../components/SmtpSettingsSection";
 import { AutomationCredentialsSection } from "../components/AutomationCredentialsSection";
 import { FailureHelpSection } from "../components/FailureHelpSection";
+import { AiCallNoAnswerRetrySection } from "../components/AiCallNoAnswerRetrySection";
 import { GoogleAdsCredentialsSection } from "../components/GoogleAdsCredentialsSection";
 import { InterestedLeadsSection } from "../components/interestedLeads/InterestedLeadsSection";
 import { useSendingDomains } from "../lib/sendingDomains";
@@ -211,6 +212,8 @@ export function SettingsPage() {
       {isAdmin && <VoiceResponseTuningSection />}
 
       {isAdmin && <AiAgentInstructionsSection />}
+
+      {isAdmin && <AiCallNoAnswerRetrySection />}
 
       {isAdmin && <CallRecordingsSection />}
 

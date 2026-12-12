@@ -149,6 +149,7 @@ const { applyVoiceUpdate } = await import("../src/domain/aiCalls.js");
 const { aiCallsConfig } = await import("../src/config/aiCalls.js");
 const { callScheduleAdapter, scheduledCallStep, SCHEDULE_CREATOR } = await import("../src/domain/sendScheduleCalls.js");
 const { stageLabelWithAttempts, noAnswerLimitNote } = await import("@dispatch/shared");
+const setting = await import("../src/domain/aiCallNoAnswerRetry.js");
 
 const ADMIN = "admin@test";
 const HOUR = 3_600_000;
@@ -358,5 +359,61 @@ describe("the scheduled run, before each call", () => {
     expect(out.handled).toBe(true);
     expect(T("aiCallLog").find((r) => r.id === l.id)!.status).toBe("CANCELLED");
     expect(cust(c.id)).toMatchObject({ stage: "NO_ANSWER", noAnswerCount: 1 });
+  });
+});
+
+describe("Settings → No answer retry (overrides .env, applies at once)", () => {
+  it("nothing saved = the .env values; saved values win, with no restart", async () => {
+    expect(await setting.getNoAnswerRetry()).toMatchObject({ maxAttempts: 3, gapHours: 4, source: "env", enabled: true });
+    await setting.setNoAnswerRetry({ maxAttempts: 5, gapHours: 1 }, ADMIN);
+    expect(await setting.getNoAnswerRetry()).toMatchObject({ maxAttempts: 5, gapHours: 1, gapMs: HOUR, source: "settings" });
+    // The call-result handler and the schedule read it on the next use.
+    const c = await newCustomer("ta");
+    for (let i = 0; i < 3; i++) await callWith(c.id, { status: "no_answer" });
+    expect(cust(c.id)).toMatchObject({ stage: "NO_ANSWER", noAnswerCount: 3 }); // 3 < 5: still retried
+    cust(c.id).lastAttemptAt = new Date(Date.now() - 2 * HOUR);
+    expect(await pendingFor("calls-ta")).toBe(1); // 1 h gap
+    expect((await customers.listCustomers({ language: "ta", page: 1, pageSize: 25 })).noAnswerMax).toBe(5);
+  });
+
+  it("0 attempts in Settings = off, even when .env says 3; nobody is moved", async () => {
+    const c = await newCustomer("en");
+    Object.assign(cust(c.id), { stage: "NO_ANSWER", noAnswerCount: 2, lastAttemptAt: new Date(Date.now() - 9 * HOUR) });
+    const out = await setting.setNoAnswerRetry({ maxAttempts: 0, gapHours: 4 }, ADMIN);
+    expect(out).toMatchObject({ maxAttempts: 0, moved: 0 });
+    expect(cust(c.id).stage).toBe("NO_ANSWER");
+    expect(await pendingFor("calls-en")).toBe(0);
+    const l = await callWith((await newCustomer("en")).id, { status: "no_answer" });
+    expect(cust(T("aiCallCustomerCall").find((r) => r.logId === l.id)!.customerId).noAnswerCount).toBe(0);
+  });
+
+  it("lowering the limit closes the No answer customers already at or past it (and only them)", async () => {
+    const two = await newCustomer("en");
+    Object.assign(cust(two.id), { stage: "NO_ANSWER", noAnswerCount: 2 });
+    const one = await newCustomer("ta");
+    Object.assign(cust(one.id), { stage: "NO_ANSWER", noAnswerCount: 1 });
+    const answered = await newCustomer("en");
+    Object.assign(cust(answered.id), { stage: "INTERESTED", noAnswerCount: 2 });
+    expect((await setting.getNoAnswerRetryView()).noAnswerByCount).toEqual({ "1": 1, "2": 1 });
+
+    const out = await setting.setNoAnswerRetry({ maxAttempts: 2, gapHours: 4 }, ADMIN);
+    expect(out.moved).toBe(1);
+    expect(cust(two.id)).toMatchObject({ stage: "NOT_INTERESTED", needsReview: false });
+    expect(events(two.id, "no_answer_limit")[0]).toMatchObject({ detail: "No answer after 2 attempts (limit changed in Settings)", actorEmail: ADMIN });
+    expect(cust(one.id).stage).toBe("NO_ANSWER");
+    expect(cust(answered.id).stage).toBe("INTERESTED");
+    // Raising it again moves nobody back (an admin changes the stage for that).
+    expect((await setting.setNoAnswerRetry({ maxAttempts: 4, gapHours: 4 }, ADMIN)).moved).toBe(0);
+  });
+
+  it("'Use .env values' removes the saved values", async () => {
+    await setting.setNoAnswerRetry({ maxAttempts: 6, gapHours: 2 }, ADMIN);
+    const out = await setting.resetNoAnswerRetry(ADMIN);
+    expect(out).toMatchObject({ maxAttempts: 3, gapHours: 4, source: "env", env: { maxAttempts: 3, gapHours: 4 } });
+  });
+
+  it("a stored value that is unreadable or out of shape falls back to .env", async () => {
+    T("setting").push({ key: setting.NO_ANSWER_RETRY_KEY, value: { maxAttempts: "lots" } });
+    expect(await setting.getNoAnswerRetry()).toMatchObject({ maxAttempts: 3, source: "env" });
   });
 });

@@ -26,6 +26,7 @@ import { aiCallsConfig } from "../config/aiCalls.js";
 import { loadDoNotCallPhones } from "./aiCalls.js";
 import { asAiCallLanguage, listAiCallLanguages } from "./aiCallLanguages.js";
 import { storedInsights } from "./aiCallInsights.js";
+import { getNoAnswerRetry } from "./aiCallNoAnswerRetry.js";
 import { addCustomerEvent, cancelPendingFollowups, createFollowupDrafts, deliveryFor, POSITIVE_CANCEL_REASON } from "./aiCallFollowups.js";
 
 export class CustomerError extends Error {
@@ -255,7 +256,7 @@ export async function listCustomers(q: {
   const insight = await latestInsights(items.map((c) => c.id));
   return {
     // No answer retry: the limit for the badge ("No answer (1/3)"); 0 = retry off.
-    noAnswerMax: aiCallsConfig.noAnswerMaxAttempts,
+    noAnswerMax: (await getNoAnswerRetry()).maxAttempts,
     items: items.map((c) => ({
       ...c,
       doNotCallSetIn: c.doNotCall ? null : (setIn.get(c.phone) ?? null),
@@ -630,7 +631,7 @@ export async function customerDetail(id: string) {
 
   return {
     customer: c,
-    noAnswerMax: aiCallsConfig.noAnswerMaxAttempts,
+    noAnswerMax: (await getNoAnswerRetry()).maxAttempts,
     calls,
     followups: followups.map((f) => ({ ...f, delivery: delivery.get(f.id) ?? null })),
     timeline,

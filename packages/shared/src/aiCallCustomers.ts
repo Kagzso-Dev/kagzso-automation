@@ -241,6 +241,49 @@ export function stageForCallResult(status: string, outcome: string | null | unde
 
 /* ------------------------------------------------------------------ no answer retry */
 
+/** Bounds of Settings → No answer retry (the same as the .env values' clamp). 0 attempts = off. */
+export const AI_CALL_NO_ANSWER_LIMITS = {
+  maxAttempts: { min: 0, max: 20 },
+  gapHours: { min: 0, max: 720 },
+} as const;
+
+const NO_ANSWER_ATTEMPTS_RULE = `Attempts must be a whole number from ${AI_CALL_NO_ANSWER_LIMITS.maxAttempts.min} to ${AI_CALL_NO_ANSWER_LIMITS.maxAttempts.max} (0 = off)`;
+const NO_ANSWER_GAP_RULE = `Hours must be a whole number from ${AI_CALL_NO_ANSWER_LIMITS.gapHours.min} to ${AI_CALL_NO_ANSWER_LIMITS.gapHours.max}`;
+
+/** PUT /api/settings/ai-call-no-answer-retry */
+export const aiCallNoAnswerRetryInput = z
+  .object({
+    maxAttempts: z
+      .number({ invalid_type_error: NO_ANSWER_ATTEMPTS_RULE, required_error: NO_ANSWER_ATTEMPTS_RULE })
+      .int(NO_ANSWER_ATTEMPTS_RULE)
+      .min(AI_CALL_NO_ANSWER_LIMITS.maxAttempts.min, NO_ANSWER_ATTEMPTS_RULE)
+      .max(AI_CALL_NO_ANSWER_LIMITS.maxAttempts.max, NO_ANSWER_ATTEMPTS_RULE),
+    gapHours: z
+      .number({ invalid_type_error: NO_ANSWER_GAP_RULE, required_error: NO_ANSWER_GAP_RULE })
+      .int(NO_ANSWER_GAP_RULE)
+      .min(AI_CALL_NO_ANSWER_LIMITS.gapHours.min, NO_ANSWER_GAP_RULE)
+      .max(AI_CALL_NO_ANSWER_LIMITS.gapHours.max, NO_ANSWER_GAP_RULE),
+  })
+  .strict();
+export type AiCallNoAnswerRetryInput = z.infer<typeof aiCallNoAnswerRetryInput>;
+
+/** GET /api/settings/ai-call-no-answer-retry */
+export interface AiCallNoAnswerRetryView {
+  maxAttempts: number;
+  gapHours: number;
+  /** "settings" = saved in Settings; "env" = nothing saved, the .env values apply. */
+  source: "settings" | "env";
+  env: { maxAttempts: number; gapHours: number };
+  /** No answer customers (every language, live, callable) by counted attempts: { "1": 12, "2": 4 }. */
+  noAnswerByCount: Record<string, number>;
+}
+
+/** How many No answer customers a new, lower limit would move to Not interested (0 = off moves nobody). */
+export function noAnswerMovedByLimit(noAnswerByCount: Record<string, number>, newMax: number): number {
+  if (newMax <= 0) return 0;
+  return Object.entries(noAnswerByCount).reduce((sum, [count, n]) => (Number(count) >= newMax ? sum + n : sum), 0);
+}
+
 /**
  * The stage badge's text: "No answer (1/3)" while a No answer customer has counted attempts (maxAttempts = the
  * server's AI_CALL_NO_ANSWER_MAX_ATTEMPTS, 0 = retry off). Every other case: the plain stage label.
