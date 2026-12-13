@@ -6,7 +6,9 @@ With the switch on (and CALL_LANGUAGE=ta), call_service.start_outbound_call:
     (Nila) in its place;
   - builds the call's prompt from the agent's own parts of its compiled flow (agent_prompt): its name, company,
     objective and the admin's instructions. No block of the flow is read: not the greeting / main script / questions /
-    objection handling / closing / tone / rules blocks the compiler took from the built-in executive flow, nor its facts;
+    objection handling / closing / tone / rules blocks the compiler took from the built-in executive flow, nor its facts.
+    One exception (2026-12-12): Dispatch's WhatsApp consent question block (id whatsapp_consent, Interested leads), word
+    for word after the instructions, when the agent was published with it;
   - takes the fixed lines from the agent (autonomous.lines), else LINE_DEFAULTS: never the flow's silence lines.
 The compiled flow itself is untouched (it stays the transport and the agent row's stored copy).
 
@@ -93,6 +95,9 @@ REPUBLISH_EN = ("This AI agent was published before the current compiler - publi
 # The compiler's agent block (aiAgentCompile.agentBlock): the objective is the text between these two.
 _OBJECTIVE_RE = re.compile(r"\*\*Calling objective:\*\* (.*?)\n\nYou are having a real conversation\.", re.S)
 _INSTRUCTION_BLOCK_RE = re.compile(r"^ai_instructions(?:_\d+)?$")
+# Dispatch's fixed WhatsApp consent question (Interested leads, INTERESTED_LEADS_CONSENT_QUESTION): compiled last,
+# already in the agent's language. Only a flow published with it has it.
+CONSENT_BLOCK_ID = "whatsapp_consent"
 
 
 def enabled(cfg: Settings) -> bool:
@@ -132,6 +137,12 @@ def _instructions(flow: CallFlow) -> str:
     return "\n".join(lines).strip()
 
 
+def _consent_question(flow: CallFlow) -> str:
+    """The consent question block's text, word for word without its closing --- separator; "" when there is none."""
+    text = next((b.text for b in flow.blocks if isinstance(b, TextBlock) and b.id == CONSENT_BLOCK_ID), "").strip()
+    return text[:-3].rstrip() if text.endswith("---") else text
+
+
 def agent_prompt(flow: CallFlow) -> str:
     """The agent's own prompt: who it is, for whom, its objective and its instructions. Raises ValueError when the
     flow doesn't have them as the current compiler writes them."""
@@ -149,6 +160,8 @@ def agent_prompt(flow: CallFlow) -> str:
     )
     if instructions := _instructions(flow):
         text += "\n# AI CONVERSATION INSTRUCTIONS (FROM THE ADMIN)\n\n" + instructions + "\n"
+    if consent := _consent_question(flow):  # last, as Dispatch compiles it; without it the prompt is as before
+        text += "\n" + consent + "\n"
     return text
 
 

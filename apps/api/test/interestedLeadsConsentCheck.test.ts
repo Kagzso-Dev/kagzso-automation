@@ -162,6 +162,12 @@ describe("2. placement and wording", () => {
     expect(consentBlock(flow)!.text).toMatch(/exception/i);
     expect(consentBlock(flow)!.text).toMatch(/HONEST ANSWERS|WHAT YOU CAN AND CANNOT DO/);
   });
+
+  it("the voice backend's agent-only test fixture is this wording, en and ta (tamil_agent_only.agent_prompt keeps the block)", async () => {
+    const { consentQuestionText } = await import("../src/domain/interestedLeads/consentQuestion.js");
+    const fixture = JSON.parse(readFileSync(fileURLToPath(new URL("kagzso-voice-backend-english/tests/fixtures/consent_block.json", root)), "utf8"));
+    expect(fixture).toEqual({ en: consentQuestionText("en"), ta: consentQuestionText("ta") });
+  });
 });
 
 /* ================================================================== 3 + 4. capture through the real engine */
