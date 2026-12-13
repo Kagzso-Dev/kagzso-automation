@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
+import { Prisma } from "@prisma/client";
 import {
   createWhatsAppContactInput,
   createWhatsAppTemplateInput,
@@ -7,7 +8,9 @@ import {
   listWhatsAppContactsQuery,
   listWhatsAppInboundQuery,
   sendBatchHistoryQuery,
+  parseTemplateLocation,
   sendWhatsAppBulkInput,
+  templateLocationInput,
   updateWhatsAppContactInput,
   updateWhatsAppTemplateInput,
   whatsAppCredentialsInput,
@@ -20,7 +23,8 @@ import {
   setWhatsAppCredentials,
 } from "../../domain/whatsappCredentials.js";
 import { getPhoneNumberInfo } from "../../services/whatsapp.js";
-import { getTemplateVerification } from "../../domain/whatsappTemplateVerify.js";
+import { detectMetaHeaderType, getTemplateVerification } from "../../domain/whatsappTemplateVerify.js";
+import { isLocationTemplate, LOCATION_MISSING } from "../../domain/whatsappTemplateLocation.js";
 import { restoreWhatsAppContact } from "../../domain/contactArchive.js";
 import { getArchivedTemplateIds, setTemplateArchived } from "../../domain/whatsappTemplateArchive.js";
 import { getHeaderMediaMap, headerKindForFormat } from "../../domain/whatsappTemplateHeader.js";
@@ -384,7 +388,10 @@ whatsappRouter.post(
   requireRole("ADMIN"), // editors: view only
   wrap(async (req, res) => {
     const body = createWhatsAppTemplateInput.parse(req.body);
-    res.status(201).json(await prisma.whatsAppTemplate.create({ data: body }));
+    // Register existing: the header type (e.g. LOCATION) is read from Meta's template. Meta unreachable / no such
+    // template: stored as none, exactly as before; Sync from Meta or the next edit fills it in.
+    const detected = await detectMetaHeaderType(body.providerTemplateName, body.languageCode);
+    res.status(201).json(await prisma.whatsAppTemplate.create({ data: { ...body, ...detected } }));
   }),
 );
 
@@ -414,7 +421,47 @@ whatsappRouter.put(
   wrap(async (req, res) => {
     const { id } = idParam.parse(req.params);
     const body = updateWhatsAppTemplateInput.parse(req.body);
-    res.json(await prisma.whatsAppTemplate.update({ where: { id }, data: body }));
+    // The Meta name / language may now point at another template: re-read its header type from Meta (left as is
+    // when Meta can't be read or has no such template).
+    let detected = {};
+    if (body.providerTemplateName !== undefined || body.languageCode !== undefined) {
+      const cur = await prisma.whatsAppTemplate.findUnique({ where: { id }, select: { providerTemplateName: true, languageCode: true } });
+      if (!cur) throw notFound("WhatsApp template");
+      detected = await detectMetaHeaderType(body.providerTemplateName ?? cur.providerTemplateName, body.languageCode ?? cur.languageCode);
+    }
+    res.json(await prisma.whatsAppTemplate.update({ where: { id }, data: { ...body, ...detected } }));
+  }),
+);
+
+// Default location for a LOCATION header template (0060): queued, scheduled and bulk sends use it unless the send
+// form gives its own. Only for a template whose header is a location (stored, or what Meta reports for a row
+// registered before 0060, which is then stored as LOCATION).
+whatsappRouter.put(
+  "/templates/:id/header-location",
+  requireRole("ADMIN"), // editors: view only
+  wrap(async (req, res) => {
+    const { id } = idParam.parse(req.params);
+    const location = templateLocationInput.parse(req.body);
+    const tpl = await prisma.whatsAppTemplate.findUnique({ where: { id }, select: { headerType: true } });
+    if (!tpl) throw notFound("WhatsApp template");
+    if (!isLocationTemplate(tpl)) {
+      const needs = (await getTemplateVerification()).items.find((v) => v.id === id)?.headerNeedsParameter ?? null;
+      if (needs !== "LOCATION") throw badRequest("This template has no location header in Meta — a location can only be set on a Location header template");
+    }
+    const row = await prisma.whatsAppTemplate.update({ where: { id }, data: { headerType: "LOCATION", headerLocation: location } });
+    res.json({ headerType: row.headerType, headerLocation: row.headerLocation });
+  }),
+);
+
+whatsappRouter.delete(
+  "/templates/:id/header-location",
+  requireRole("ADMIN"), // editors: view only
+  wrap(async (req, res) => {
+    const { id } = idParam.parse(req.params);
+    if (!(await prisma.whatsAppTemplate.findUnique({ where: { id }, select: { id: true } }))) throw notFound("WhatsApp template");
+    // Prisma.DbNull: SQL NULL (the column is nullable JSON). The template keeps its LOCATION header type.
+    await prisma.whatsAppTemplate.update({ where: { id }, data: { headerLocation: Prisma.DbNull } });
+    res.status(204).end();
   }),
 );
 
@@ -439,13 +486,13 @@ whatsappRouter.delete(
 whatsappRouter.post(
   "/send",
   wrap(async (req, res) => {
-    const { templateId, contactIds, source, purgeAfter } = sendWhatsAppBulkInput.parse(req.body);
+    const { templateId, contactIds, source, purgeAfter, headerLocation } = sendWhatsAppBulkInput.parse(req.body);
     if ((await getArchivedTemplateIds()).has(templateId)) {
       throw badRequest("That template is archived — restore it on the WhatsApp Templates page to send it");
     }
     // A template whose Meta header is an image / video / document needs that media set first.
     const needs = (await getTemplateVerification()).items.find((v) => v.id === templateId)?.headerNeedsParameter ?? null;
-    if (needs) {
+    if (needs && needs !== "LOCATION") {
       const kind = headerKindForFormat(needs);
       const media = (await getHeaderMediaMap([templateId])).get(templateId);
       if (!kind) throw badRequest(`This template's ${needs.toLowerCase()} header isn't supported by Dispatch yet`);
@@ -463,6 +510,11 @@ whatsappRouter.post(
         `Template "${template.name}" has no Meta template name — set it on the WhatsApp Templates page first`,
       );
     }
+    // Location header (stored, or what Meta reports for a row registered before 0060): this send's location, else
+    // the template's default. Neither → refused here, before any batch exists or Meta is called.
+    const needsLocation = isLocationTemplate(template) || needs === "LOCATION";
+    if (needsLocation && !headerLocation && !parseTemplateLocation(template.headerLocation)) throw badRequest(LOCATION_MISSING);
+    if (!needsLocation && headerLocation) throw badRequest("This template has no location header — remove the location to send it");
 
     let recipients;
     if (source === "whatsapp") {
@@ -496,6 +548,7 @@ whatsappRouter.post(
     const batchId = await createWhatsAppSendBatch({
       templateId,
       recipients,
+      ...(headerLocation ? { headerLocation } : {}),
       // Lead-gen purge: the recipient ids came in as whatsapp_contacts ids or
       // email contacts ids depending on `source`; delete from the matching table
       // once the batch finishes.

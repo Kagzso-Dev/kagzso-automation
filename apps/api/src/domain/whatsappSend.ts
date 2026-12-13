@@ -4,6 +4,7 @@
 // tiny delay helper is duplicated here on purpose.
 
 import type { WhatsAppTemplate } from "@prisma/client";
+import type { TemplateLocation } from "@dispatch/shared";
 import { logger } from "../logger.js";
 import { prisma } from "../prisma.js";
 import { whatsappConfig } from "../config/whatsapp.js";
@@ -116,6 +117,8 @@ export async function createWhatsAppSendBatch(args: {
   recipients: WhatsAppRecipient[];
   /** Lead-gen: delete these contacts once Meta confirms delivery to them (never on failure). */
   purge?: { table: "whatsapp" | "contact"; ids: string[] };
+  /** LOCATION header templates: this batch's location (the send form's). Omitted: the template's default at send time. */
+  headerLocation?: TemplateLocation;
 }): Promise<string> {
   const template = await prisma.whatsAppTemplate.findUnique({ where: { id: args.templateId } });
   if (!template) throw new Error("templateId does not exist");
@@ -168,6 +171,7 @@ export async function createWhatsAppSendBatch(args: {
       total: items.length,
       purgeAfter: !!args.purge,
       ...(args.purge ? { purgeTable: args.purge.table, purgeIds: args.purge.ids } : {}),
+      ...(args.headerLocation ? { headerLocation: args.headerLocation } : {}),
       items: { create: items.map((i) => ({ ...i, templateId: template.id })) },
     },
   });

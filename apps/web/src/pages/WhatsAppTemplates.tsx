@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { parseTemplateLocation, type TemplateLocation } from "@dispatch/shared";
 import { BrandIcon } from "../components/automation/BrandIcons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
@@ -15,6 +16,7 @@ import {
 } from "../lib/whatsapp";
 import { ACCEPT, formatBytes, uploadWithProgress, type MediaView } from "../lib/whatsappMedia";
 import { WhatsAppMedia } from "../components/WhatsAppMedia";
+import { LocationFields, checkLocation, locationDraft, locationSummary } from "../components/WhatsAppLocationFields";
 import { MetaSyncModal, useMetaSyncCandidates } from "../components/WhatsAppTemplateSync";
 import { CreateInMetaForm } from "../components/WhatsAppTemplateCreate";
 import { useAuth } from "../lib/auth";
@@ -38,7 +40,14 @@ interface WTemplate {
   archived?: boolean;
   /** Image / video / document the template is sent with (Meta media header). */
   headerMedia?: MediaView | null;
+  /** Meta header format stored on the row (TEXT | IMAGE | VIDEO | DOCUMENT | LOCATION); null = none / not known yet. */
+  headerType?: string | null;
+  /** LOCATION only: the default location every send uses unless the send gives its own. */
+  headerLocation?: TemplateLocation | null;
 }
+
+/** A LOCATION header template: stored as one, or Meta says so (a row registered before header types were stored). */
+const isLocationTemplate = (t: WTemplate, needs: string | null) => t.headerType === "LOCATION" || needs === "LOCATION";
 
 export function WhatsAppTemplatesPage() {
   const { appName } = useBranding();
@@ -346,6 +355,19 @@ export function WhatsAppTemplatesPage() {
 const KIND_FOR_FORMAT: Record<string, "image" | "video" | "document"> = { IMAGE: "image", VIDEO: "video", DOCUMENT: "document" };
 
 function HeaderCell({ template: t, needs, onEdit }: { template: WTemplate; needs: string | null; onEdit: () => void }) {
+  if (isLocationTemplate(t, needs)) {
+    const loc = parseTemplateLocation(t.headerLocation);
+    if (t.archived) return <span className="text-xs text-slate-550">location</span>;
+    return loc ? (
+      <button className="max-w-[12rem] truncate text-left text-xs text-accent-ink hover:underline" onClick={onEdit} title={`${locationSummary(loc)}\n${loc.address}`}>
+        📍 {loc.name}
+      </button>
+    ) : (
+      <button onClick={onEdit} title="Meta needs a location on every send: set the default one here, or enter one when sending">
+        <Badge tone="warn">Needs location</Badge>
+      </button>
+    );
+  }
   const wanted = needs ? KIND_FOR_FORMAT[needs] : undefined;
   const h = t.headerMedia;
   if (t.archived) return <span className="text-xs text-slate-550">{h ? h.kind : "—"}</span>;
@@ -362,7 +384,7 @@ function HeaderCell({ template: t, needs, onEdit }: { template: WTemplate; needs
   }
   if (needs && !wanted) {
     return (
-      <span className="text-xs text-slate-550" title="Header variables and location headers aren't supported yet">
+      <span className="text-xs text-slate-550" title="Header variables aren't supported yet">
         {needs.toLowerCase()} header — not supported
       </span>
     );
@@ -379,10 +401,84 @@ function HeaderCell({ template: t, needs, onEdit }: { template: WTemplate; needs
 }
 
 function HeaderMediaModal({ template, needs, onClose }: { template: WTemplate | null; needs: string | null; onClose: () => void }) {
+  const location = !!template && isLocationTemplate(template, needs);
+  const what = location ? "Header location" : "Header media";
   return (
-    <Modal open={!!template} onClose={onClose} title={template ? `Header media — ${template.name}` : "Header media"}>
-      {template && <HeaderMediaForm key={template.id} template={template} needs={needs} onClose={onClose} />}
+    <Modal open={!!template} onClose={onClose} title={template ? `${what} — ${template.name}` : what}>
+      {template &&
+        (location ? (
+          <HeaderLocationForm key={template.id} template={template} onClose={onClose} />
+        ) : (
+          <HeaderMediaForm key={template.id} template={template} needs={needs} onClose={onClose} />
+        ))}
     </Modal>
+  );
+}
+
+/** The default location of a LOCATION header template: queued, scheduled and bulk sends use it. */
+function HeaderLocationForm({ template, onClose }: { template: WTemplate; onClose: () => void }) {
+  const qc = useQueryClient();
+  const current = parseTemplateLocation(template.headerLocation);
+  const [draft, setDraft] = useState(() => locationDraft(current));
+  const [showErrors, setShowErrors] = useState(false);
+  const check = checkLocation(draft);
+  const refresh = () => qc.invalidateQueries({ queryKey: ["whatsapp-templates"] });
+  const save = useMutation({
+    mutationFn: (location: TemplateLocation) =>
+      api(`/api/whatsapp/templates/${template.id}/header-location`, { method: "PUT", json: location, notify: "Default location saved" }),
+    onSuccess: () => {
+      refresh();
+      onClose();
+    },
+  });
+  const remove = useMutation({
+    mutationFn: () => api(`/api/whatsapp/templates/${template.id}/header-location`, { method: "DELETE", notify: "Default location removed" }),
+    onSuccess: () => {
+      refresh();
+      onClose();
+    },
+  });
+
+  return (
+    <form
+      className="space-y-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        setShowErrors(true);
+        if (check.ok) save.mutate(check.location);
+      }}
+    >
+      <p className="text-sm text-slate-550">
+        In Meta this template has a <b>location</b> header, so every message must carry a location. Queued, scheduled and bulk sends use this
+        default; the Send dialog can give another one for a single send. Without one, a send is refused before Meta is called.
+      </p>
+      <LocationFields value={draft} onChange={setDraft} disabled={save.isPending} />
+      {showErrors && !check.ok && (
+        <ul className="list-disc rounded-lg bg-crit-soft py-2 pl-6 pr-3 text-xs text-crit">
+          {check.problems.map((p) => (
+            <li key={p}>{p}</li>
+          ))}
+        </ul>
+      )}
+      {(save.error || remove.error) && <ErrorNote error={save.error ?? remove.error} />}
+      <div className="flex justify-between gap-2">
+        <div>
+          {current && (
+            <button type="button" className="btn-ghost text-crit" disabled={remove.isPending || save.isPending} onClick={() => remove.mutate()}>
+              Remove default
+            </button>
+          )}
+        </div>
+        <div className="flex gap-2">
+          <button type="button" className="btn-ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="btn-primary" disabled={save.isPending}>
+            {save.isPending ? "Saving…" : "Save location"}
+          </button>
+        </div>
+      </div>
+    </form>
   );
 }
 

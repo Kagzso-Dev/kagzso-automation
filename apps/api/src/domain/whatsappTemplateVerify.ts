@@ -7,6 +7,7 @@
 // Meta's list is cached for CACHE_MS so page renders don't hit the Graph API; the
 // match itself is recomputed on every request, so edits to a row show at once.
 
+import { toStoredHeaderType, type StoredHeaderType } from "@dispatch/shared";
 import { prisma } from "../prisma.js";
 import { listMessageTemplates, type MetaMessageTemplate } from "../services/whatsapp.js";
 
@@ -119,6 +120,22 @@ export async function metaTemplateCategory(name: string, language: string): Prom
   const meta = await metaTemplates();
   if (meta instanceof Error) return null;
   return meta.find((t) => t.name === name && t.language === language)?.category?.toUpperCase() ?? null;
+}
+
+/**
+ * The header format of Meta's template (same name + language), for storing on a
+ * registered row: { headerType } when Meta has the template (headerType null =
+ * no header), {} when Meta couldn't be read or has no such template, so the
+ * row's stored value is left alone. Never throws.
+ */
+export async function detectMetaHeaderType(name: string | null | undefined, language: string): Promise<{ headerType?: StoredHeaderType | null }> {
+  if (!name?.trim()) return {};
+  const meta = await metaTemplates();
+  if (meta instanceof Error) return {};
+  const match = meta.find((t) => t.name === name.trim() && t.language === language);
+  if (!match) return {};
+  const header = (match.components ?? []).find((c) => (c.type ?? "").toUpperCase() === "HEADER");
+  return { headerType: header ? toStoredHeaderType(header.format ?? "TEXT") : null };
 }
 
 /** Verification for every registered template. `refresh` re-reads Meta (at most every 10 s). */

@@ -51,6 +51,14 @@ describe("create-in-Meta form rules", () => {
     expect(buildMetaTemplatePayload(img, "4::handle").components[0]).toEqual({ type: "HEADER", format: "IMAGE", example: { header_handle: ["4::handle"] } });
   });
 
+  it("location header: format LOCATION only (no text, no example); the row stores the header type", () => {
+    const loc = createMetaTemplateInput.parse({ ...base, headerType: "LOCATION", headerText: "ignored" });
+    expect(buildMetaTemplatePayload(loc).components[0]).toEqual({ type: "HEADER", format: "LOCATION" });
+    expect(dispatchRowForCreated(loc).headerType).toBe("LOCATION");
+    // Every other header type is stored too; "no header" is null.
+    expect(dispatchRowForCreated(createMetaTemplateInput.parse({ ...base, headerType: "IMAGE" })).headerType).toBe("IMAGE");
+  });
+
   it("registers the row with field names in the preview", () => {
     const row = dispatchRowForCreated(createMetaTemplateInput.parse(base));
     expect(row).toEqual({
@@ -60,6 +68,7 @@ describe("create-in-Meta form rules", () => {
       body: "Hi {{first_name}}, this is Kagzso. We help {{business_name}} save time. Reply below.",
       variables: ["first_name", "business_name"],
       buttonLabels: ["Yes, interested", "Not now"],
+      headerType: null,
     });
   });
 
@@ -141,6 +150,7 @@ describe("Meta → Dispatch import planning", () => {
         providerTemplateName: "kagzso_services_intro",
         languageCode: "en",
         body: "Hi {{first_name}}, we help {{business_name}}.",
+        headerType: "IMAGE",
         variables: ["first_name", "business_name"],
         buttonLabels: ["Yes, interested", "Not now"],
       },
@@ -177,13 +187,22 @@ describe("Meta → Dispatch import planning", () => {
     [{ parameter_format: "NAMED", components: [body("Hi {{name}}")] }, /named variables/],
     [{ components: [body("{{1}} {{2}} {{3}}")] }, /3 variables/],
     [{ components: [{ type: "HEADER", format: "TEXT", text: "Hi {{1}}" }, body("x")] }, /Header has a variable/],
-    [{ components: [{ type: "HEADER", format: "LOCATION" }, body("x")] }, /Location/],
     [{ components: [body("x"), { type: "BUTTONS", buttons: [{ type: "URL", text: "Open", url: "https://k.com/{{1}}" }] }] }, /URL button/],
     [{ components: [] }, /No body/],
   ])("refuses templates Dispatch can't send: %o", (t, reason) => {
     const p = planMetaImport({ name: "x", language: "en", ...t });
     expect(p.ok).toBe(false);
     expect(p.ok ? "" : p.reason).toMatch(reason);
+  });
+
+  it("imports a location header template, storing LOCATION and saying a location is needed", () => {
+    const p = planMetaImport({ name: "kagzso_visit_us", language: "en", components: [{ type: "HEADER", format: "LOCATION" }, body("Visit us, {{1}}.")] });
+    expect(p).toMatchObject({ ok: true, row: { headerType: "LOCATION", variables: ["first_name"] }, warnings: [expect.stringMatching(/default location/)] });
+  });
+
+  it("a template without a header stores no header type", () => {
+    const p = planMetaImport({ name: "x", language: "en", components: [body("Hello there")] });
+    expect(p.ok && p.row.headerType).toBeUndefined();
   });
 });
 
@@ -210,7 +229,7 @@ describe("registered template follows Meta", () => {
     expect(p).toEqual({
       ok: true,
       changes: ["Body", "Buttons"],
-      row: { body: "Hi {{first_name}}, meet Kagzso AI automation.", variables: ["first_name"], buttonLabels: ["Need help?", "Visit website"] },
+      row: { body: "Hi {{first_name}}, meet Kagzso AI automation.", variables: ["first_name"], buttonLabels: ["Need help?", "Visit website"], headerType: null },
       warnings: [],
     });
   });
@@ -219,6 +238,16 @@ describe("registered template follows Meta", () => {
     const custom = { body: "Dear {{full_name}} of {{business_name}} ({{phone}})", variables: ["full_name", "business_name", "phone"], buttonLabels: [] };
     const p = planMetaUpdate(custom, meta("Dear {{1}} from {{2}} ({{3}})"));
     expect(p).toMatchObject({ ok: true, changes: ["Body"], row: { body: "Dear {{full_name}} from {{business_name}} ({{phone}})", variables: ["full_name", "business_name", "phone"] } });
+  });
+
+  it("a gained or lost location header is a \"Header\" change; other header types never count", () => {
+    const withHeader = (format: string) => ({ ...meta("Hi {{1}}, meet Kagzso AI."), components: [{ type: "HEADER", format }, { type: "BODY", text: "Hi {{1}}, meet Kagzso AI." }] });
+    const plain = { ...row, buttonLabels: [] };
+    expect(planMetaUpdate(plain, withHeader("LOCATION"))).toMatchObject({ ok: true, changes: ["Header"], row: { headerType: "LOCATION" } });
+    expect(planMetaUpdate({ ...plain, headerType: "LOCATION" }, withHeader("LOCATION"))).toMatchObject({ ok: true, changes: [] });
+    expect(planMetaUpdate({ ...plain, headerType: "LOCATION" }, meta("Hi {{1}}, meet Kagzso AI."))).toMatchObject({ changes: ["Header"], row: { headerType: null } });
+    // A row registered before header types were stored (null) still matches Meta's image header.
+    expect(planMetaUpdate(plain, withHeader("IMAGE"))).toMatchObject({ ok: true, changes: [], row: { headerType: "IMAGE" } });
   });
 
   it("refuses what Dispatch can't send, with the reason", () => {
@@ -342,6 +371,14 @@ describe("Create in Meta", () => {
     expect(meta.uploadTemplateExample).toHaveBeenCalledWith({ data: PNG, mimeType: "image/png", filename: "banner.png" });
     expect((meta.createMessageTemplate.mock.calls[0]![0] as any).components[0]).toEqual({ type: "HEADER", format: "IMAGE", example: { header_handle: ["4::handle"] } });
     expect(setTemplateHeaderMedia).toHaveBeenCalledTimes(1);
+  });
+
+  it("location header: no file needed, Meta gets format LOCATION, the row is stored as LOCATION", async () => {
+    await createTemplateInMeta(createMetaTemplateInput.parse({ ...base, headerType: "LOCATION" }), null, "admin@x");
+    expect(meta.uploadTemplateExample).not.toHaveBeenCalled();
+    expect((meta.createMessageTemplate.mock.calls[0]![0] as any).components[0]).toEqual({ type: "HEADER", format: "LOCATION" });
+    expect(setTemplateHeaderMedia).not.toHaveBeenCalled();
+    expect(templates.at(-1)).toMatchObject({ providerTemplateName: "kagzso_company_intro_v2", headerType: "LOCATION" });
   });
 
   it("refuses before calling Meta: duplicate name, missing / wrong header file", async () => {

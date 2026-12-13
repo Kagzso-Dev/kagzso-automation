@@ -34,8 +34,47 @@ export const META_TEMPLATE_LANGUAGES: { code: string; label: string }[] = [
   { code: "ms", label: "Malay" },
 ];
 
-export const TEMPLATE_HEADER_TYPES = ["NONE", "TEXT", "IMAGE", "VIDEO", "DOCUMENT"] as const;
+export const TEMPLATE_HEADER_TYPES = ["NONE", "TEXT", "IMAGE", "VIDEO", "DOCUMENT", "LOCATION"] as const;
 export type TemplateHeaderType = (typeof TEMPLATE_HEADER_TYPES)[number];
+
+/** Meta header formats a registered template row can store (whatsapp_templates.headerType; null = none / not known). */
+export const STORED_HEADER_TYPES = ["TEXT", "IMAGE", "VIDEO", "DOCUMENT", "LOCATION"] as const;
+export type StoredHeaderType = (typeof STORED_HEADER_TYPES)[number];
+
+/** A Meta header format ("location", "IMAGE" …) as a stored header type, or null for none / one Dispatch doesn't know. */
+export function toStoredHeaderType(format: string | null | undefined): StoredHeaderType | null {
+  const f = String(format ?? "").toUpperCase();
+  return (STORED_HEADER_TYPES as readonly string[]).includes(f) ? (f as StoredHeaderType) : null;
+}
+
+/* ------------------------------------------------------------------ location header */
+// A LOCATION header template has no location of its own: every send supplies
+// one (latitude, longitude, name, address). It comes from the send form, else
+// from the template's default location (WhatsApp Templates page → Header).
+
+/** "" / null → missing (so an empty box is "required", never 0); text → a number (NaN fails as "a number"). */
+const coordinate = (label: string, limit: number) =>
+  z.preprocess(
+    (v) => (v === null || v === undefined || (typeof v === "string" && v.trim() === "") ? undefined : typeof v === "string" ? Number(v.trim()) : v),
+    z
+      .number({ required_error: `Enter the ${label}`, invalid_type_error: `The ${label} must be a number` })
+      .refine((n) => Number.isFinite(n), `The ${label} must be a number`)
+      .refine((n) => n >= -limit && n <= limit, `The ${label} must be between -${limit} and ${limit}`),
+  );
+
+export const templateLocationInput = z.object({
+  latitude: coordinate("latitude", 90),
+  longitude: coordinate("longitude", 180),
+  name: z.string({ required_error: "Enter the place name" }).trim().min(1, "Enter the place name").max(200, "The place name can be at most 200 characters"),
+  address: z.string({ required_error: "Enter the address" }).trim().min(1, "Enter the address").max(500, "The address can be at most 500 characters"),
+});
+export type TemplateLocation = z.infer<typeof templateLocationInput>;
+
+/** A stored location (JSON column) when it is complete and valid, else null. Never throws. */
+export function parseTemplateLocation(raw: unknown): TemplateLocation | null {
+  const r = templateLocationInput.safeParse(raw);
+  return r.success ? r.data : null;
+}
 
 /**
  * Button types the create form offers, as in Meta's "Add button" menu. All of
@@ -184,6 +223,8 @@ export type CreateMetaTemplateInput = z.infer<typeof createMetaTemplateInput>;
 export function buildMetaTemplatePayload(v: CreateMetaTemplateInput, headerHandle?: string | null) {
   const components: Record<string, unknown>[] = [];
   if (v.headerType === "TEXT") components.push({ type: "HEADER", format: "TEXT", text: v.headerText });
+  // Location: no text and no example; the location itself is supplied on every send.
+  else if (v.headerType === "LOCATION") components.push({ type: "HEADER", format: "LOCATION" });
   else if (v.headerType !== "NONE") components.push({ type: "HEADER", format: v.headerType, example: { header_handle: [headerHandle] } });
   components.push({
     type: "BODY",
@@ -204,6 +245,8 @@ export function dispatchRowForCreated(v: CreateMetaTemplateInput) {
     body: v.body.replace(/\{\{\s*(\d+)\s*\}\}/g, (_m, n: string) => `{{${v.variables[Number(n) - 1]?.field ?? n}}}`),
     variables: v.variables.map((x) => x.field),
     buttonLabels: orderTemplateButtons(v.buttons).map((b) => b.text),
+    // Stored so the send path knows a LOCATION template needs a location (null: no header).
+    headerType: v.headerType === "NONE" ? null : v.headerType,
   };
 }
 
@@ -224,7 +267,16 @@ const IMPORT_FIELDS: Record<string, DispatchTemplateField> = { "1": "first_name"
 export type MetaImportPlan =
   | {
       ok: true;
-      row: { name: string; providerTemplateName: string; languageCode: string; body: string; variables: string[]; buttonLabels: string[] };
+      row: {
+        name: string;
+        providerTemplateName: string;
+        languageCode: string;
+        body: string;
+        variables: string[];
+        buttonLabels: string[];
+        /** Meta's header format; absent when the template has no header. */
+        headerType?: StoredHeaderType;
+      };
       warnings: string[];
     }
   | { ok: false; reason: string };
@@ -250,7 +302,7 @@ export function planMetaImport(t: MetaTemplateLike, fields: Record<string, Dispa
   const header = comps.find((c) => c.type?.toUpperCase() === "HEADER");
   const hf = (header?.format ?? "").toUpperCase();
   if (hf === "TEXT" && placeholdersIn(header?.text ?? "").length) return { ok: false, reason: "Header has a variable — not supported yet" };
-  if (hf === "LOCATION") return { ok: false, reason: "Location headers aren't supported yet" };
+  if (hf === "LOCATION") warnings.push("Set a default location on the templates page (Header column), or enter one when sending");
   if (["IMAGE", "VIDEO", "DOCUMENT"].includes(hf)) warnings.push(`Add the header ${hf.toLowerCase()} on the templates page before sending`);
   const buttons = comps.find((c) => c.type?.toUpperCase() === "BUTTONS")?.buttons ?? [];
   if (buttons.some((b) => b.type?.toUpperCase() === "URL" && placeholdersIn(b.url ?? "").length)) {
@@ -267,24 +319,32 @@ export function planMetaImport(t: MetaTemplateLike, fields: Record<string, Dispa
       body: body.replace(/\{\{\s*(\d+)\s*\}\}/g, (_m, n: string) => `{{${fields[n] ?? n}}}`),
       variables: positions.map((p) => fields[p]!),
       buttonLabels: buttons.filter((b) => known(b) && b.text).map((b) => b.text!).slice(0, 10),
+      ...(toStoredHeaderType(hf) ? { headerType: toStoredHeaderType(hf)! } : {}),
     },
     warnings,
   };
 }
 
 export type MetaUpdatePlan =
-  | { ok: true; changes: string[]; row: { body: string; variables: string[]; buttonLabels: string[] }; warnings: string[] }
+  | {
+      ok: true;
+      changes: string[];
+      row: { body: string; variables: string[]; buttonLabels: string[]; headerType: StoredHeaderType | null };
+      warnings: string[];
+    }
   | { ok: false; reason: string };
 
 /**
  * How a registered row follows its Meta template (same name + language): body,
  * variables and buttons are taken from Meta, while each {{n}} keeps the
  * recipient field the row already fills it from. `changes` lists what differs
- * ("Body", "Variables", "Buttons"); empty means the row already matches Meta.
+ * ("Body", "Variables", "Buttons", "Header" when the template gained or lost a
+ * location header); empty means the row already matches Meta. The stored
+ * header type always follows Meta when the row is updated.
  * The row's name, id and send history are never part of it.
  */
 export function planMetaUpdate(
-  existing: { body: string; variables: unknown; buttonLabels: unknown },
+  existing: { body: string; variables: unknown; buttonLabels: unknown; headerType?: string | null },
   t: MetaTemplateLike,
 ): MetaUpdatePlan {
   const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
@@ -295,11 +355,16 @@ export function planMetaUpdate(
   const plan = planMetaImport(t, fields);
   if (!plan.ok) return plan;
   const { body, variables, buttonLabels } = plan.row;
+  const headerType = plan.row.headerType ?? null;
   const same = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+  // Only a location header changes how a template is sent, so only that counts as a "Header" change
+  // (rows registered before header types were stored keep matching for every other header).
+  const isLocation = (h: string | null | undefined) => h === "LOCATION";
   const changes = [
     ...(body !== existing.body ? ["Body"] : []),
     ...(!same(variables, list(existing.variables)) ? ["Variables"] : []),
     ...(!same(buttonLabels, list(existing.buttonLabels)) ? ["Buttons"] : []),
+    ...(isLocation(headerType) !== isLocation(existing.headerType) ? ["Header"] : []),
   ];
-  return { ok: true, changes, row: { body, variables, buttonLabels }, warnings: plan.warnings };
+  return { ok: true, changes, row: { body, variables, buttonLabels, headerType }, warnings: plan.warnings };
 }

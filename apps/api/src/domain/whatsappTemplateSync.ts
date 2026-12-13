@@ -108,7 +108,7 @@ export interface SyncUpdate {
   providerTemplateName: string;
   languageCode: string;
   status: string | null;
-  /** What differs from Meta: "Body", "Variables", "Buttons". */
+  /** What differs from Meta: "Body", "Variables", "Buttons", "Header" (gained or lost a location header). */
   changes: string[];
   updatable: boolean;
   reason: string | null;
@@ -121,7 +121,7 @@ export interface SyncUpdate {
 const templateRows = () =>
   prisma.whatsAppTemplate.findMany({
     where: { providerTemplateName: { not: null } },
-    select: { id: true, name: true, providerTemplateName: true, languageCode: true, body: true, variables: true, buttonLabels: true },
+    select: { id: true, name: true, providerTemplateName: true, languageCode: true, body: true, variables: true, buttonLabels: true, headerType: true },
   });
 
 /** Registered templates whose Meta template (same name + language) now differs from the row. */

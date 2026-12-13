@@ -8,6 +8,7 @@ import { normalizeWhatsAppPhone } from "../domain/whatsappPhone.js";
 import { whatsappConfig } from "../config/whatsapp.js";
 import { bodyComponentsFromVariables, sendTemplateMessage, WhatsAppSendError } from "../services/whatsapp.js";
 import { headerComponentForTemplate } from "../domain/whatsappTemplateHeader.js";
+import { locationHeaderForSend } from "../domain/whatsappTemplateLocation.js";
 import { marketingCooldownUntil } from "../domain/whatsappCooldown.js";
 import { isHardStopEnabled } from "../config/hardStop.js";
 import { claimWhatsAppItem, isHardStoppedBatch } from "../domain/hardStop.js";
@@ -204,9 +205,13 @@ export async function processWhatsAppBulkSend(payload: Record<string, unknown>):
     }
     const contentVariables = (item.contentVariables ?? {}) as Record<string, string>;
     // Header media (image / video / document) when the template has one; otherwise body only, as before.
-    const header = await headerComponentForTemplate(batch.template.id).catch((err) => {
-      throw new WhatsAppSendError(`header media: ${err instanceof Error ? err.message : String(err)}`, false);
-    });
+    // LOCATION header template (0060): the batch's location, else the template's default. None → FAILED, no Meta call.
+    const location = locationHeaderForSend(batch.template, batch);
+    const header = location
+      ? null
+      : await headerComponentForTemplate(batch.template.id).catch((err) => {
+          throw new WhatsAppSendError(`header media: ${err instanceof Error ? err.message : String(err)}`, false);
+        });
     if (header) {
       await prisma.whatsAppSendMedia.upsert({
         where: { sendId: item.id },
@@ -215,7 +220,7 @@ export async function processWhatsAppBulkSend(payload: Record<string, unknown>):
       });
     }
     const body = bodyComponentsFromVariables(contentVariables) ?? [];
-    const components = header ? [header.component, ...body] : body;
+    const components = location ? [location, ...body] : header ? [header.component, ...body] : body;
     const { providerMessageId } = await sendTemplateMessage({
       to: item.phone,
       templateName: batch.template.providerTemplateName,

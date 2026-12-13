@@ -389,6 +389,19 @@ export function headerMediaComponent(kind: TemplateHeaderMediaKind, mediaId: str
   return { type: "header", parameters: [{ type: kind, [kind]: media }] };
 }
 
+/** The header component that fills a template's LOCATION header (Meta takes the coordinates as strings). */
+export function headerLocationComponent(loc: { latitude: number; longitude: number; name: string; address: string }): TemplateComponent {
+  return {
+    type: "header",
+    parameters: [
+      {
+        type: "location",
+        location: { latitude: String(loc.latitude), longitude: String(loc.longitude), name: loc.name, address: loc.address },
+      },
+    ],
+  };
+}
+
 /* ---------------------------------------------------------------- template creation (Dispatch → Meta) */
 
 /** Credentials plus the WABA id (template management works on the WhatsApp Business Account). */

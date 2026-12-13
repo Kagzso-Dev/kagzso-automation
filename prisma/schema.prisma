@@ -390,6 +390,11 @@ model WhatsAppTemplate {
   body                 String              @db.Text // preview text with {{first_name}} etc.
   variables            Json                // ordered string[] → positional template params {{1}}, {{2}}
   buttonLabels         Json                // string[] e.g. ["Interested", "Not Interested"]
+  // Meta header format (migration 0060): TEXT | IMAGE | VIDEO | DOCUMENT | LOCATION, or null (none / registered
+  // before 0060). Only LOCATION changes a send: it then carries a location header.
+  headerType           String?             @db.VarChar(16)
+  // LOCATION only: the default { latitude, longitude, name, address } every send uses unless the send gives its own.
+  headerLocation       Json?
   createdAt    DateTime            @default(now())
   updatedAt    DateTime            @updatedAt
   batches      WhatsAppSendBatch[]
@@ -420,6 +425,8 @@ model WhatsAppSendBatch {
   purgeAfter  Boolean             @default(false)
   purgeTable  String?             @db.VarChar(16) // "whatsapp" | "contact": which table purgeIds are in
   purgeIds    Json? // contact ids this batch may delete (string[])
+  // LOCATION header templates (0060): the location the send form gave for this batch; null = the template's default.
+  headerLocation Json?
   createdAt   DateTime            @default(now())
   updatedAt   DateTime            @updatedAt
   template    WhatsAppTemplate    @relation(fields: [templateId], references: [id])

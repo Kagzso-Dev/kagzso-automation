@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
+import { parseTemplateLocation, type TemplateLocation } from "@dispatch/shared";
 import { api } from "../lib/api";
 import { useTemplateVerification } from "../lib/whatsapp";
 import { useToast } from "./toast";
 import { ErrorNote, Modal } from "./ui";
+import { EMPTY_LOCATION, LocationFields, checkLocation, locationDraft, locationSummary, type LocationDraft } from "./WhatsAppLocationFields";
 
 /** A recipient for a WhatsApp send. `id` is a whatsapp_contacts id or an email
  * contacts id depending on `source`. */
@@ -26,6 +28,10 @@ interface WhatsAppTemplate {
   archived?: boolean;
   /** Header media set on the WhatsApp Templates page (needed when the Meta template has a media header). */
   headerMedia?: { kind: string } | null;
+  /** Meta header format stored on the row; "LOCATION" means every send carries a location. */
+  headerType?: string | null;
+  /** LOCATION only: the template's default location (set on the WhatsApp Templates page). */
+  headerLocation?: TemplateLocation | null;
 }
 
 /**
@@ -78,6 +84,9 @@ function SendBody({
   const toast = useToast();
   const [templateId, setTemplateId] = useState("");
   const [purgeAfter, setPurgeAfter] = useState(false);
+  // LOCATION header templates: a location for this send only (instead of the template's default).
+  const [ownLocation, setOwnLocation] = useState(false);
+  const [location, setLocation] = useState<LocationDraft>(EMPTY_LOCATION);
 
   const templates = useQuery({
     queryKey: ["whatsapp-templates"],
@@ -92,9 +101,11 @@ function SendBody({
   // A media header (image / video / document) is sent from the file set on the WhatsApp
   // Templates page; until it is set — or for header types Dispatch can't fill — the template is blocked.
   const headerKind: Record<string, string> = { IMAGE: "image", VIDEO: "video", DOCUMENT: "document" };
+  // A location header is filled from the template's default or the location entered below, so it never blocks here.
+  const isLocation = (t: WhatsAppTemplate) => t.headerType === "LOCATION" || verification.get(t.id)?.headerNeedsParameter === "LOCATION";
   const headerProblem = (t: WhatsAppTemplate): string | null => {
     const needs = verification.get(t.id)?.headerNeedsParameter;
-    if (!needs) return null;
+    if (!needs || isLocation(t)) return null;
     const kind = headerKind[needs];
     if (!kind) return `${needs.toLowerCase()} header not supported`;
     return t.headerMedia?.kind === kind ? null : `needs a header ${kind} (add it on the WhatsApp Templates page)`;
@@ -102,11 +113,26 @@ function SendBody({
   const blocked = verified.filter((t) => headerProblem(t));
   const sendable = verified.filter((t) => !headerProblem(t));
 
+  const selected = sendable.find((t) => t.id === templateId) ?? null;
+  const needsLocation = !!selected && isLocation(selected);
+  const defaultLocation = selected ? parseTemplateLocation(selected.headerLocation) : null;
+  // No default: this send must give its own. With one: only when "Use a different location" is ticked.
+  const sendOwnLocation = needsLocation && (ownLocation || !defaultLocation);
+  const locationCheck = checkLocation(location);
+  const locationProblems = sendOwnLocation && !locationCheck.ok ? locationCheck.problems : [];
+  const [showLocationErrors, setShowLocationErrors] = useState(false);
+
   const start = useMutation({
     mutationFn: () =>
       api<{ batchId: string }>("/api/whatsapp/send", {
         method: "POST",
-        json: { templateId, contactIds: recipients.map((r) => r.id), source, purgeAfter },
+        json: {
+          templateId,
+          contactIds: recipients.map((r) => r.id),
+          source,
+          purgeAfter,
+          ...(sendOwnLocation && locationCheck.ok ? { headerLocation: locationCheck.location } : {}),
+        },
         notify: false,
       }),
     onSuccess: () => {
@@ -123,6 +149,8 @@ function SendBody({
     <form
       onSubmit={(e) => {
         e.preventDefault();
+        setShowLocationErrors(true);
+        if (locationProblems.length) return;
         start.mutate();
       }}
     >
@@ -137,7 +165,13 @@ function SendBody({
       <select
         className="input mb-3"
         value={templateId}
-        onChange={(e) => setTemplateId(e.target.value)}
+        onChange={(e) => {
+          setTemplateId(e.target.value);
+          // Start from the new template's default location (empty when it has none).
+          setOwnLocation(false);
+          setShowLocationErrors(false);
+          setLocation(locationDraft(parseTemplateLocation(sendable.find((t) => t.id === e.target.value)?.headerLocation)));
+        }}
         disabled={start.isPending}
         required
       >
@@ -152,6 +186,37 @@ function SendBody({
         <p className="-mt-2 mb-3 text-xs text-warn">
           Not available: {blocked.map((t) => `${t.name} — ${headerProblem(t)}`).join("; ")}.
         </p>
+      )}
+      {needsLocation && (
+        <div className="mb-3 space-y-2 rounded-lg bg-surface-muted px-3 py-2.5">
+          <div className="text-sm font-medium">Location (template header)</div>
+          {defaultLocation ? (
+            <>
+              <p className="text-xs text-slate-550">
+                Default: <b>{locationSummary(defaultLocation)}</b> — {defaultLocation.address}
+              </p>
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={ownLocation}
+                  disabled={start.isPending}
+                  onChange={(e) => setOwnLocation(e.target.checked)}
+                />
+                Use a different location for this send
+              </label>
+            </>
+          ) : (
+            <p className="text-xs text-warn">This template has no default location — enter the location this send shows.</p>
+          )}
+          {sendOwnLocation && <LocationFields value={location} onChange={setLocation} disabled={start.isPending} />}
+          {showLocationErrors && locationProblems.length > 0 && (
+            <ul className="list-disc rounded-lg bg-crit-soft py-2 pl-6 pr-3 text-xs text-crit">
+              {locationProblems.map((p) => (
+                <li key={p}>{p}</li>
+              ))}
+            </ul>
+          )}
+        </div>
       )}
       {templates.data && templates.data.items.length === 0 && (
         <p className="mb-3 text-xs text-warn">

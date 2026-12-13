@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { toContactPhone, toWhatsAppDigits } from "./phone.js";
 import { templateImageEntry } from "./templateImages.js";
+import { STORED_HEADER_TYPES, templateLocationInput } from "./whatsappTemplates.js";
 
 /* ------------------------------------------------------------------ shared enums */
 
@@ -445,6 +446,8 @@ const whatsAppTemplateFields = z.object({
   variables: z.array(z.string().min(1).max(60)).max(20).default([]),
   // Meta allows up to 10 quick-reply buttons on a template.
   buttonLabels: z.array(z.string().min(1).max(40)).max(10).default([]),
+  // Meta header format, read from Meta (create / import / register), never typed. Omitted: left as is (null = none).
+  headerType: z.enum(STORED_HEADER_TYPES).nullable().optional(),
 });
 
 export const createWhatsAppTemplateInput = whatsAppTemplateFields.extend({
@@ -467,6 +470,8 @@ export const sendWhatsAppBulkInput = z.object({
   source: z.enum(["whatsapp", "contacts"]),
   // Lead-generation flow: delete every targeted recipient once the batch finishes.
   purgeAfter: z.boolean().default(false),
+  // LOCATION header templates only: the location for this send, instead of the template's default one.
+  headerLocation: templateLocationInput.optional(),
 });
 export type SendWhatsAppBulkInput = z.infer<typeof sendWhatsAppBulkInput>;
 

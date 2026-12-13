@@ -27,6 +27,7 @@ import {
 } from "./whatsappSend.js";
 import { bodyComponentsFromVariables, sendTemplateMessage, WhatsAppSendError } from "../services/whatsapp.js";
 import { headerComponentForTemplate } from "./whatsappTemplateHeader.js";
+import { locationHeaderForSend } from "./whatsappTemplateLocation.js";
 import { marketingCooldownUntil } from "./whatsappCooldown.js";
 import { isHardStopEnabled } from "../config/hardStop.js";
 import { claimWhatsAppItem } from "./hardStop.js";
@@ -279,9 +280,13 @@ export async function scheduledWhatsAppStep(batchId: string): Promise<{ handled:
       throw new WhatsAppSendError(`template "${batch.template.name}" has no Meta template name`, false);
     }
     const contentVariables = (item.contentVariables ?? {}) as Record<string, string>;
-    const header = await headerComponentForTemplate(batch.template.id).catch((err) => {
-      throw new WhatsAppSendError(`header media: ${err instanceof Error ? err.message : String(err)}`, false);
-    });
+    // LOCATION header template (0060): the batch's location, else the template's default. None → FAILED, no Meta call.
+    const location = locationHeaderForSend(batch.template, batch);
+    const header = location
+      ? null
+      : await headerComponentForTemplate(batch.template.id).catch((err) => {
+          throw new WhatsAppSendError(`header media: ${err instanceof Error ? err.message : String(err)}`, false);
+        });
     if (header) {
       await prisma.whatsAppSendMedia.upsert({
         where: { sendId: item.id },
@@ -290,7 +295,7 @@ export async function scheduledWhatsAppStep(batchId: string): Promise<{ handled:
       });
     }
     const body = bodyComponentsFromVariables(contentVariables) ?? [];
-    const components = header ? [header.component, ...body] : body;
+    const components = location ? [location, ...body] : header ? [header.component, ...body] : body;
     const { providerMessageId } = await sendTemplateMessage({
       to: item.phone,
       templateName: batch.template.providerTemplateName,

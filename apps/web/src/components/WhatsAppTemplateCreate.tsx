@@ -14,6 +14,7 @@ import {
   type TemplateHeaderType,
 } from "@dispatch/shared";
 import { formatBytes, uploadWithProgress } from "../lib/whatsappMedia";
+import { LocationPinPreview } from "./WhatsAppLocationFields";
 import { useConfirm } from "./confirm";
 import { useToast } from "./toast";
 import { ErrorNote } from "./ui";
@@ -384,6 +385,7 @@ export function CreateInMetaForm({
               <option value="IMAGE">Image</option>
               <option value="VIDEO">Video</option>
               <option value="DOCUMENT">Document</option>
+              <option value="LOCATION">Location</option>
             </select>
             {headerType === "TEXT" && (
               <input className="input flex-1" maxLength={60} value={headerText} onChange={(e) => setHeaderText(e.target.value)} placeholder="Kagzso" />
@@ -397,6 +399,14 @@ export function CreateInMetaForm({
                 {!file && seed.headerFileName && headerType === seed.headerType && (
                   <p className="mt-1 text-xs text-warn">Attach the file again: drafts don't keep files (it was {seed.headerFileName}).</p>
                 )}
+              </div>
+            )}
+            {headerType === "LOCATION" && (
+              <div className="flex-1 self-center">
+                <p className="text-sm">Location is supplied at send time.</p>
+                <p className="text-xs text-slate-550">
+                  After approval, set a default location on the templates page (Header column) for queued and bulk sends; the Send dialog can use another one.
+                </p>
               </div>
             )}
           </div>
@@ -527,6 +537,7 @@ export function CreateInMetaForm({
         <div className="rounded-xl bg-[#e5ddd5] p-3">
           <div className="rounded-lg bg-white p-2.5 text-sm shadow-sm">
             {headerType === "TEXT" && headerText && <div className="mb-1 font-semibold">{headerText}</div>}
+            {headerType === "LOCATION" && <LocationPinPreview />}
             {mediaHeader && (
               <div className="mb-2 grid h-24 place-items-center rounded bg-surface-muted text-xs text-slate-550">
                 {headerType.toLowerCase()}
