@@ -24,6 +24,8 @@ const s = vi.hoisted(() => ({
   canEdit: true,
   canFlag: true,
   measured: false,
+  // Full auto gate (null = Phase 2 not built, as before): the server flag, the Shadow run, the env gate values
+  full: null as null | { flag: boolean; ready: boolean; days: number; decisions: number },
   tagLabels: [] as { label: string; count: number }[],
   calls: [] as { path: string; method: string; json?: any }[],
 }));
@@ -31,9 +33,9 @@ const s = vi.hoisted(() => ({
 const SETTINGS = () => ({
   mode: s.mode,
   effectiveMode: s.mode,
-  fullAutoBuilt: false,
-  fullAutoFlag: false,
-  fullAutoAvailable: false,
+  fullAutoBuilt: !!s.full,
+  fullAutoFlag: !!s.full?.flag,
+  fullAutoAvailable: !!s.full?.flag,
   confidenceThreshold: 0.85,
   dailyCap: 50,
   effectiveDailyCap: 50,
@@ -46,9 +48,9 @@ const SETTINGS = () => ({
   templateMap: { Website: { en: "tpl-web" } },
   optOutPausePct: 3,
   failurePauseCount: 3,
-  shadowMinDays: 7,
-  shadowMinDecisions: 50,
-  shadow: { ready: false, days: 2.5, decisions: 12, needDays: 7, needDecisions: 50, startedAt: "2026-12-09T00:00:00.000Z", endedAt: null, running: s.mode === "shadow" },
+  shadowMinDays: s.full?.days ?? 7,
+  shadowMinDecisions: s.full?.decisions ?? 50,
+  shadow: { ready: !!s.full?.ready, days: 2.5, decisions: 12, needDays: s.full?.days ?? 7, needDecisions: s.full?.decisions ?? 50, startedAt: "2026-12-09T00:00:00.000Z", endedAt: null, running: s.mode === "shadow" },
   shadowComparison: { agree: 9, disagree: 2, pending: 1, wouldSendDismissed: 1, wouldReviewSent: 1 },
   falsePositive: s.measured ? { rate: 0.05, wrongLead: 2, qualified: 40, wrongLeadAll: 3, measured: true } : { rate: null, wrongLead: 0, qualified: 0, wrongLeadAll: 0, measured: false },
   optOut: s.measured ? { rate: 0.025, optedOut: 1, sent: 40, measured: true } : { rate: null, optedOut: 0, sent: 0, measured: false },
@@ -228,6 +230,7 @@ beforeEach(() => {
   s.canEdit = true;
   s.canFlag = true;
   s.measured = false;
+  s.full = null;
   s.tagLabels = [];
   s.calls = [];
 });
@@ -267,6 +270,52 @@ describe("Settings → Interested leads", () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.queryByRole("heading", { name: /Interested leads/ })).toBeNull();
     expect(s.calls).toEqual([]); // an editor never even asks for the settings
+  });
+
+  it("Full auto: disabled with the reason while the server flag is off or the Shadow run is short (no override)", async () => {
+    s.mode = "shadow";
+    s.full = { flag: false, ready: true, days: 7, decisions: 50 };
+    wrap(<InterestedLeadsSection isAdmin />);
+    let fullAuto = (await screen.findByRole("radio", { name: "Full auto" })) as HTMLButtonElement;
+    expect(fullAuto.disabled).toBe(true);
+    expect(fullAuto.title).toMatch(/turned off on this server \(INTERESTED_LEADS_FULL_AUTO_ENABLED\)/);
+    cleanup();
+    s.full = { flag: true, ready: false, days: 7, decisions: 50 };
+    wrap(<InterestedLeadsSection isAdmin />);
+    fullAuto = (await screen.findByRole("radio", { name: "Full auto" })) as HTMLButtonElement;
+    expect(fullAuto.disabled).toBe(true);
+    expect(fullAuto.title).toBe("Full auto needs a Shadow run of 7 days or 50 decisions first (so far 2.5 days, 12 decisions)");
+    expect(screen.getByTestId("il-full-auto-note").textContent).toMatch(/^Full auto needs a Shadow run of 7 days or 50 decisions first/);
+    fireEvent.click(fullAuto);
+    expect(screen.queryByText(/I understand the risks/)).toBeNull();
+    expect(screen.queryByRole("alertdialog")).toBeNull(); // no confirm at all, so no "start anyway" override
+    expect(writes()).toEqual([]);
+  });
+
+  it("Full auto: once the gate is met it can be chosen, after the risk confirm (no override sent)", async () => {
+    s.mode = "shadow";
+    s.full = { flag: true, ready: true, days: 7, decisions: 50 };
+    wrap(<InterestedLeadsSection isAdmin />);
+    const fullAuto = (await screen.findByRole("radio", { name: "Full auto" })) as HTMLButtonElement;
+    expect(fullAuto.disabled).toBe(false);
+    expect(screen.getByTestId("il-full-auto-note").textContent).toMatch(/^Full auto can be chosen\./);
+    fireEvent.click(fullAuto);
+    expect(await screen.findByText(/I understand the risks/)).toBeTruthy();
+    expect(writes()).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: /I understand — switch to Full auto/ }));
+    await waitFor(() => expect(writes()).toEqual([{ path: "/api/interested-leads/mode", method: "PUT", json: { mode: "full_auto", confirmRisks: true } }]));
+  });
+
+  it("the Shadow gate values come from the server and are read-only (no inputs to lower them)", async () => {
+    s.mode = "shadow";
+    s.full = { flag: true, ready: false, days: 10, decisions: 80 };
+    wrap(<InterestedLeadsSection isAdmin />);
+    const gate = await screen.findByTestId("il-shadow-gate");
+    expect(gate.textContent).toMatch(/^10 days or 80 decisions, whichever comes first\. Set on the server \(FULL_AUTO_MIN_DAYS, FULL_AUTO_MIN_DECISIONS\); there is no override\./);
+    expect(gate.closest("fieldset")!.querySelectorAll("input").length).toBe(0);
+    expect(screen.queryByTestId("il-shadow-days")).toBeNull();
+    expect(screen.queryByTestId("il-shadow-decisions")).toBeNull();
+    expect(screen.getByTestId("il-full-auto-note").textContent).toMatch(/10 days or 80 decisions first/);
   });
 
   it("Shadow asks first (nothing is sent by it), then switches", async () => {

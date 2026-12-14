@@ -1,5 +1,6 @@
 // Settings → Interested leads (admins only). The master switch (Off / Review first / Shadow / Full auto, default Off;
-// Phase D: Full auto can be chosen when the server flag is on, after a Shadow run or an override, with the risks
+// Phase D: Full auto can be chosen when the server flag is on, after a Shadow run (FULL_AUTO_MIN_DAYS or
+// FULL_AUTO_MIN_DECISIONS, set on the server; no override), with the risks
 // confirmed — then the Full auto panel, FullAutoPanel.tsx), "Stop all now", the limits (confidence
 // threshold with the measured false-positive rate beside it, the daily cap with WhatsApp's current messaging limit,
 // gap, sending hours 9:00-21:00 IST by default), the interest fields (= the Call follow-ups industries, edited on
@@ -41,8 +42,6 @@ interface Form {
   rows: MapRow[];
   optOutPausePct: string;
   failurePauseCount: string;
-  shadowMinDays: string;
-  shadowMinDecisions: string;
 }
 
 const toForm = (s: Settings): Form => ({
@@ -56,8 +55,6 @@ const toForm = (s: Settings): Form => ({
   rows: Object.entries(s.templateMap).flatMap(([field, byLang]) => Object.entries(byLang).map(([language, templateId]) => ({ field, language, templateId }))),
   optOutPausePct: String(s.optOutPausePct),
   failurePauseCount: String(s.failurePauseCount),
-  shadowMinDays: String(s.shadowMinDays),
-  shadowMinDecisions: String(s.shadowMinDecisions),
 });
 
 const isSettings = (d: unknown): d is Settings =>
@@ -77,8 +74,6 @@ function toBody(f: Form) {
     templateMap,
     optOutPausePct: Number(f.optOutPausePct),
     failurePauseCount: Number(f.failurePauseCount),
-    shadowMinDays: Number(f.shadowMinDays),
-    shadowMinDecisions: Number(f.shadowMinDecisions),
   };
 }
 
@@ -128,7 +123,7 @@ function Section() {
 
   const refresh = () => void qc.invalidateQueries({ queryKey: INTERESTED_LEADS_KEY });
   const setMode = useMutation({
-    mutationFn: (b: { mode: Mode; confirmRisks?: boolean; overrideShadow?: boolean }) =>
+    mutationFn: (b: { mode: Mode; confirmRisks?: boolean }) =>
       api<Settings>(`${INTERESTED_LEADS_API}/mode`, { method: "PUT", json: b, notify: `Interested leads: ${MODE_LABEL[b.mode]}` }),
     onSettled: refresh,
   });
@@ -148,23 +143,21 @@ function Section() {
   if (!s && !(settings.error instanceof ApiError && settings.error.status === 503)) return null;
 
   const mode = s?.mode ?? "off";
+  // Why Full auto can't be chosen now, or null: the server flag, then the Shadow run (no override).
+  const fullAutoBlocked = !s
+    ? "Loading"
+    : !s.fullAutoBuilt
+      ? "Full auto is not available yet (Phase 2)"
+      : !s.fullAutoFlag
+        ? "Full auto is turned off on this server (INTERESTED_LEADS_FULL_AUTO_ENABLED)"
+        : !s.shadow.ready
+          ? `Full auto needs a Shadow run of ${s.shadowMinDays} days or ${s.shadowMinDecisions} decisions first (so far ${s.shadow.days} days, ${s.shadow.decisions} decisions)`
+          : null;
   const pick = async (m: Mode) => {
     if (m === mode) return;
     if (m === "full_auto") {
-      if (!s?.fullAutoAvailable) return;
-      let overrideShadow = false;
-      if (!s.shadow.ready) {
-        if (
-          !(await confirm({
-            title: "Shadow has not run long enough",
-            body: `Full auto normally needs a Shadow run of ${s.shadowMinDays} days or ${s.shadowMinDecisions} decisions (so far ${s.shadow.days} days, ${s.shadow.decisions} decisions). Override it? This is logged.`,
-            confirmText: "Override",
-            tone: "danger",
-          }))
-        )
-          return;
-        overrideShadow = true;
-      }
+      // No override: the server flag and a long enough Shadow run first (the button is disabled until then).
+      if (fullAutoBlocked || !s?.fullAutoAvailable) return;
       if (
         !(await confirm({
           title: "Switch to Full auto?",
@@ -174,7 +167,7 @@ function Section() {
         }))
       )
         return;
-      setMode.mutate({ mode: m, confirmRisks: true, ...(overrideShadow ? { overrideShadow: true } : {}) });
+      setMode.mutate({ mode: m, confirmRisks: true });
       return;
     }
     if (
@@ -213,7 +206,7 @@ function Section() {
           </p>
           <div role="radiogroup" aria-label="Interested leads mode" className="inline-flex flex-wrap rounded-lg border border-line bg-surface p-0.5">
             {(["off", "review_first", "shadow", "full_auto"] as Mode[]).map((m) => {
-              const unavailable = m === "full_auto" && !s?.fullAutoAvailable;
+              const unavailable = m === "full_auto" && !!fullAutoBlocked;
               return (
                 <button
                   key={m}
@@ -222,7 +215,7 @@ function Section() {
                   aria-checked={mode === m}
                   aria-disabled={unavailable || undefined}
                   disabled={setMode.isPending || unavailable}
-                  title={unavailable ? "Full auto needs INTERESTED_LEADS_FULL_AUTO_ENABLED on the server" : undefined}
+                  title={unavailable ? fullAutoBlocked! : undefined}
                   onClick={() => void pick(m)}
                   className={`rounded-md px-3 py-1.5 text-sm font-semibold transition ${mode === m ? "bg-accent text-white shadow-sm" : unavailable ? "cursor-not-allowed text-slate-400" : "text-slate-550 hover:text-ink"}`}
                 >
@@ -233,7 +226,7 @@ function Section() {
           </div>
           {s ? (
             <p className="text-xs text-slate-550" data-testid="il-full-auto-note">
-              {s.fullAutoAvailable ? "Full auto can be chosen. " : s.fullAutoBuilt ? "Full auto is turned off on this server. " : "Full auto is not available yet (Phase 2). "}
+              {fullAutoBlocked ? `${fullAutoBlocked}. ` : "Full auto can be chosen. "}
               It needs INTERESTED_LEADS_FULL_AUTO_ENABLED on the server (now {s.fullAutoFlag ? "on" : "off"}) and a Shadow run of{" "}
               {s.shadowMinDays} days or {s.shadowMinDecisions} decisions — so far {s.shadow.days} days, {s.shadow.decisions} decisions
               {s.shadow.running ? " (Shadow is running)" : s.shadow.startedAt ? " (last run ended)" : " (Shadow has not run)"}. The decision count
@@ -381,10 +374,11 @@ function Section() {
               </p>
             </fieldset>
 
-            <fieldset className="grid gap-4 sm:grid-cols-2">
+            <fieldset>
               <legend className="mb-2 text-sm font-semibold text-ink">Before Full auto can be chosen: a Shadow run of</legend>
-              <Num id="il-shadow-days" label="Days" hint="Default 7" value={form.shadowMinDays} min={s.limits.shadowMinDays.min} max={s.limits.shadowMinDays.max} onChange={(v) => set({ shadowMinDays: v })} />
-              <Num id="il-shadow-decisions" label="or decisions" hint="Default 50 (whichever comes first; an admin can override with a confirmation)" value={form.shadowMinDecisions} min={s.limits.shadowMinDecisions.min} max={s.limits.shadowMinDecisions.max} onChange={(v) => set({ shadowMinDecisions: v })} />
+              <p className="text-sm text-slate-550" data-testid="il-shadow-gate">
+                {s.shadowMinDays} days or {s.shadowMinDecisions} decisions, whichever comes first. Set on the server (FULL_AUTO_MIN_DAYS, FULL_AUTO_MIN_DECISIONS); there is no override.
+              </p>
             </fieldset>
 
             {save.error ? <ErrorNote error={save.error} /> : null}

@@ -247,6 +247,14 @@ async function settle(lead: InterestedLead, row: InterestedLeadAuto, gate: Exclu
   return "review";
 }
 
+/** Why Full auto must not queue anything now (stopped, mode changed, paused), read fresh; null = it may. */
+async function haltReason(): Promise<string | null> {
+  const s = await prisma.interestedLeadSettings.findUnique({ where: { id: SETTINGS_ID } });
+  if (!s || effectiveMode(s) !== "full_auto") return "Full auto was stopped (Stop all now or a mode change)";
+  if (s.pausedAt) return `Full auto is paused (${s.pausedReason ?? "no reason given"})`;
+  return null;
+}
+
 /**
  * Hand ONE message to the existing WhatsApp queue, through the same separate sender as a person's send. The lead is
  * claimed first (status New → sending), so a person's click meanwhile can't send it twice.
@@ -265,6 +273,16 @@ async function queueAuto(lead: InterestedLead, e: Evaluation, row: InterestedLea
   const send = await prisma.interestedLeadSend.create({
     data: { leadId: lead.id, attempt, via: "auto", templateId: copy.sourceTemplateId, copyId: copy.id, listingId: e.listing?.id ?? null, status: "queued", createdByEmail: null },
   });
+  // Kill switch: Stop all now, a mode change or a pause since this tick began → nothing is queued (read fresh, right
+  // before the queue). The lead is a person's again, with its attempt not used.
+  const halt = await haltReason();
+  if (halt) {
+    const why = `Not sent: ${halt}`.slice(0, 300);
+    await prisma.interestedLeadSend.update({ where: { id: send.id }, data: { status: "cancelled", error: halt.slice(0, 500) } });
+    await prisma.interestedLead.updateMany({ where: { id: lead.id, status: "sending" }, data: { status: "needs_review", sentVia: null, sendAttempts: lead.sendAttempts, reason: why, result: null } });
+    await finish(row.id, { ...facts, state: "review", code: "stopped", reason: why, finishedAt: now });
+    return "review";
+  }
   try {
     const name = [e.recipient.firstName, e.recipient.lastName].filter(Boolean).join(" ") || null;
     const batchId = await followUpDeps().createBatch({
@@ -280,6 +298,15 @@ async function queueAuto(lead: InterestedLead, e: Evaluation, row: InterestedLea
     const item = await prisma.whatsAppSend.findFirst({ where: { batchId }, select: { id: true } });
     await prisma.interestedLeadSend.update({ where: { id: send.id }, data: { batchId, whatsappSendId: item?.id ?? null } });
     await prisma.interestedLead.update({ where: { id: lead.id }, data: { whatsappSendId: item?.id ?? null } });
+    // Stopped while the message was being queued (Stop all now's own cancel may have run before it existed): cancelled
+    // here while it still waits in the queue. A message the worker already took finishes, as with Stop all now.
+    const late = await haltReason();
+    if (late && (await cancelSendIfWaiting(await latestSend(lead.id), late))) {
+      const why = `Not sent: ${late}`.slice(0, 300);
+      await prisma.interestedLead.updateMany({ where: { id: lead.id, status: "sending" }, data: { status: "needs_review", reason: why, result: null } });
+      await finish(row.id, { ...facts, state: "review", code: "stopped", reason: why, sendId: send.id, finishedAt: now });
+      return "review";
+    }
   } catch (err) {
     const msg = (err instanceof Error ? err.message : String(err)).slice(0, 250);
     await prisma.interestedLeadSend.update({ where: { id: send.id }, data: { status: "failed", error: msg } });

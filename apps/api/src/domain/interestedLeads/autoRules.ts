@@ -131,5 +131,9 @@ export async function decideForAuto(lead: InterestedLead, s: InterestedLeadSetti
     totalCap: e?.dailyCap ?? s.dailyCap,
     nextSendAt: o.nextSendAt,
   });
+  // The manual WhatsApp button's own verdict on the same evaluate(): whatever it would refuse is never auto-sent (its
+  // time rules, the sending hours and today's cap, are Full auto's waits above).
+  const refused = gate.action === "send" ? e?.blocks.find((b) => b.code !== "outside_window" && b.code !== "cap_reached") : undefined;
+  if (refused) return { gate: { action: "review", code: "send_blocked", reason: refused.reason }, evaluation: e, threshold, listingId };
   return { gate, evaluation: e, threshold, listingId };
 }

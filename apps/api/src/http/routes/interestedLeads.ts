@@ -4,8 +4,8 @@
 //   GET  /config                      mode, whether Full auto can run on this server
 //   GET  /settings, PUT /settings     ADMIN   threshold, cap (≤ Meta's messaging limit), gap, hours, fields → templates,
 //                                             pause thresholds, Shadow → Full auto requirement; + FP rate, Shadow progress
-//   PUT  /mode                        ADMIN   { mode, confirmRisks?, overrideShadow? } — Full auto: flag, Shadow run (or
-//                                             override), risks confirmed (Phase D: built; test mode on, industries off)
+//   PUT  /mode                        ADMIN   { mode, confirmRisks?, overrideShadow? } — Full auto: flag, Shadow run (no
+//                                             override; FULL_AUTO_MIN_*), risks confirmed (Phase D: built; test mode on, industries off)
 //   POST /stop-all                    ADMIN   kill switch: back to Review first, cancel this feature's waiting messages
 //   PUT  /auto/settings               ADMIN   Phase D: { autoDailyCap?, testMode?, confirmTestModeOff?, testAllowlist? }
 //   POST /auto/pause, /auto/resume    ADMIN   Phase D: pause Full auto by hand (cancels its waiting messages) / resume it
@@ -150,8 +150,9 @@ const settingsBody = z.object({
   templateMap: z.record(z.string().max(200), z.record(z.string().max(8), z.string().max(191))),
   optOutPausePct: z.number(),
   failurePauseCount: z.number(),
-  shadowMinDays: z.number(),
-  shadowMinDecisions: z.number(),
+  // Ignored: the Shadow run Full auto needs is set on the server (FULL_AUTO_MIN_DAYS / FULL_AUTO_MIN_DECISIONS).
+  shadowMinDays: z.number().optional(),
+  shadowMinDecisions: z.number().optional(),
 });
 interestedLeadsRouter.put(
   "/settings",

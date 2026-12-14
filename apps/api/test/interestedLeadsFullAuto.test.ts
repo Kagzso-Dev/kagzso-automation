@@ -66,6 +66,10 @@ const env = vi.hoisted(() => ({
   qualityError: null as string | null,
   refuse: 0,
   batches: [] as any[],
+  /** Runs once, inside the next do-not-call read (a Full auto tick, after its own mode check). */
+  dncHook: null as null | (() => Promise<void>),
+  /** Runs once, inside the next queue write (after the message is queued, before its id is saved). */
+  batchHook: null as null | (() => Promise<void>),
 }));
 const generate = vi.fn(async (prompt: string) => {
   const key = Object.keys(ANSWERS).find((k) => prompt.includes(k));
@@ -83,7 +87,12 @@ async function installDeps() {
       if (env.qualityError) throw new Error(env.qualityError);
       return env.quality;
     },
-    doNotCallPhones: async () => env.dnc,
+    doNotCallPhones: async () => {
+      const h = env.dncHook;
+      env.dncHook = null;
+      if (h) await h();
+      return env.dnc;
+    },
     businessFor: async () => null,
     createSendBatch: async () => {
       throw new Error("Full auto never uses the existing send path's batch creation");
@@ -103,6 +112,9 @@ async function installDeps() {
       env.batches.push(m);
       const batch = fake.seed("whatsAppSendBatch", { templateId: m.templateId, minDelaySec: 0, maxDelaySec: 0, total: 1 });
       fake.seed("whatsAppSend", { batchId: batch.id, templateId: m.templateId, phone: m.phone, name: m.name, body: m.body, status: "QUEUED" });
+      const h = env.batchHook;
+      env.batchHook = null;
+      if (h) await h();
       return batch.id;
     },
   });
@@ -186,9 +198,13 @@ async function testModeOff() {
   const r = await call("PUT", `${IL}/auto/settings`, "ADMIN", { testMode: false, confirmTestModeOff: true });
   expect(r.status, JSON.stringify(r.data)).toBe(200);
 }
+/** Full auto chosen the only way there is: after a Shadow run long enough (8 days here; no override). */
 async function chooseFullAuto() {
   settings();
-  const m = await call("PUT", `${IL}/mode`, "ADMIN", { mode: "full_auto", overrideShadow: true, confirmRisks: true });
+  const st = settingsRow();
+  // As if Shadow had run 8 days (calls are read from when the mode first left Off, as setMode does).
+  Object.assign(st, { mode: "shadow", shadowStartedAt: new Date(Date.now() - 8 * 24 * 60 * MIN), shadowEndedAt: null, scanFrom: st.scanFrom ?? new Date(), scanCursor: st.scanCursor ?? new Date() });
+  const m = await call("PUT", `${IL}/mode`, "ADMIN", { mode: "full_auto", confirmRisks: true });
   expect(m.status, JSON.stringify(m.data)).toBe(200);
 }
 /** Full auto chosen, the lead analysed and matched with the industry still OFF (nothing picked), then `mutate`, then on. */
@@ -219,6 +235,8 @@ function reset() {
   env.qualityError = null;
   env.refuse = 0;
   env.batches = [];
+  env.dncHook = null;
+  env.batchHook = null;
   generate.mockClear();
   fake.seed("aiCallRunFlow", { runId: "run-ta", flowVersion: { flow: { language: "ta" } } });
   seedCatalog();
@@ -382,6 +400,18 @@ describe("every rule: Needs review with the rule's reason, nothing sent (test mo
     ["an industry conflict (0058)", "TX-KOT", "industry_conflict", (l) => Object.assign(fake.tables.interestedLead.find((x) => x.id === l.id)!, { matchedBy: "stated_conflict" })],
     ["the number on the opt-out list", "TX-KOT", "opted_out", (l) => void fake.seed("interestedLeadSuppression", { phone: l.waPhone, reason: "opted_out" })],
     ["the number on a do-not-contact list", "TX-KOT", "opted_out", (l) => void env.dnc.add(`+${l.waPhone}`)],
+    // No approved template: the lead goes to Needs review (a copy found not approved by the sweep pauses Full auto: "auto-pause").
+    ["the industry has no template copy", "TX-KOT", "no_template", () => void fake.tables.followUpTemplateCopy.splice(0)],
+    [
+      "the template is not approved in Meta (the copy already marked not approved)",
+      "TX-KOT",
+      "template_not_approved",
+      () => {
+        Object.assign(fake.tables.followUpTemplateCopy[0]!, { approvalStatus: "not_approved" });
+        env.approved = new Set();
+      },
+      /not approved in Meta/,
+    ],
     ["the number already received this template (any feature)", "TX-KOT", "duplicate_template", (l) => void fake.seed("whatsAppSend", { phone: l.waPhone, templateId: ids.tpl, status: "SENT" })],
     ["a blank placeholder", "TX-KOT", "template_variables", () => Object.assign(fake.tables.followUpTemplateCopy[0]!, { placeholderMap: { first_name: "client.name" } }), /No value for \{\{first_name\}\}/],
     [
@@ -590,6 +620,49 @@ describe("a waiting lead is never sent late or against a changed setting (it sta
     expect(settingsRow().pausedAt).toBeNull();
     expect(events("auto_paused")).toEqual([]);
     expect(fake.tables.interestedLeadAuto).toEqual([]);
+  });
+});
+
+/* ================================================================== kill switch, the manual button's verdict */
+
+describe("Stop all now and a pause halt Full auto at once, even in the middle of a send", () => {
+  it.each([
+    ["Stop all now", () => call("POST", `${IL}/stop-all`, "ADMIN", {}), /Not sent: Full auto was stopped/],
+    ["a pause", () => call("POST", `${IL}/auto/pause`, "ADMIN", { reason: "checking" }), /Not sent: Full auto is paused \(Paused by an admin: checking\)/],
+  ])("%s pressed after the tick began, before the message is queued: nothing queued, the lead is a person's again", async (_n, press, reason) => {
+    void _n;
+    const lead = await leadThenOn("+919876500001", "TX-KOT", () => {
+      env.dncHook = async () => void (await press());
+    });
+    expect(env.batches).toEqual([]);
+    expect(lead).toMatchObject({ status: "needs_review", sentVia: null, sendAttempts: 0 });
+    expect(lead.reason).toMatch(reason);
+    expect(autoOf("+919876500001")).toMatchObject({ state: "review", code: "stopped" });
+    expect(autoSends()).toEqual([expect.objectContaining({ status: "cancelled" })]);
+    advance(10 * MIN);
+    await tick();
+    expect(env.batches).toEqual([]);
+  });
+
+  it("Stop all now pressed while the message is being queued: it is cancelled while it still waits", async () => {
+    const lead = await leadThenOn("+919876500001", "TX-KOT", () => {
+      env.batchHook = async () => void (await call("POST", `${IL}/stop-all`, "ADMIN", {}));
+    });
+    expect(env.batches).toHaveLength(1);
+    expect(fake.tables.whatsAppSend.every((w) => w.status === "CANCELLED")).toBe(true);
+    expect(lead).toMatchObject({ status: "needs_review" });
+    expect(lead.reason).toMatch(/Not sent: Full auto was stopped/);
+    expect(autoOf("+919876500001")).toMatchObject({ state: "review", code: "stopped" });
+    expect(settingsRow().mode).toBe("review_first");
+  });
+});
+
+describe("the manual WhatsApp button's own verdict (the same evaluate())", () => {
+  it("a lead the button would refuse is never auto-sent: Needs review with the button's reason", async () => {
+    const lead = await leadThenOn("+919876500001", "TX-KOT", (l) => void Object.assign(l, { sendAttempts: 2 }));
+    expect(env.batches).toEqual([]);
+    expect(autoOf("+919876500001")).toMatchObject({ state: "review", code: "send_blocked" });
+    expect(lead).toMatchObject({ status: "needs_review", reason: "Full auto: Already tried 2 times: not sent again." });
   });
 });
 

@@ -116,7 +116,7 @@ test mode and sends nothing until an industry's auto-send switch is on: see [Ful
 | Sending hours | 9:00 AM – 9:00 PM, India (IST) | Uses the same time picker as the other schedules. |
 | Interest fields → template per language | none | |
 | Auto-pause | 3 % opt-outs / blocks in 24 h, 3 failures in a row | Full auto pauses on these, judging the opt-out rate only from 30 auto messages in 24 h. It also pauses on a template no longer approved and on WhatsApp's quality rating Yellow or Red (read from Meta with the existing phone-number call). |
-| Shadow before Full auto | 7 days or 50 decisions | Whichever comes first, counted over the latest Shadow run. An admin can override it with a confirmation, which is logged. |
+| Shadow before Full auto | 7 days or 50 decisions | Whichever comes first, counted over the latest Shadow run. Set on the server only (`FULL_AUTO_MIN_DAYS`, `FULL_AUTO_MIN_DECISIONS`) and shown read-only. There is no override. |
 
 - **Change log (audit):** every mode change and every changed setting is logged with who, when and old → new, as
   are Stop all now, sends, dismissals and consent lines ticked by a person. The last 10 setting and mode changes
@@ -126,7 +126,8 @@ test mode and sends nothing until an industry's auto-send switch is on: see [Ful
   already being sent finishes.
 - **Full auto:** in order, it needs:
   1. `INTERESTED_LEADS_FULL_AUTO_ENABLED=true`
-  2. the Shadow requirement, or the admin override
+  2. the Shadow requirement (`FULL_AUTO_MIN_DAYS` days or `FULL_AUTO_MIN_DECISIONS` decisions; no override). Until
+     then the option stays disabled and says why.
   3. the risks confirmed
 
   Then see [Full auto](#full-auto-phase-d-migration-0061): test mode, the allowlist and each industry's switch.
@@ -701,7 +702,7 @@ runs in the worker's 15-second tick, only while the effective mode is Full auto 
 ### Safe by default
 
 - **Mode:** still Off, as saved. Full auto can be chosen only with `INTERESTED_LEADS_FULL_AUTO_ENABLED=true`, after a
-  Shadow run (or the logged admin override), with the risks confirmed.
+  long enough Shadow run (no override), with the risks confirmed.
 - **Test mode:** ON. Only the numbers on the test allowlist (at most 20) are sent. Any other lead that passes every
   rule is logged **Test mode: not sent** and stays New for a person to send.
 - **Every industry's auto-send:** OFF. Full auto picks nothing until an admin switches an industry on, under
@@ -767,7 +768,13 @@ A pause:
 
 Only an admin resumes it (logged `auto_resumed`). The pause counts restart from the resume. An admin can also pause
 by hand. **Stop all now** is unchanged: it sets the mode back to Review first and cancels every waiting message of
-the feature.
+the feature. Full auto also reads the mode and the pause again right before it queues a message, and once more right
+after: a stop or pause pressed in between means the message is not queued, or is cancelled while it still waits. Its
+lead goes to Needs review, "Not sent: Full auto was stopped".
+
+**The manual button's verdict.** Full auto uses the same check as a person's WhatsApp button (`evaluate`). Anything
+that button would refuse, other than the sending hours and today's cap (Full auto waits for those), sends the lead to
+Needs review with the button's own reason (`send_blocked`).
 
 ### Auto-sent tab (admins and editors)
 
@@ -826,8 +833,8 @@ it: stop the API and worker, deploy the code from before 0061, then run
    mode is on and every industry is off.
 2. **Set the server flag.** Set `INTERESTED_LEADS_FULL_AUTO_ENABLED=true` in the server's `.env`, then restart the
    API and the worker.
-3. **Choose Full auto.** In Settings → Interested leads, click **Full auto**. Override the Shadow requirement if
-   asked, then confirm the risks. The change log shows the mode change.
+3. **Choose Full auto.** Once Shadow has run `FULL_AUTO_MIN_DAYS` days or made `FULL_AUTO_MIN_DECISIONS` decisions,
+   click **Full auto** in Settings → Interested leads, then confirm the risks. The change log shows the mode change.
 4. **Set up test mode.** Keep test mode **on**. Put only your own test numbers on the allowlist, then save.
 5. **Switch on one industry.** On WhatsApp follow-ups → Templates, open **one** industry and tick **Auto-send**.
    Set the auto daily cap to **20** or lower.

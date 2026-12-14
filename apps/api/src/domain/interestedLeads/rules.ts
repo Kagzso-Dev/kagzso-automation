@@ -303,7 +303,8 @@ export type GateCode =
   | "wrong_lead"
   | "listing_ambiguous"
   | "mapping_guard"
-  | "header_template";
+  | "header_template"
+  | "send_blocked";
 
 export type Gate =
   | { action: "send" }

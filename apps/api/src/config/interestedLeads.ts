@@ -38,6 +38,20 @@ export function isFullAutoAllowed(): boolean {
   return ON_VALUES.includes((process.env.INTERESTED_LEADS_FULL_AUTO_ENABLED ?? "").trim().toLowerCase());
 }
 
+/**
+ * The Shadow run Full auto needs before it can be chosen: FULL_AUTO_MIN_DAYS days OR FULL_AUTO_MIN_DECISIONS decisions
+ * (defaults 7 and 50), set on the server only. A missing, non-whole or out-of-range value keeps the default. There is
+ * no override: until the run is long enough, Full auto can't be chosen.
+ */
+export function fullAutoShadowGate(): { days: number; decisions: number } {
+  const read = (name: string, def: number, max: number) => {
+    const raw = (process.env[name] ?? "").trim();
+    const n = /^\d+$/.test(raw) ? Number(raw) : NaN;
+    return Number.isInteger(n) && n >= 1 && n <= max ? n : def;
+  };
+  return { days: read("FULL_AUTO_MIN_DAYS", 7, 90), decisions: read("FULL_AUTO_MIN_DECISIONS", 50, 1000) };
+}
+
 /** True only when INTERESTED_LEADS_OPTOUT_UNSUBSCRIBES says on: an opt-out also unsubscribes the WhatsApp contact. */
 export function optOutUnsubscribesContact(): boolean {
   return ON_VALUES.includes((process.env.INTERESTED_LEADS_OPTOUT_UNSUBSCRIBES ?? "").trim().toLowerCase());

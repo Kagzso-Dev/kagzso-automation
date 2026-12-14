@@ -32,7 +32,8 @@ let base = "";
 const B = "/api/interested-leads";
 const NOON_IST = new Date("2026-12-11T12:00:00+05:30");
 const MIN = 60_000;
-const DAY = 24 * 60 * MIN;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
 
 type Who = "ADMIN" | "EDITOR";
 // A fresh user id per test, so the routes' per-user rate limit (60 writes a minute) never spans tests.
@@ -204,6 +205,8 @@ const leadOf = (phone: string) => leads().find((l) => l.phone === phone)!;
 const shadowOf = (phone: string) => fake.tables.interestedLeadShadow.find((r) => r.leadId === leadOf(phone)?.id)!;
 const flags = (fullAuto: boolean) => {
   process.env.INTERESTED_LEADS_FULL_AUTO_ENABLED = fullAuto ? "true" : "false";
+  delete process.env.FULL_AUTO_MIN_DAYS;
+  delete process.env.FULL_AUTO_MIN_DECISIONS;
 };
 
 beforeAll(async () => {
@@ -361,29 +364,64 @@ describe("modes and settings", () => {
 describe("Full auto (Phase D): the same gates, then built", () => {
   it("needs the server flag first", async () => {
     flags(false);
-    const r = await call("PUT", `${B}/mode`, "ADMIN", { mode: "full_auto", confirmRisks: true, overrideShadow: true });
+    const r = await call("PUT", `${B}/mode`, "ADMIN", { mode: "full_auto", confirmRisks: true });
     expect(r.status).toBe(403);
     expect(r.data.error).toMatch(/INTERESTED_LEADS_FULL_AUTO_ENABLED/);
   });
 
-  it("then a Shadow run of 7 days or 50 decisions (or an override) and the risks ticked — then it is chosen, sending nothing by itself", async () => {
+  it("then a Shadow run of 7 days or 50 decisions, with NO override, and the risks ticked — then it is chosen, sending nothing by itself", async () => {
     const noShadow = await call("PUT", `${B}/mode`, "ADMIN", { mode: "full_auto", confirmRisks: true });
     expect(noShadow.status).toBe(409);
     expect(noShadow.data.error).toMatch(/Run Shadow mode first.*7 days or 50 decisions/);
-    const noTick = await call("PUT", `${B}/mode`, "ADMIN", { mode: "full_auto", overrideShadow: true });
-    expect(noTick.status).toBe(400);
-    const chosen = await call("PUT", `${B}/mode`, "ADMIN", { mode: "full_auto", overrideShadow: true, confirmRisks: true });
+    // The old override is ignored: still refused, nothing logged as overridden.
+    expect((await call("PUT", `${B}/mode`, "ADMIN", { mode: "full_auto", overrideShadow: true, confirmRisks: true })).status).toBe(409);
+    await setup("shadow");
+    advance(7 * DAY - MIN);
+    expect((await call("PUT", `${B}/mode`, "ADMIN", { mode: "full_auto", overrideShadow: true, confirmRisks: true })).status).toBe(409);
+    expect(fake.tables.interestedLeadSettings[0].mode).toBe("shadow");
+
+    // 7 days of Shadow: ready. The risks must still be ticked.
+    advance(MIN);
+    const s = (await call("GET", `${B}/settings`)).data;
+    expect(s.shadow).toMatchObject({ ready: true, running: true, needDays: 7, needDecisions: 50 });
+    expect((await call("PUT", `${B}/mode`, "ADMIN", { mode: "full_auto" })).status).toBe(400);
+    const chosen = await call("PUT", `${B}/mode`, "ADMIN", { mode: "full_auto", confirmRisks: true });
     expect(chosen.status).toBe(200);
     expect(chosen.data).toMatchObject({ mode: "full_auto", effectiveMode: "full_auto", testMode: true, autoDailyCap: 20, paused: null });
     expect(fake.tables.interestedLeadSettings[0].autoFromAt).toEqual(new Date());
+    expect(fake.tables.interestedLeadEvent.filter((e) => e.type === "shadow_overridden")).toEqual([]);
+  });
 
-    // A Shadow run of 7 days satisfies the requirement without the override.
+  it("50 Shadow decisions are enough before 7 days (deleted leads' decisions count, as designed)", async () => {
     await setup("shadow");
-    advance(7 * DAY);
-    const s = (await call("GET", `${B}/settings`)).data;
-    expect(s.shadow).toMatchObject({ ready: true, running: true, needDays: 7, needDecisions: 50 });
+    advance(HOUR);
+    for (let i = 0; i < 49; i++) fake.seed("interestedLeadShadow", { leadId: `l${i}`, decision: "would_review", reason: "x", language: "en", threshold: 0.85, decidedAt: new Date() });
+    expect((await call("PUT", `${B}/mode`, "ADMIN", { mode: "full_auto", confirmRisks: true })).status).toBe(409);
+    fake.seed("interestedLeadShadow", { leadId: "l49", decision: "would_send", reason: "x", language: "en", threshold: 0.85, decidedAt: new Date() });
     expect((await call("PUT", `${B}/mode`, "ADMIN", { mode: "full_auto", confirmRisks: true })).status).toBe(200);
-    expect(fake.tables.interestedLeadSettings[0].mode).toBe("full_auto");
+  });
+
+  it("the gate comes from FULL_AUTO_MIN_DAYS / FULL_AUTO_MIN_DECISIONS on the server; Settings can't change it", async () => {
+    process.env.FULL_AUTO_MIN_DAYS = "2";
+    process.env.FULL_AUTO_MIN_DECISIONS = "500";
+    await setup("shadow");
+    let s = (await call("GET", `${B}/settings`)).data;
+    expect(s).toMatchObject({ shadowMinDays: 2, shadowMinDecisions: 500, shadow: { needDays: 2, needDecisions: 500, ready: false } });
+    // A value saved in Settings is ignored (an old page may still send one): the gate and the saved row stay.
+    const saved = await call("PUT", `${B}/settings`, "ADMIN", { ...SETTINGS, shadowMinDays: 1, shadowMinDecisions: 1 });
+    expect(saved.status).toBe(200);
+    expect(saved.data).toMatchObject({ shadowMinDays: 2, shadowMinDecisions: 500 });
+    expect(fake.tables.interestedLeadSettings[0]).toMatchObject({ shadowMinDays: 7, shadowMinDecisions: 50 });
+    advance(2 * DAY);
+    expect((await call("PUT", `${B}/mode`, "ADMIN", { mode: "full_auto", confirmRisks: true })).status).toBe(200);
+
+    // Missing, not a whole number, or out of range: the defaults 7 / 50.
+    for (const [d, n] of [["", ""], ["0", "0"], ["abc", "1.5"], ["91", "1001"]]) {
+      process.env.FULL_AUTO_MIN_DAYS = d;
+      process.env.FULL_AUTO_MIN_DECISIONS = n;
+      s = (await call("GET", `${B}/settings`)).data;
+      expect(s).toMatchObject({ shadowMinDays: 7, shadowMinDecisions: 50 });
+    }
   });
 });
 

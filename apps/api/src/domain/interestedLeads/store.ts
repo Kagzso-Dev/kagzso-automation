@@ -21,6 +21,7 @@ import {
   FULL_AUTO_BUILT,
   FULL_AUTO_MIN_THRESHOLD,
   isFullAutoAllowed,
+  fullAutoShadowGate,
   LIMITS,
   MAX_SEND_ATTEMPTS,
   MESSAGING_LIMIT_CACHE_MS,
@@ -168,7 +169,9 @@ async function shadowDecisionsIn(s: InterestedLeadSettings): Promise<number> {
 
 export async function shadowProgress(s: InterestedLeadSettings, now = new Date()): Promise<ShadowReadiness & { startedAt: Date | null; endedAt: Date | null; running: boolean }> {
   const decisions = await shadowDecisionsIn(s);
-  const r = shadowReadiness({ startedAt: s.shadowStartedAt, endedAt: s.shadowEndedAt, decisions }, s.shadowMinDays, s.shadowMinDecisions, now);
+  // The gate comes from the server (FULL_AUTO_MIN_DAYS / FULL_AUTO_MIN_DECISIONS), not from the saved settings.
+  const gate = fullAutoShadowGate();
+  const r = shadowReadiness({ startedAt: s.shadowStartedAt, endedAt: s.shadowEndedAt, decisions }, gate.days, gate.decisions, now);
   return { ...r, startedAt: s.shadowStartedAt, endedAt: s.shadowEndedAt, running: modeOf(s) === "shadow" };
 }
 
@@ -201,8 +204,9 @@ export async function settingsView(s: InterestedLeadSettings) {
     templateMapConvertedAt: s.templateMapConvertedAt ?? null,
     optOutPausePct: s.optOutPausePct,
     failurePauseCount: s.failurePauseCount,
-    shadowMinDays: s.shadowMinDays,
-    shadowMinDecisions: s.shadowMinDecisions,
+    // Read only: set on the server (FULL_AUTO_MIN_DAYS / FULL_AUTO_MIN_DECISIONS).
+    shadowMinDays: fullAutoShadowGate().days,
+    shadowMinDecisions: fullAutoShadowGate().decisions,
     shadow,
     shadowComparison: comparison.comparison,
     // D: MEASURED from people's flags (Phase 2a, contacts.ts measurement): "Wrong lead" on leads the AI qualified, and
@@ -249,7 +253,10 @@ const SETTING_KEYS = [
   "shadowMinDecisions",
 ] as const;
 
-export async function saveSettings(input: Omit<SettingsInput, "fields"> & { fields?: string[] }, actor: Actor): Promise<InterestedLeadSettings> {
+export async function saveSettings(
+  input: Omit<SettingsInput, "fields" | "shadowMinDays" | "shadowMinDecisions"> & { fields?: string[]; shadowMinDays?: number; shadowMinDecisions?: number },
+  actor: Actor,
+): Promise<InterestedLeadSettings> {
   const before = await getSettings();
   const clean: SettingsInput = {
     ...input,
@@ -258,6 +265,9 @@ export async function saveSettings(input: Omit<SettingsInput, "fields"> & { fiel
     // Phase C: the template-per-industry map is READ ONLY (it was converted once into template copies, which are the
     // only source of templates now); a templateMap sent here is ignored.
     templateMap: templateMapOf(before),
+    // The Shadow run Full auto needs is set on the server (FULL_AUTO_MIN_DAYS / FULL_AUTO_MIN_DECISIONS): ignored here.
+    shadowMinDays: before.shadowMinDays,
+    shadowMinDecisions: before.shadowMinDecisions,
   };
   // F: the cap may never be above WhatsApp's messaging limit (read fresh, so a just-lowered limit counts).
   const limit = await messagingLimit(new Date(), true);
@@ -292,8 +302,8 @@ export async function saveSettings(input: Omit<SettingsInput, "fields"> & { fiel
 export const MODE_LABEL: Record<InterestedLeadsMode, string> = { off: "Off", review_first: "Review first", shadow: "Shadow", full_auto: "Full auto" };
 
 /**
- * Change the mode. Full auto needs, in this order: the server flag, a long enough Shadow run (or an admin's override
- * with its own confirmation), the risks confirmed (and FULL_AUTO_BUILT, true since Phase D). Choosing it sends nothing by
+ * Change the mode. Full auto needs, in this order: the server flag, a long enough Shadow run (FULL_AUTO_MIN_DAYS or
+ * FULL_AUTO_MIN_DECISIONS, set on the server; no override), the risks confirmed (and FULL_AUTO_BUILT, true since Phase D). Choosing it sends nothing by
  * itself: test mode starts ON and every industry's auto-send OFF (0061).
  */
 export async function setMode(next: string, opts: { confirmRisks?: boolean; overrideShadow?: boolean }, actor: Actor): Promise<InterestedLeadSettings> {
@@ -301,10 +311,11 @@ export async function setMode(next: string, opts: { confirmRisks?: boolean; over
   const before = await getSettings();
   if (next === "full_auto") {
     if (!isFullAutoAllowed()) throw new InterestedLeadsError(403, "Full auto is turned off on this server (INTERESTED_LEADS_FULL_AUTO_ENABLED).");
+    // No override (an old page may still send overrideShadow: it is ignored).
     const p = await shadowProgress(before);
-    if (!p.ready && opts.overrideShadow !== true)
+    if (!p.ready)
       throw conflict(
-        `Run Shadow mode first: Full auto needs ${p.needDays} days or ${p.needDecisions} decisions in Shadow (so far ${p.days} days, ${p.decisions} decisions). An admin can override this with a confirmation.`,
+        `Run Shadow mode first: Full auto needs ${p.needDays} days or ${p.needDecisions} decisions in Shadow (so far ${p.days} days, ${p.decisions} decisions).`,
         { shadow: p },
       );
     if (opts.confirmRisks !== true) throw bad("Tick the box to confirm you understand the risks of Full auto.", { confirmRisks: "required" });
@@ -324,7 +335,6 @@ export async function setMode(next: string, opts: { confirmRisks?: boolean; over
   if (old === "shadow") Object.assign(data, { shadowEndedAt: now });
   const after = await prisma.interestedLeadSettings.update({ where: { id: SETTINGS_ID }, data });
   await logEvent({ type: "mode_changed", oldValue: old, newValue: next, detail: `${MODE_LABEL[old]} → ${MODE_LABEL[next]}`, actor });
-  if (next === "full_auto" && opts.overrideShadow === true) await logEvent({ type: "shadow_overridden", newValue: "full_auto", detail: "Full auto chosen before Shadow ran long enough (admin override, confirmed)", actor });
   return after;
 }
 
