@@ -1,14 +1,16 @@
-# Interested leads (Interested customer → WhatsApp) — Phase 1 + 2a, Call follow-ups Phase A + C
+# Interested leads (Interested customer → WhatsApp) — Phase 1 + 2a, Call follow-ups Phase A + C, Full auto (Phase D)
 
 Customers who showed interest on an AI call, and agreed on the call to receive WhatsApp messages, get a WhatsApp
 template after a person clicks **Send template**. **Shadow** mode also runs the Full auto rules on every lead and logs
 what Full auto *would* have sent, so it can be compared with what people did. **Nothing is ever sent without a
 person's click.** Phase 2a moves real interested leads to **WhatsApp Contacts** with an "Interested: <field>" tag,
 adds this feature's **opt-out list**, the **Approve**, **Add to opt-out** and **Wrong lead** actions, and the measured
-false-positive and opt-out rates. Full auto sending, auto-pause and the Auto-sent review tab come in Phase 2b.
+false-positive and opt-out rates. **Phase D** (migration 0061) builds **Full auto**: sending without a click when
+every rule passes, its auto-pause and the **Auto-sent** review tab. It stays off until an admin turns it on, starts in
+test mode and sends nothing until an industry's auto-send switch is on: see [Full auto](#full-auto-phase-d-migration-0061).
 
-- **Settings → Interested leads** (admins only): Off (default) / Review first / Shadow / Full auto (shown, not
-  available yet), Stop all now, the limits and the change log.
+- **Settings → Interested leads** (admins only): Off (default) / Review first / Shadow / Full auto (only with the
+  server flag), Stop all now, the Full auto panel, the limits and the change log.
 - **WhatsApp → Interested leads** (`/interested-leads`, admins and editors): Leads, Needs review, Shadow decisions,
   All. The menu item appears once the mode is not Off. Admins send and approve; editors may also **Add to opt-out**
   and mark a **Wrong lead**. (Now **WhatsApp follow-ups** under each Calls section. Since migration 0059 admins also
@@ -110,10 +112,10 @@ false-positive and opt-out rates. Full auto sending, auto-pause and the Auto-sen
 | --- | --- | --- |
 | Confidence threshold | 0.85 | Minimum 0.7. A lead at or above it (with consent evidence) goes to WhatsApp Contacts without a person. Next to it: the measured false-positive and opt-out rates (Phase 2a). |
 | Daily send cap | 50 | Maximum 200, and never above WhatsApp's current messaging limit. That limit is read live from Meta (`whatsapp_business_manager_messaging_limit`, read only, cached 10 min), shown next to the cap, and shared by every WhatsApp send of the business portfolio. When it can't be read, the page says so and the 200 maximum applies. |
-| Random gap | 20–60 s | Used by Full auto in Phase 2. |
+| Random gap | 20–60 s | Between two Full auto sends. |
 | Sending hours | 9:00 AM – 9:00 PM, India (IST) | Uses the same time picker as the other schedules. |
 | Interest fields → template per language | none | |
-| Auto-pause | 3 % opt-outs / blocks in 24 h, 3 failures in a row | Used in Phase 2. It pauses on these two rates only, because the WhatsApp webhook here carries no quality-rating signal (it handles only `messages`). |
+| Auto-pause | 3 % opt-outs / blocks in 24 h, 3 failures in a row | Full auto pauses on these, judging the opt-out rate only from 30 auto messages in 24 h. It also pauses on a template no longer approved and on WhatsApp's quality rating Yellow or Red (read from Meta with the existing phone-number call). |
 | Shadow before Full auto | 7 days or 50 decisions | Whichever comes first, counted over the latest Shadow run. An admin can override it with a confirmation, which is logged. |
 
 - **Change log (audit):** every mode change and every changed setting is logged with who, when and old → new, as
@@ -122,11 +124,12 @@ false-positive and opt-out rates. Full auto sending, auto-pause and the Auto-sen
 - **Stop all now:** the mode goes back to Review first (Off stays Off), and every message from this feature still
   waiting in the WhatsApp queue is cancelled, the same way as Hard stop. Its lead goes to Needs review. A message
   already being sent finishes.
-- **Full auto:** refused in Phase 1. In order, it will need:
+- **Full auto:** in order, it needs:
   1. `INTERESTED_LEADS_FULL_AUTO_ENABLED=true`
   2. the Shadow requirement, or the admin override
   3. the risks confirmed
-  4. Phase 2
+
+  Then see [Full auto](#full-auto-phase-d-migration-0061): test mode, the allowlist and each industry's switch.
 
 ## The fixed consent question in agent prompts
 
@@ -687,3 +690,154 @@ The changes are on the shared WhatsApp follow-ups page, so they work the same on
 `il_mig_<random>` as it is before 0059, then runs 0059 up, down and up again. After each step it checks with
 `prisma migrate diff` that the database matches the schema exactly, and that a lead saved before 0059 survives every
 step. Then it drops the database. The connection URL is never printed.
+
+## Full auto (Phase D, migration 0061)
+
+Full auto sends a qualified lead's WhatsApp follow-up **without a person's click**, only when every rule passes. It
+runs in the worker's 15-second tick, only while the effective mode is Full auto and it is not paused. Code:
+`apps/api/src/domain/interestedLeads/autoSend.ts`, with the decision in `autoRules.ts` and the review tab in
+`autoReview.ts`.
+
+### Safe by default
+
+- **Mode:** still Off, as saved. Full auto can be chosen only with `INTERESTED_LEADS_FULL_AUTO_ENABLED=true`, after a
+  Shadow run (or the logged admin override), with the risks confirmed.
+- **Test mode:** ON. Only the numbers on the test allowlist (at most 20) are sent. Any other lead that passes every
+  rule is logged **Test mode: not sent** and stays New for a person to send.
+- **Every industry's auto-send:** OFF. Full auto picks nothing until an admin switches an industry on, under
+  WhatsApp follow-ups → Templates → the industry → **Auto-send**.
+- **Auto daily cap:** 20.
+
+### Which leads it picks
+
+Leads in status New that are not deleted, have never been sent, belong to an industry with auto-send on, and were
+analysed after Full auto was chosen (and within the last 24 hours). Leads already waiting for a person are never
+picked. A lead with no industry stays in Needs review.
+
+**One claim per lead.** The table `interested_leads_auto` is unique per lead and per call, so Full auto never sends a
+lead twice, even with two workers or after a restart. A claim older than 10 minutes (the worker stopped mid-way) is
+never sent again: its lead goes to Needs review, "Auto-send interrupted: check before sending".
+
+### The rules (Shadow runs the same function)
+
+Full auto and Shadow decide with the same function, `autoRules.decideForAuto`, so Shadow's "would send" is what Full
+auto sends with test mode off. Checked in order; the first rule that fails decides.
+
+1. **The lead:** the analysis worked, interested, WhatsApp consent, **consent evidence** (never sent without it),
+   and confidence ≥ **0.85**. The saved threshold applies when it is higher; manual sends keep the saved threshold
+   (minimum 0.7). Then a valid number and an allowed field.
+2. **Extended rules:** a stop request on the call, a wrong lead, no industry, an industry conflict, the industry's
+   auto-send switch, more than one listing that could fit, the mapping guard, and **any header that needs a
+   parameter**. That last rule covers LOCATION, IMAGE, VIDEO and DOCUMENT, or a TEXT header with a variable, whether
+   it comes from the copy, from Meta or from the WhatsApp template (0060). Such a template is **never** auto-sent; a
+   static text header is fine.
+3. **Every check a person's send has:** the opt-out and do-not-contact lists, an approved template copy, the same
+   template already sent to the number by any feature, and every placeholder filled.
+4. **Timing (it waits, it is not rejected):** the sending hours, the auto daily cap, the total daily cap (manual and
+   auto together, never above WhatsApp's limit) and the random gap.
+
+A failure in steps 1–3 moves the lead to **Needs review** with the reason "Full auto: …". It is never sent by Full
+auto, but a person can still send it. Two exceptions keep the lead in **New** instead, for a person to decide: its industry's
+auto-send switch was turned off while it waited, or the wait ran too long (the lead was analysed more than 36 hours
+ago, or before Full auto was last chosen). The Auto-sent tab shows each with its reason; the CSV's `code` column
+reads `industry_auto_off` or `expired`. A lead a person sent, dismissed or deleted while it waited is left alone. A lead that would be sent is checked once more with **Meta asked right
+then**. Full auto sends at most one message per tick, through the same separate sender as a person's send
+(`callFollowups/sender.ts`, into the existing WhatsApp queue). It is logged with `via = auto`, `sentVia = auto` and
+an `auto_sent` event, with the number masked.
+
+**Retries:**
+- When the queue refuses the message, Full auto retries **once**, a minute later.
+- When Meta fails a message that reached it, Full auto never retries.
+
+### Auto-pause
+
+Checked every tick before anything is sent:
+
+| Trigger | Pauses when |
+| --- | --- |
+| Opt-outs | At least **30** auto messages in 24 h (since the last resume), and the share that opted out is above the setting (default 3 %). Opt-outs include an "Add to opt-out" from the Auto-sent tab. |
+| Failures | The last N auto messages (default 3) all failed. |
+| Template | A copy of an auto industry is no longer approved in Meta. All of them are re-checked every 15 minutes, and each send is checked right before it goes. |
+| Quality | WhatsApp's quality rating is **YELLOW or RED**. It is read with the existing `services/whatsapp.ts` `getPhoneNumberInfo` call (unchanged) and cached 5 minutes. If it can't be read (an error, no rating, UNKNOWN), Full auto sends nothing and **does not pause**. |
+
+A pause:
+- cancels only Full auto's messages still waiting in the queue; those leads go to Needs review;
+- leaves untouched a person's sends, bulk sends and AI call follow-ups, and a message already being sent;
+- shows a red banner and is logged (`auto_paused`).
+
+Only an admin resumes it (logged `auto_resumed`). The pause counts restart from the resume. An admin can also pause
+by hand. **Stop all now** is unchanged: it sets the mode back to Review first and cancels every waiting message of
+the feature.
+
+### Auto-sent tab (admins and editors)
+
+The Auto-sent tab shows every lead Full auto picked:
+
+- **When it was picked, and the contact.** The number is masked unless you are an admin, in the list and in the CSV.
+- **What Full auto did, and why:**
+  - **Sent**
+  - **Test mode: not sent**
+  - **Held for review**, with the rule
+  - **Waiting**, and until when
+  - **Failed**
+  - **Interrupted**
+- **The industry, template and listing, and the confidence against the threshold.**
+- **The message result.**
+
+On a sent row, mark the outcome:
+- **Good**;
+- **Wrong lead**: the existing false-positive flag, and the number goes on the opt-out list;
+- **Add to opt-out**.
+
+Above the list:
+- today's counters;
+- warnings when Full auto is paused;
+- a warning when 5 % or more of the auto-sent leads were marked Wrong lead (once 10 were sent);
+- a warning when the opt-outs in 24 h reach half the pause threshold.
+
+Use **Export CSV** to download the list.
+
+### API (Phase D)
+
+| Route | Who | |
+| --- | --- | --- |
+| `PUT /api/interested-leads/auto/settings` | admin | `{ autoDailyCap?, testMode?, confirmTestModeOff?, testAllowlist? }`. Turning test mode off needs `confirmTestModeOff: true`. The allowlist must be valid WhatsApp numbers, at most 20, and is logged masked. |
+| `POST /api/interested-leads/auto/pause`, `/auto/resume` | admin | Pause by hand (`{ reason? }`) / resume. |
+| `GET /api/interested-leads/auto`, `/auto.csv` | admin, editor | `?state=&from=&to=`, newest first. |
+| `POST /api/interested-leads/auto/:id/feedback` | admin, editor | `{ feedback: good \| wrong_lead \| opted_out }`, sent rows only. |
+| `PATCH /api/call-followups/industries/:id` | admin | Now also takes `{ autoSend }` (logged). |
+
+### Migration 0061
+
+`0061_interested_leads_full_auto` is additive only:
+- **`interested_leads_settings`:** eight columns (pause, test mode, allowlist, auto cap, `autoFromAt`,
+  `nextAutoSendAt`), with test mode **on** and the cap **20** by default;
+- **`followup_industries.autoSend`:** default **false**;
+- **a new table, `interested_leads_auto`:** no foreign keys.
+
+To check it on a throwaway database, run `node apps/api/scripts/il-0061-migration-check.mjs`. It runs up, down and up
+again, compares the result with the schema each time, checks the safe defaults, and then drops the database. To undo
+it: stop the API and worker, deploy the code from before 0061, then run
+`prisma/migrations/0061_interested_leads_full_auto/down.sql`.
+
+### Turning it on safely (checklist)
+
+1. **Deploy and apply migration 0061** (`npm run prisma:deploy`). Nothing changes yet: the mode is as it was, test
+   mode is on and every industry is off.
+2. **Set the server flag.** Set `INTERESTED_LEADS_FULL_AUTO_ENABLED=true` in the server's `.env`, then restart the
+   API and the worker.
+3. **Choose Full auto.** In Settings → Interested leads, click **Full auto**. Override the Shadow requirement if
+   asked, then confirm the risks. The change log shows the mode change.
+4. **Set up test mode.** Keep test mode **on**. Put only your own test numbers on the allowlist, then save.
+5. **Switch on one industry.** On WhatsApp follow-ups → Templates, open **one** industry and tick **Auto-send**.
+   Set the auto daily cap to **20** or lower.
+6. **Watch the Auto-sent tab.** Allowlisted leads show **Sent**; others show **Test mode: not sent** and stay New
+   for a person. Rows **Held for review** give the rule. Mark each sent one Good, Wrong lead or Add to opt-out.
+7. **Pause, resume and stop.**
+   - **Pause Full auto** (Settings) stops it and cancels only its waiting messages; **Resume** restarts it.
+   - **Stop all now** sets the mode back to Review first and cancels every waiting message.
+   - An automatic pause shows its reason in the red banner.
+8. **Turn test mode off only after a clean run.** Wait until every allowlisted send looked right, with no Wrong lead
+   and no unexpected Held for review. Then untick test mode and confirm. Watch the Auto-sent tab and the pause banner
+   closely for the first days. Add more industries one at a time.
+
