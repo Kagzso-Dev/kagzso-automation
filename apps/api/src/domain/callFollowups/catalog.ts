@@ -114,7 +114,7 @@ export async function createIndustry(body: { name: string; keywords?: string[] }
   return row;
 }
 
-export async function updateIndustry(id: string, body: { name?: string; keywords?: string[] }, actor: Actor) {
+export async function updateIndustry(id: string, body: { name?: string; keywords?: string[]; autoSend?: boolean }, actor: Actor) {
   const before = await prisma.followUpIndustry.findUnique({ where: { id } });
   if (!before) throw notFound("Industry");
   const data: Prisma.FollowUpIndustryUpdateInput = {};
@@ -133,8 +133,20 @@ export async function updateIndustry(id: string, body: { name?: string; keywords
     keywords = k.keywords;
     data.keywords = k.keywords;
   }
+  // 0061: Full auto's switch for this industry (default off). Logged on its own line.
+  const autoChanged = body.autoSend !== undefined && body.autoSend !== before.autoSend;
+  if (autoChanged) data.autoSend = body.autoSend;
   if (!Object.keys(data).length) return before;
   const row = await prisma.followUpIndustry.update({ where: { id }, data }).catch(uniqueToConflict(`"${name}" already exists.`));
+  if (autoChanged)
+    await logEvent({
+      type: "industry_changed",
+      oldValue: `${name}: auto ${before.autoSend ? "on" : "off"}`.slice(0, 64),
+      newValue: `${name}: auto ${body.autoSend ? "on" : "off"}`.slice(0, 64),
+      detail: `Full auto ${body.autoSend ? "may now send" : "no longer sends"} ${name} leads`.slice(0, 500),
+      actor,
+    });
+  if (autoChanged && body.name === undefined && body.keywords === undefined) return row;
   if (name !== before.name) await renameInTemplateMap(before.name, name);
   await logEvent({
     type: "industry_changed",
@@ -544,6 +556,7 @@ export async function catalogTree() {
         id: i.id,
         name: i.name,
         keywords: keywordsOf(i),
+        autoSend: i.autoSend === true, // 0061: Full auto may send this industry's leads (default off)
         counts: { clients: cs.length, listings: cs.reduce((n, c) => n + c.counts.listings, 0), templates: copies.filter((t) => t.kind === "industry" && t.industryId === i.id).length },
         clients: cs,
       };

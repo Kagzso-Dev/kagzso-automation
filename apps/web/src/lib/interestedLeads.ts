@@ -50,6 +50,8 @@ export interface InterestedLeadsConfig {
   optOutUnsubscribes?: boolean;
   languages: { code: string; name: string }[];
   decisions: ShadowDecision[];
+  /** Phase D (0061): Full auto is paused (its banner). Absent on an older API. */
+  paused?: boolean;
 }
 
 export function useInterestedLeadsConfig(enabled = true) {
@@ -107,6 +109,14 @@ export interface Settings {
   updatedByEmail: string | null;
   updatedAt: string;
   counts: { needsReview: number; waiting: number };
+  // Phase D (0061) — absent on an older API: the Full auto panel is then not shown.
+  fullAutoMinThreshold?: number;
+  autoDailyCap?: number;
+  testMode?: boolean;
+  testAllowlist?: string[];
+  paused?: { at: string; reason: string | null; byEmail: string | null } | null;
+  autoFromAt?: string | null;
+  nextAutoSendAt?: string | null;
   limits: {
     threshold: { min: number; max: number };
     dailyCap: { min: number; max: number };
@@ -342,3 +352,58 @@ export const filterQuery = (f: ShadowFilters) => {
 };
 
 export const pct = (r: number | null) => (r === null ? "—" : `${(r * 100).toFixed(1)}%`);
+
+/* ------------------------------------------------------------------ Full auto (Phase D, 0061) */
+
+export type AutoState = "waiting" | "claimed" | "sent" | "review" | "test_skipped" | "failed" | "interrupted";
+export type AutoFeedback = "good" | "wrong_lead" | "opted_out";
+export const AUTO_STATE_LABEL: Record<AutoState, string> = {
+  waiting: "Waiting",
+  claimed: "Being sent",
+  sent: "Sent",
+  review: "Held for review",
+  test_skipped: "Test mode: not sent",
+  failed: "Failed",
+  interrupted: "Interrupted",
+};
+export const AUTO_FEEDBACK_LABEL: Record<AutoFeedback, string> = { good: "Good", wrong_lead: "Wrong lead", opted_out: "Opted out" };
+
+export interface AutoRow {
+  id: string;
+  leadId: string;
+  claimedAt: string;
+  finishedAt: string | null;
+  state: AutoState;
+  code: string | null;
+  reason: string | null;
+  waitUntil: string | null;
+  testMode: boolean;
+  customerName: string | null;
+  /** Masked unless the reader is an admin. */
+  phone: string | null;
+  language: string;
+  industry: string | null;
+  template: string | null;
+  listing: string | null;
+  confidence: number | null;
+  threshold: number;
+  sendStatus: string | null;
+  result: string | null;
+  leadStatus: string | null;
+  wrongLead: boolean;
+  feedback: AutoFeedback | null;
+  feedbackByEmail: string | null;
+  feedbackAt: string | null;
+}
+
+export interface AutoSummary {
+  today: { sent: number; testSkipped: number; review: number; failed: number };
+  waiting: number;
+  interrupted: number;
+  autoDailyCap: number;
+  testMode: boolean;
+  paused: { at: string; reason: string | null; byEmail: string | null } | null;
+  falsePositive: { pct: number; wrongLead: number; sent: number };
+  optOut24h: { pct: number; optedOut: number; sent: number };
+  warnings: string[];
+}

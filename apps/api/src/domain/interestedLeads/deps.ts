@@ -10,7 +10,7 @@ import type { AiCallLanguage } from "@dispatch/shared";
 import { dataQualityConfig } from "../../config/dataQuality.js";
 import { whatsappConfig } from "../../config/whatsapp.js";
 import { generateJson } from "../../services/dataQualityAi.js";
-import { getMessagingLimitTier } from "../../services/whatsapp.js";
+import { getMessagingLimitTier, getPhoneNumberInfo } from "../../services/whatsapp.js";
 import { loadDoNotCallPhones } from "../aiCalls.js";
 import { businessForCall } from "../aiCallCustomerSync.js";
 import { getTemplateVerification } from "../whatsappTemplateVerify.js";
@@ -21,11 +21,14 @@ export interface InterestedLeadsDeps {
   generate(prompt: string): Promise<unknown>;
   /** Meta's verdict on a registered template: "verified" = APPROVED for that name + language. */
   templateStatus(templateId: string): Promise<{ approved: boolean; detail: string }>;
-  /**
-   * Meta's messaging limit tier (e.g. "TIER_250"); throws when it can't be read. There is no quality-rating input:
-   * the WhatsApp webhook here carries no quality signal, so nothing pauses on one.
-   */
+  /** Meta's messaging limit tier (e.g. "TIER_250"); throws when it can't be read. */
   messagingLimitTier(): Promise<string | null>;
+  /**
+   * Phase D: the sending number's quality rating as Meta reports it now (GREEN, YELLOW, RED, UNKNOWN…), read with the
+   * EXISTING phone-number call (services/whatsapp.ts getPhoneNumberInfo, unchanged); null when Meta gives none. Throws
+   * when it can't be read. Full auto pauses on YELLOW or RED and waits (sends nothing) when it can't be read.
+   */
+  qualityRating(): Promise<string | null>;
   /** Every E.164 number on the existing do-not-call / unsubscribe lists (calls, email and WhatsApp contacts). */
   doNotCallPhones(): Promise<Set<string>>;
   /** The saved customer's business name for {{business_name}}, or null. */
@@ -44,6 +47,7 @@ const defaults: InterestedLeadsDeps = {
     return { approved: item.status === "verified" && !item.headerNeedsParameter, detail: item.headerNeedsParameter ? `header needs ${item.headerNeedsParameter}` : item.reason };
   },
   messagingLimitTier: () => getMessagingLimitTier(),
+  qualityRating: async () => (await getPhoneNumberInfo()).qualityRating ?? null,
   doNotCallPhones: () => loadDoNotCallPhones(whatsappConfig.defaultCountryCode || "91"),
   businessFor: (callLogId, phone, language) => businessForCall(callLogId, phone, language as AiCallLanguage),
   createSendBatch: (templateId, recipient) => createWhatsAppSendBatch({ templateId, recipients: [recipient] }),

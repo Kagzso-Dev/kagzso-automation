@@ -176,7 +176,8 @@ const SETTINGS = {
   shadowMinDecisions: 50,
 };
 async function setup(mode: "review_first" | "shadow" = "review_first") {
-  for (const name of SETTINGS.fields) fake.seed("followUpIndustry", { name }); // the industries are the fields (0055)
+  // the industries are the fields (0055); Phase D: their auto-send on, so Shadow's verdict is about the opt-out rule
+  for (const name of SETTINGS.fields) fake.seed("followUpIndustry", { name, autoSend: true });
   seedCopies({ Restaurant: "tpl-rest", Hospital: "tpl-hosp" });
   expect((await call("PUT", `${B}/settings`, "ADMIN", SETTINGS)).status).toBe(200);
   expect((await call("PUT", `${B}/mode`, "ADMIN", { mode })).status).toBe(200);

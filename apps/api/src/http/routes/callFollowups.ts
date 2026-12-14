@@ -3,7 +3,8 @@
 //
 //   GET    /catalog                         the tree Industry → Clients → Listings, with counts, and the AI agents
 //   POST   /industries                      ADMIN  { name, keywords? }
-//   PATCH  /industries/:id                  ADMIN  { name?, keywords? }   (a rename keeps the template map in step)
+//   PATCH  /industries/:id                  ADMIN  { name?, keywords?, autoSend? }   (a rename keeps the template map in step;
+//                                                  autoSend 0061: Full auto may send this industry's leads, default off)
 //   DELETE /industries/:id                  ADMIN  (its clients and listings too; refused while a copy uses it)
 //   POST   /industries/:id/clients          ADMIN  { name, agentIds? }
 //   PATCH  /clients/:id, DELETE /clients/:id
@@ -106,7 +107,7 @@ callFollowupsRouter.patch(
   write,
   admin,
   safe(async (req, res) => {
-    res.json(await catalog.updateIndustry(req.params.id, parse(industryBody.partial(), req.body ?? {}), me(req)));
+    res.json(await catalog.updateIndustry(req.params.id, parse(industryBody.partial().extend({ autoSend: z.boolean().optional() }), req.body ?? {}), me(req)));
   }),
 );
 callFollowupsRouter.delete(

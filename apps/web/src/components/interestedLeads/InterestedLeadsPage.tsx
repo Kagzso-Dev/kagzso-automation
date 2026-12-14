@@ -14,6 +14,7 @@
 //   Deleted           (admins, migration 0059) soft-deleted leads, with Restore (a warning when the number is on the
 //                     opt-out list: it stays Dismissed)
 //   Opt-outs          (admins) this feature's opt-out list: masked numbers, the full one in the detail, Remove (OptOutsTab)
+//   Auto-sent         (Phase D, shown when Full auto can run or is chosen) what Full auto did, feedback (AutoSentTab)
 // Rows keep WhatsApp and Approve visible; the other actions (Add to opt-out, Remove from opt-out, Wrong lead, Dismiss,
 // Delete) sit in the row's "…" menu. Admins can tick rows and "Delete selected" (at most 50; LeadDelete.tsx).
 
@@ -51,10 +52,11 @@ import { PageHeader } from "../PageHeader";
 import { RemoveOptOutModal } from "./RemoveOptOutModal";
 import { BulkDeleteModal, DeleteLeadModal, RowActionsMenu, type RowAction } from "./LeadDelete";
 import { OptOutsTab } from "./OptOutsTab";
+import { AutoSentTab } from "./AutoSentTab";
 import { useToast } from "../toast";
 import { Badge, EmptyState, ErrorNote, Modal, Spinner, Table, Tabs, type BadgeTone } from "../ui";
 
-type Tab = "leads" | "needs_review" | "shadow" | "all" | "templates" | "deleted" | "optouts";
+type Tab = "leads" | "needs_review" | "shadow" | "all" | "templates" | "deleted" | "optouts" | "auto";
 const TABS: { value: Tab; label: string }[] = [
   { value: "leads", label: "Leads" },
   { value: "needs_review", label: "Needs review" },
@@ -67,7 +69,9 @@ const ADMIN_TABS: { value: Tab; label: string }[] = [
   { value: "deleted", label: "Deleted" },
   { value: "optouts", label: "Opt-outs" },
 ];
-type LeadListTab = Exclude<Tab, "shadow" | "templates" | "optouts">;
+/** Phase D: the Auto-sent review (admins and editors), when Full auto can run or is chosen. */
+const AUTO_TAB: { value: Tab; label: string } = { value: "auto", label: "Auto-sent" };
+type LeadListTab = Exclude<Tab, "shadow" | "templates" | "optouts" | "auto">;
 
 /** The follow-up status shown in the Leads table (New / Sent manually / Sent automatically / Needs review, else the lead's own). */
 export function followUpStatus(l: Pick<Lead, "status" | "sentBy">): string {
@@ -101,12 +105,30 @@ export function InterestedLeadsPage({ language = "en" }: { language?: string }) 
           Shadow mode: the Full auto rules run on every lead and only log what they would send (see Shadow decisions). Nothing is sent without a person's click.
         </p>
       ) : null}
-      <Tabs tabs={c.canEdit ? [...TABS, ...ADMIN_TABS] : TABS} value={tab} onChange={setTab} idPrefix="il" ariaLabel="Interested leads" />
+      {c.effectiveMode === "full_auto" ? (
+        <p role="note" className="mb-4 rounded-lg border border-accent/30 bg-accent-soft px-3 py-2 text-sm text-ink">
+          Full auto: leads that pass every rule are sent without a click (see Auto-sent). The others wait here for a person, as in Review first.
+        </p>
+      ) : null}
+      {c.paused ? (
+        <p role="alert" className="mb-4 rounded-lg border border-crit-line bg-crit-soft/40 px-3 py-2 text-sm text-ink" data-testid="il-paused-banner">
+          Full auto is PAUSED: nothing is sent automatically. {c.canEdit ? "See Settings → Interested leads to resume it." : "An admin can resume it in Settings."}
+        </p>
+      ) : null}
+      <Tabs
+        tabs={[...TABS, ...(c.canEdit ? ADMIN_TABS : []), ...(c.fullAutoAvailable || c.mode === "full_auto" ? [AUTO_TAB] : [])]}
+        value={tab}
+        onChange={setTab}
+        idPrefix="il"
+        ariaLabel="Interested leads"
+      />
       <div id="il-panel" role="tabpanel" className="mt-4">
         {tab === "templates" ? (
           <TemplatesTab language={language} languageName={languageName} canEdit={c.canEdit} />
         ) : tab === "optouts" ? (
           c.canEdit ? <OptOutsTab /> : null
+        ) : tab === "auto" ? (
+          <AutoSentTab canFlag={!!c.canFlag} />
         ) : tab === "shadow" ? (
           <ShadowTab config={c} language={language} />
         ) : (

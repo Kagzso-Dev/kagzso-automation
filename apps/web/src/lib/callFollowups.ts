@@ -53,6 +53,8 @@ export interface Industry {
   id: string;
   name: string;
   keywords: string[];
+  /** Phase D (0061): Full auto may send this industry's leads (default off). Absent on an older API. */
+  autoSend?: boolean;
   counts: { clients: number; listings: number; templates: number };
   clients: Client[];
 }

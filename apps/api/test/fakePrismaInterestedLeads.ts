@@ -30,6 +30,15 @@ const DEFAULTS: Record<string, () => Row> = {
     scanCursor: null,
     updatedByEmail: null,
     templateMapConvertedAt: null, // 0056
+    // Full auto (0061)
+    pausedAt: null,
+    pausedReason: null,
+    pausedByEmail: null,
+    testMode: true,
+    testAllowlist: null,
+    autoDailyCap: 20,
+    autoFromAt: null,
+    nextAutoSendAt: null,
   }),
   interestedLead: () => ({
     deletedAt: null,
@@ -87,7 +96,9 @@ const DEFAULTS: Record<string, () => Row> = {
   interestedLeadSuppression: () => ({ leadId: null, note: null, addedByEmail: null, addedAt: new Date() }),
   whatsAppContactTag: () => ({ kind: "interested", field: null, callDate: null, callLanguage: null, sourceCallId: null, leadId: null, createdByEmail: null, industryId: null }),
   // Call follow-ups (0055)
-  followUpIndustry: () => ({ keywords: null, createdByEmail: null }),
+  followUpIndustry: () => ({ keywords: null, createdByEmail: null, autoSend: false }),
+  // Full auto (0061)
+  interestedLeadAuto: () => ({ code: null, reason: null, waitUntil: null, attempts: 0, sendId: null, industryId: null, copyId: null, listingId: null, confidence: null, claimedAt: new Date(), finishedAt: null, feedback: null, feedbackByEmail: null, feedbackAt: null }),
   followUpClient: () => ({ agentIds: null }),
   followUpListing: () => ({ area: null, location: null, price: null, details: null, photoUrls: null, active: true }),
   followUpTemplateCopy: () => ({ industryId: null, clientId: null, listingId: null, headerType: null, approvalDetail: null, approvalCheckedAt: null, placeholderMap: null, createdByEmail: null }),
@@ -119,10 +130,12 @@ const OWN = new Set([
   "followUpClient",
   "followUpListing",
   "followUpTemplateCopy",
+  "interestedLeadAuto",
 ]);
 const UNIQUE: Record<string, string[]> = {
   interestedLead: ["callLogId"],
   interestedLeadShadow: ["leadId"],
+  interestedLeadAuto: ["leadId"],
   interestedLeadSuppression: ["phone"],
   whatsAppContactTag: ["contactId", "label"],
   whatsAppContact: ["phone"],

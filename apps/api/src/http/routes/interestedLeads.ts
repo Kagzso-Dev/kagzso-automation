@@ -5,8 +5,12 @@
 //   GET  /settings, PUT /settings     ADMIN   threshold, cap (≤ Meta's messaging limit), gap, hours, fields → templates,
 //                                             pause thresholds, Shadow → Full auto requirement; + FP rate, Shadow progress
 //   PUT  /mode                        ADMIN   { mode, confirmRisks?, overrideShadow? } — Full auto: flag, Shadow run (or
-//                                             override), risks confirmed, and Phase 2 (refused in Phase 1)
+//                                             override), risks confirmed (Phase D: built; test mode on, industries off)
 //   POST /stop-all                    ADMIN   kill switch: back to Review first, cancel this feature's waiting messages
+//   PUT  /auto/settings               ADMIN   Phase D: { autoDailyCap?, testMode?, confirmTestModeOff?, testAllowlist? }
+//   POST /auto/pause, /auto/resume    ADMIN   Phase D: pause Full auto by hand (cancels its waiting messages) / resume it
+//   GET  /auto, /auto.csv                     Phase D: the Auto-sent review (?state=&from=&to=); number masked unless ADMIN
+//   POST /auto/:id/feedback                   Phase D: { feedback: good | wrong_lead | opted_out }
 //   GET  /templates                   ADMIN   WhatsApp templates + Meta approval
 //   GET  /leads?tab=leads|needs_review|all|deleted   (deleted: ADMIN only; every other tab leaves deleted leads out)
 //   GET  /leads/:id/transcript        ADMIN   numbered transcript lines (to tick consent evidence)
@@ -39,6 +43,8 @@ import { MODES, optOutUnsubscribesContact } from "../../config/interestedLeads.j
 import { SHADOW_DECISIONS, type ShadowDecision } from "../../domain/interestedLeads/rules.js";
 import * as contacts from "../../domain/interestedLeads/contacts.js";
 import * as store from "../../domain/interestedLeads/store.js";
+import * as auto from "../../domain/interestedLeads/autoSend.js";
+import * as autoReview from "../../domain/interestedLeads/autoReview.js";
 import { sendFollowUp } from "../../domain/callFollowups/send.js";
 import { undoDoNotCallFromStop } from "../../domain/interestedLeads/doNotCall.js";
 import { assertLeadNotDeleted, BULK_DELETE_MAX, bulkDeleteLeads, deleteLead, restoreLead } from "../../domain/interestedLeads/deleteLeads.js";
@@ -173,6 +179,84 @@ interestedLeadsRouter.post(
   safe(async (req, res) => {
     const r = await store.stopAllNow(me(req));
     res.json({ ...r, settings: await store.settingsView(await store.getSettings()) });
+  }),
+);
+
+/* ================================================================== Full auto (Phase D, 0061) */
+
+interestedLeadsRouter.put(
+  "/auto/settings",
+  write,
+  admin,
+  safe(async (req, res) => {
+    const b = parse(
+      z.object({
+        autoDailyCap: z.number().optional(),
+        testMode: z.boolean().optional(),
+        confirmTestModeOff: z.boolean().optional(),
+        testAllowlist: z.array(z.string().max(32)).max(50).optional(),
+      }),
+      req.body,
+    );
+    res.json(await store.settingsView(await auto.saveAutoSettings(b, me(req))));
+  }),
+);
+
+interestedLeadsRouter.post(
+  "/auto/pause",
+  write,
+  admin,
+  safe(async (req, res) => {
+    const b = parse(z.object({ reason: z.string().max(200).optional() }), req.body ?? {});
+    const r = await auto.pauseFullAuto(`Paused by an admin${b.reason?.trim() ? `: ${b.reason.trim()}` : ""}`, me(req));
+    res.json({ ...r, settings: await store.settingsView(await store.getSettings()) });
+  }),
+);
+
+interestedLeadsRouter.post(
+  "/auto/resume",
+  write,
+  admin,
+  safe(async (req, res) => {
+    res.json(await store.settingsView(await auto.resumeFullAuto(me(req))));
+  }),
+);
+
+const autoFilters = (q: Request["query"]): autoReview.AutoFilters => {
+  const state = str(q.state, 16);
+  if (state && !(auto.AUTO_STATES as readonly string[]).includes(state)) throw badRequest(`state must be one of ${auto.AUTO_STATES.join(", ")}`);
+  return { state: state as auto.AutoState | undefined, from: str(q.from, 10), to: str(q.to, 10) };
+};
+
+interestedLeadsRouter.get(
+  "/auto",
+  read,
+  viewer,
+  safe(async (req, res) => {
+    const p = paging(req.query);
+    res.json(await autoReview.listAuto(autoFilters(req.query), p.page, p.pageSize, req.user!.role === "ADMIN"));
+  }),
+);
+
+interestedLeadsRouter.get(
+  "/auto.csv",
+  read,
+  viewer,
+  safe(async (req, res) => {
+    const csv = await autoReview.autoCsv(autoFilters(req.query), req.user!.role === "ADMIN");
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", 'attachment; filename="auto-sent.csv"');
+    res.send(csv);
+  }),
+);
+
+interestedLeadsRouter.post(
+  "/auto/:id/feedback",
+  write,
+  viewer,
+  safe(async (req, res) => {
+    const b = parse(z.object({ feedback: z.enum(autoReview.AUTO_FEEDBACK) }), req.body);
+    res.json(await autoReview.setAutoFeedback(String(req.params.id), b.feedback, me(req), req.user!.role === "ADMIN"));
   }),
 );
 

@@ -267,6 +267,15 @@ export interface GateInput {
   dailyCap: number;
   /** The random gap after the previous auto-send ends here (Shadow: null, it does not simulate the gap). */
   nextSendAt: Date | null;
+  /**
+   * Phase D: the first of Full auto's extended rules this lead breaks (autoRules.extendedReview: the industry's
+   * auto-send switch, an industry conflict, a stop request, a wrong lead, an ambiguous listing, the mapping guard, a
+   * header template), or null. Checked right after the lead's own rules (consent, evidence, confidence, number, field).
+   */
+  extraReview?: { code: GateCode; reason: string } | null;
+  /** Phase D: every message this feature queued today (manual + auto) against the daily cap lowered to Meta's limit. */
+  totalSentToday?: number;
+  totalCap?: number;
 }
 
 export type GateCode =
@@ -285,7 +294,16 @@ export type GateCode =
   | "duplicate_template"
   | "outside_window"
   | "cap_reached"
-  | "gap";
+  | "gap"
+  // Phase D (Full auto's extended rules; Shadow runs the same)
+  | "no_industry"
+  | "industry_auto_off"
+  | "industry_conflict"
+  | "stop_requested"
+  | "wrong_lead"
+  | "listing_ambiguous"
+  | "mapping_guard"
+  | "header_template";
 
 export type Gate =
   | { action: "send" }
@@ -314,6 +332,7 @@ export function fullAutoGate(i: GateInput): Gate {
     return review("low_confidence", `Confidence ${typeof conf === "number" ? conf.toFixed(2) : "unknown"} is below ${i.threshold.toFixed(2)}`);
   if (!l.waPhone) return review("no_phone", "No valid WhatsApp number");
   if (!allowedField(i.allowedFields, l.field)) return review("field_not_allowed", l.field ? `Field "${l.field}" is not an allowed field` : "No interest field detected");
+  if (i.extraReview) return review(i.extraReview.code, i.extraReview.reason);
   if (i.blockedReason) return review("opted_out", i.blockedReason);
   if (!i.templateId) return review("no_template", "no template");
   if (!i.templateApproved) return review("template_not_approved", "The template is not approved in Meta (or Meta could not be checked)");
@@ -321,6 +340,8 @@ export function fullAutoGate(i: GateInput): Gate {
   if (i.alreadyReceived) return review("duplicate_template", "Already received this template");
   if (!i.window.open) return { action: "wait", code: "outside_window", reason: "Outside sending hours — queued for the next window", until: i.window.opensAt };
   if (i.sentToday >= i.dailyCap) return { action: "wait", code: "cap_reached", reason: `Daily cap reached (${i.dailyCap}) — queued for tomorrow`, until: null };
+  if (i.totalCap !== undefined && (i.totalSentToday ?? 0) >= i.totalCap)
+    return { action: "wait", code: "cap_reached", reason: `Today's total cap reached (${i.totalCap}, manual and auto) — queued for tomorrow`, until: null };
   if (i.nextSendAt && i.nextSendAt > i.now) return { action: "wait", code: "gap", reason: "Waiting for the gap between sends", until: i.nextSendAt };
   return { action: "send" };
 }

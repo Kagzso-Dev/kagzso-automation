@@ -18,9 +18,10 @@
 // template copy) BEFORE it is tagged, and Shadow judges the matched template COPY. Settings' old template map is
 // converted once into copies (callFollowups/convert.ts).
 //
-// Phase 2b adds Full auto sending, the auto-pause (opt-out rate and failure rate only: the WhatsApp webhook here has no
-// quality signal) and the auto-retry. Off: only step 4 runs. Never throws for one bad row: it is logged and the tick
-// moves on.
+// PHASE D (0061): 5. Full auto (autoSend.ts) — only while the effective mode is Full auto and it is not paused: sends
+// a lead without a click when every rule passes (test mode and the industry switches first), with its auto-pause. Shadow
+// and Full auto decide with the SAME function (autoRules.decideForAuto: the 0.85 floor and the extended rules). Off:
+// only step 4 runs. Never throws for one bad row: it is logged and the tick moves on.
 
 import { DEFAULT_AI_CALL_LANGUAGE, isInterested, startOfTodayIn, type AiCallInterest } from "@dispatch/shared";
 import type { InterestedLead, InterestedLeadSettings } from "@prisma/client";
@@ -32,13 +33,14 @@ import { normalizeWhatsAppPhone } from "../whatsappPhone.js";
 import { analyseTranscript, type Analysis } from "./analysis.js";
 import { qualifyLead, suppressedAmong, suppressNumber } from "./contacts.js";
 import { deps } from "./deps.js";
-import { aiQualifies, evidenceTexts, fullAutoGate, hasCustomerEvidence, OPT_OUT_ERROR_CODES, resultOf, shadowDecisionOf } from "./rules.js";
+import { aiQualifies, evidenceTexts, hasCustomerEvidence, OPT_OUT_ERROR_CODES, resultOf, shadowDecisionOf } from "./rules.js";
 import { optOutPhraseIn, type OptOutMatch } from "./optOutPhrases.js";
 import { setDoNotCallFromStop } from "./doNotCall.js";
-import { consentLinesOf, effectiveMode, allowedFields, getSettings, latestSend, logEvent, modeOf } from "./store.js";
+import { effectiveMode, allowedFields, getSettings, latestSend, logEvent, modeOf } from "./store.js";
 import { convertTemplateMapOnce } from "../callFollowups/convert.js";
-import { matchLead, suggestedOf } from "../callFollowups/matching.js";
-import { evaluate } from "../callFollowups/send.js";
+import { matchLead } from "../callFollowups/matching.js";
+import { autoSendTick } from "./autoSend.js";
+import { decideForAuto } from "./autoRules.js";
 
 const DECLINED = new Set(["not_interested", "do_not_call", "wrong_person"]);
 
@@ -49,10 +51,13 @@ export interface TickSummary {
   analysed: number;
   shadowDecisions: number;
   synced: number;
+  /** Phase D: messages Full auto handed to the queue this tick (0 or 1), and why it held back (paused, quality…). */
+  autoSent: number;
+  autoHeld: string | null;
 }
 
 export async function interestedLeadsTick(now = new Date()): Promise<TickSummary> {
-  const sum: TickSummary = { mode: "off", scanned: 0, created: 0, analysed: 0, shadowDecisions: 0, synced: 0 };
+  const sum: TickSummary = { mode: "off", scanned: 0, created: 0, analysed: 0, shadowDecisions: 0, synced: 0, autoSent: 0, autoHeld: null };
   const s = await getSettings();
   sum.mode = effectiveMode(s);
   if (!s.templateMapConvertedAt) await convertTemplateMapOnce(); // Phase C, once; never throws
@@ -61,6 +66,15 @@ export async function interestedLeadsTick(now = new Date()): Promise<TickSummary
     Object.assign(sum, await analysePending(now));
   }
   sum.synced = await syncResults(now);
+  if (effectiveMode(s) === "full_auto") {
+    try {
+      const r = await autoSendTick(now);
+      sum.autoSent = r.sent;
+      sum.autoHeld = r.held;
+    } catch (err) {
+      logger.warn({ err: err instanceof Error ? err.message : String(err) }, "interested leads: Full auto step failed — nothing more sent this tick");
+    }
+  }
   return sum;
 }
 
@@ -279,41 +293,18 @@ async function doNotCallSet(now: Date): Promise<Set<string>> {
 }
 
 /**
- * Run the Full auto rules on one freshly analysed lead and log the verdict. A not-interested lead gets no decision
- * (Full auto never looks at it). The daily cap counts today's "would send" decisions; the gap is not simulated.
- * NEVER sends: the only write is the decision row.
+ * Run Full auto's decision on one freshly analysed lead and log the verdict. A not-interested lead gets no decision
+ * (Full auto never looks at it). Phase D: the SAME function Full auto decides with (autoRules.decideForAuto: the 0.85
+ * floor, the extended rules, the auto daily cap and the total cap), with Meta's cached answer; the daily cap counts
+ * today's "would send" decisions and the gap is not simulated. Test mode and the auto-pause are not part of a lead's
+ * verdict: a "would send" is what Full auto sends with test mode off. NEVER sends: the only write is the decision row.
  */
 async function shadowDecide(leadId: string, s: InterestedLeadSettings, now: Date): Promise<boolean> {
   const lead = await prisma.interestedLead.findUnique({ where: { id: leadId } });
   if (!lead || lead.deletedAt || lead.status === "not_interested" || lead.status === "analysing") return false;
   if (await prisma.interestedLeadShadow.findUnique({ where: { leadId }, select: { id: true } })) return false;
-  // Phase C: the matched template COPY (never Settings' old map) and the first suggested listing, through the same
-  // checks as a person's send (Meta's cached answer).
-  const active = await prisma.followUpListing.findMany({ where: { id: { in: suggestedOf(lead) }, active: true }, select: { id: true } });
-  const listingId = suggestedOf(lead).find((id) => active.some((l) => l.id === id)) ?? null;
   const sentToday = await prisma.interestedLeadShadow.count({ where: { decision: "would_send", decidedAt: { gte: startOfTodayIn(s.timezone, now) } } });
-  const e = await evaluate(lead, { listingId }, { s, fresh: false, actor: null, now, sentToday, dnc: await doNotCallSet(now) });
-  const templateProblem =
-    e.copyProblem ??
-    (e.missing.length ? `No value for ${e.missing.map((m) => `{{${m}}}`).join(", ")}` : null) ??
-    (lead.industryId ? null : "Industry not found: a company template needs a person's review");
-  const gate = fullAutoGate({
-    now,
-    fullAutoActive: true,
-    lead,
-    consentEvidence: consentLinesOf(lead).length > 0,
-    threshold: s.confidenceThreshold,
-    allowedFields: await allowedFields(s),
-    templateId: e.copy?.sourceTemplateId ?? null,
-    templateApproved: e.approval.approved,
-    templateProblem,
-    blockedReason: e.suppressed,
-    alreadyReceived: e.duplicate,
-    window: e.window,
-    sentToday,
-    dailyCap: e.dailyCap,
-    nextSendAt: null,
-  });
+  const { gate, evaluation: e, threshold } = await decideForAuto(lead, s, now, { fresh: false, autoSentToday: sentToday, nextSendAt: null, dnc: await doNotCallSet(now) });
   const d = shadowDecisionOf(gate);
   try {
     await prisma.interestedLeadShadow.create({
@@ -326,9 +317,9 @@ async function shadowDecide(leadId: string, s: InterestedLeadSettings, now: Date
         customerName: lead.customerName,
         field: lead.field,
         language: lead.language,
-        templateId: e.copy?.sourceTemplateId ?? null,
+        templateId: e?.copy?.sourceTemplateId ?? null,
         confidence: lead.confidence,
-        threshold: s.confidenceThreshold,
+        threshold,
         decidedAt: now,
       },
     });

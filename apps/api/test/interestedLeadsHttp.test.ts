@@ -245,7 +245,8 @@ beforeEach(() => {
   fake.seed("whatsAppTemplate", { id: "tpl-crm", name: "CRM details", providerTemplateName: "crm_details", languageCode: "en" });
   fake.seed("aiCallRunFlow", { runId: "run-ta", flowVersion: { flow: { language: "ta" } } });
   // The interest fields are the Call follow-ups industries (0055): made there, not in the settings body.
-  for (const name of SETTINGS.fields) fake.seed("followUpIndustry", { name });
+  // Phase D: their auto-send switch on (0061 default is off), so Shadow's verdicts here are about each other rule.
+  for (const name of SETTINGS.fields) fake.seed("followUpIndustry", { name, autoSend: true });
   seedCopies();
 });
 afterEach(() => {
@@ -274,8 +275,14 @@ describe("modes and settings", () => {
       timezone: "Asia/Kolkata",
       shadowMinDays: 7,
       shadowMinDecisions: 50,
-      fullAutoBuilt: false,
-      fullAutoAvailable: false,
+      // Phase D: built, and the flag is on in these tests — still Off, with the 0061 safe defaults.
+      fullAutoBuilt: true,
+      fullAutoAvailable: true,
+      fullAutoMinThreshold: 0.85,
+      testMode: true,
+      autoDailyCap: 20,
+      testAllowlist: [],
+      paused: null,
     });
     seedCall({ phone: "+919876500001", tx: "TX-YES", endedAt: new Date(Date.now() - 10 * MIN) });
     advance(5 * MIN);
@@ -351,7 +358,7 @@ describe("modes and settings", () => {
   });
 });
 
-describe("Full auto is not available in Phase 1", () => {
+describe("Full auto (Phase D): the same gates, then built", () => {
   it("needs the server flag first", async () => {
     flags(false);
     const r = await call("PUT", `${B}/mode`, "ADMIN", { mode: "full_auto", confirmRisks: true, overrideShadow: true });
@@ -359,23 +366,24 @@ describe("Full auto is not available in Phase 1", () => {
     expect(r.data.error).toMatch(/INTERESTED_LEADS_FULL_AUTO_ENABLED/);
   });
 
-  it("then a Shadow run of 7 days or 50 decisions (or an override), the risks ticked — and still refused until Phase 2", async () => {
+  it("then a Shadow run of 7 days or 50 decisions (or an override) and the risks ticked — then it is chosen, sending nothing by itself", async () => {
     const noShadow = await call("PUT", `${B}/mode`, "ADMIN", { mode: "full_auto", confirmRisks: true });
     expect(noShadow.status).toBe(409);
     expect(noShadow.data.error).toMatch(/Run Shadow mode first.*7 days or 50 decisions/);
     const noTick = await call("PUT", `${B}/mode`, "ADMIN", { mode: "full_auto", overrideShadow: true });
     expect(noTick.status).toBe(400);
-    const phase2 = await call("PUT", `${B}/mode`, "ADMIN", { mode: "full_auto", overrideShadow: true, confirmRisks: true });
-    expect(phase2.status).toBe(403);
-    expect(phase2.data.error).toMatch(/Phase 2/);
+    const chosen = await call("PUT", `${B}/mode`, "ADMIN", { mode: "full_auto", overrideShadow: true, confirmRisks: true });
+    expect(chosen.status).toBe(200);
+    expect(chosen.data).toMatchObject({ mode: "full_auto", effectiveMode: "full_auto", testMode: true, autoDailyCap: 20, paused: null });
+    expect(fake.tables.interestedLeadSettings[0].autoFromAt).toEqual(new Date());
 
-    // A Shadow run of 7 days satisfies the requirement; Full auto is still refused (Phase 2).
+    // A Shadow run of 7 days satisfies the requirement without the override.
     await setup("shadow");
     advance(7 * DAY);
     const s = (await call("GET", `${B}/settings`)).data;
     expect(s.shadow).toMatchObject({ ready: true, running: true, needDays: 7, needDecisions: 50 });
-    expect((await call("PUT", `${B}/mode`, "ADMIN", { mode: "full_auto", confirmRisks: true })).data.error).toMatch(/Phase 2/);
-    expect(fake.tables.interestedLeadSettings[0].mode).toBe("shadow");
+    expect((await call("PUT", `${B}/mode`, "ADMIN", { mode: "full_auto", confirmRisks: true })).status).toBe(200);
+    expect(fake.tables.interestedLeadSettings[0].mode).toBe("full_auto");
   });
 });
 

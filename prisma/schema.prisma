@@ -1865,6 +1865,17 @@ model InterestedLeadSettings {
   updatedAt           DateTime  @updatedAt
   // Call follow-ups Phase C (0056): when the template-per-industry map above was turned into template copies (once).
   templateMapConvertedAt DateTime?
+  // Full auto (0061): the auto-pause (null = not paused; pausedByEmail null = paused automatically), test mode (only the
+  // allowlisted numbers are sent; default ON), the auto-send daily cap, the leads it may pick (analysed from autoFromAt,
+  // set when Full auto is chosen) and the end of the random gap after the last auto-send.
+  pausedAt       DateTime? // 0061
+  pausedReason   String?   @db.VarChar(300) // 0061
+  pausedByEmail  String?   @db.VarChar(191) // 0061
+  testMode       Boolean   @default(true) // 0061
+  testAllowlist  Json? // 0061: string[] of WhatsApp numbers (digits, country code first), at most 20
+  autoDailyCap   Int       @default(20) // 0061
+  autoFromAt     DateTime? // 0061
+  nextAutoSendAt DateTime? // 0061
 
   @@map("interested_leads_settings")
 }
@@ -1997,6 +2008,36 @@ model InterestedLeadShadow {
 }
 
 // Audit log: mode changes and settings saves (who, when, old → new), Stop all now, Shadow runs, sends, dismissals.
+// Full auto (0061): one row per lead Full auto picked — the claim (unique per lead and per call: a lead is never sent
+// twice by Full auto), what it decided and why, and a person's feedback in the Auto-sent tab.
+model InterestedLeadAuto {
+  id              String    @id @default(cuid())
+  leadId          String    @unique @db.VarChar(191)
+  callLogId       String    @unique @db.VarChar(191)
+  state           String    @db.VarChar(16) // waiting | claimed | sent | review | test_skipped | failed | interrupted
+  code            String?   @db.VarChar(32) // the rule that decided (rules.ts GateCode)
+  reason          String?   @db.VarChar(300)
+  waitUntil       DateTime?
+  attempts        Int       @default(0) // queue refusals (one retry only)
+  sendId          String?   @db.VarChar(191) // interested_leads_sends.id
+  industryId      String?   @db.VarChar(191)
+  copyId          String?   @db.VarChar(191)
+  listingId       String?   @db.VarChar(191)
+  language        String    @db.VarChar(8)
+  confidence      Float?
+  threshold       Float
+  testMode        Boolean
+  claimedAt       DateTime  @default(now())
+  finishedAt      DateTime?
+  feedback        String?   @db.VarChar(16) // good | wrong_lead | opted_out
+  feedbackByEmail String?   @db.VarChar(191)
+  feedbackAt      DateTime?
+
+  @@index([state, claimedAt])
+  @@index([finishedAt])
+  @@map("interested_leads_auto")
+}
+
 model InterestedLeadEvent {
   id        String   @id @default(cuid())
   type      String   @db.VarChar(32)
@@ -2067,6 +2108,7 @@ model FollowUpIndustry {
   id             String   @id @default(cuid())
   name           String   @unique @db.VarChar(60) // the tag reads "Interested: <name>"
   keywords       Json? // string[]: words in the call that point to it (KOT, billing → Restaurant); unique across industries
+  autoSend       Boolean  @default(false) // 0061: Full auto may send this industry's leads (default off)
   createdByEmail String?  @db.VarChar(191)
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt

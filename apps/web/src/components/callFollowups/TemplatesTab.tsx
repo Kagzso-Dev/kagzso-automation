@@ -124,6 +124,37 @@ export function TemplatesTab({ language, languageName, canEdit }: { language: st
   );
 }
 
+/* ================================================================== Full auto's switch per industry (Phase D, 0061) */
+
+function AutoSendSwitch({ industry }: { industry: Industry }) {
+  const write = useCatalogWrite();
+  const confirm = useConfirm();
+  const on = industry.autoSend === true;
+  return (
+    <label className="inline-flex items-center gap-2 text-xs text-ink" data-testid="cf-auto-send">
+      <input
+        type="checkbox"
+        checked={on}
+        disabled={write.isPending}
+        onChange={async (e) => {
+          const next = e.target.checked;
+          if (
+            next &&
+            !(await confirm({
+              title: `Let Full auto send ${industry.name} leads?`,
+              body: "When Interested leads is in Full auto, qualified leads of this industry are sent WITHOUT a person's click (only the allowlist while test mode is on). Every other rule still applies.",
+              confirmText: "Turn auto-send on",
+            }))
+          )
+            return;
+          write.mutate({ path: `/industries/${industry.id}`, method: "PATCH", json: { autoSend: next }, done: `${industry.name}: auto-send ${next ? "on" : "off"}` });
+        }}
+      />
+      Auto-send: Full auto may send this industry's leads (off by default)
+    </label>
+  );
+}
+
 /* ================================================================== the tree */
 
 type Remove = (title: string, body: string, path: string, done: string) => void;
@@ -139,6 +170,7 @@ function IndustryNode({ industry, canEdit, onEdit, onDelete }: { industry: Indus
           <span className="text-xs text-slate-550" data-testid="cf-industry-counts">
             {plural(n.clients, "client")} · {plural(n.listings, "listing")} · {plural(n.templates, "template")}
           </span>
+          {industry.autoSend ? <span className="rounded bg-accent-soft px-2 py-0.5 text-xs font-semibold text-accent-ink">Auto-send on</span> : null}
           {canEdit ? (
             <span className="ml-auto flex gap-1">
               <button type="button" className="btn-ghost" onClick={(e) => (e.preventDefault(), onEdit({ kind: "client", industry, client: null }))}>
@@ -169,6 +201,7 @@ function IndustryNode({ industry, canEdit, onEdit, onDelete }: { industry: Indus
           <p className="text-xs text-slate-600">
             Keywords: {industry.keywords.length ? industry.keywords.join(", ") : <span className="text-slate-550">none yet</span>}
           </p>
+          {industry.autoSend !== undefined && canEdit ? <AutoSendSwitch industry={industry} /> : null}
           {!industry.clients.length ? <p className="text-xs text-slate-550">No clients yet.</p> : null}
           <ul className="space-y-2">
             {industry.clients.map((cl) => (

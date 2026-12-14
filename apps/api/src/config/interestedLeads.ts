@@ -3,8 +3,10 @@
 // Reads only its own variables, at call time, and NEVER throws.
 //
 //   INTERESTED_LEADS_FULL_AUTO_ENABLED=true: the server allows Full auto at all. unset, empty or anything else: off
-//     (default) — the API refuses Full auto (PUT /api/interested-leads/mode answers 403). PHASE 1: Full auto sending is
-//     not built yet (FULL_AUTO_BUILT), so it is refused either way; the option is shown disabled.
+//     (default) — the API refuses Full auto (PUT /api/interested-leads/mode answers 403) and a saved Full auto runs as
+//     Review first. Phase D built Full auto sending (FULL_AUTO_BUILT); with the flag on it still needs an admin to
+//     choose it (Shadow run or override, risks confirmed), test mode is ON by default (only the allowlisted numbers
+//     are sent) and every industry's auto-send is OFF by default, so nothing is sent until an admin turns one on.
 //
 //   INTERESTED_LEADS_CONSENT_QUESTION=en,ta (a comma list of call languages, or "all"): AI Agents of those languages
 //     get the fixed WhatsApp consent question in their prompt ("May I send details on WhatsApp?"), on their next
@@ -46,8 +48,35 @@ export function stopAutoOptOut(): boolean {
   return ON_VALUES.includes((process.env.INTERESTED_LEADS_STOP_AUTO_OPTOUT ?? "").trim().toLowerCase());
 }
 
-/** Phase 1: Full auto sending (and its auto-pause) is not built. Phase 2 turns this on. */
-export const FULL_AUTO_BUILT = false;
+/** Phase D: Full auto sending and its auto-pause are built (domain/interestedLeads/autoSend.ts). */
+export const FULL_AUTO_BUILT = true;
+
+/**
+ * Full auto (and Shadow, which predicts it) never sends below this confidence, whatever the saved threshold says. Manual
+ * sending keeps the saved threshold (minimum LIMITS.threshold.min, 0.7).
+ */
+export const FULL_AUTO_MIN_THRESHOLD = 0.85;
+/** The confidence Full auto and Shadow use: the saved threshold, never below FULL_AUTO_MIN_THRESHOLD. */
+export const fullAutoThreshold = (saved: number) => Math.max(Number.isFinite(saved) ? saved : 1, FULL_AUTO_MIN_THRESHOLD);
+/** The opt-out-rate pause only judges once Full auto sent at least this many messages in the last 24 hours. */
+export const OPT_OUT_PAUSE_MIN_SENDS = 30;
+/** A claim older than this (the worker stopped mid-send) is never sent again: the lead goes to Needs review. */
+export const AUTO_CLAIM_STALE_MS = 10 * 60_000;
+/** Leads analysed longer ago than this are never picked up by Full auto for the first time. */
+export const AUTO_MAX_AGE_MS = 24 * 3_600_000;
+/** A waiting claim (hours, cap, gap) whose lead was analysed longer ago than this is never sent: a person decides. */
+export const AUTO_WAIT_MAX_MS = 36 * 3_600_000;
+/** Leads Full auto looks at per tick (it sends at most one per tick: the gap). */
+export const AUTO_SCAN = 10;
+/** A queue refusal is retried once, this long after. A Meta failure is never retried. */
+export const AUTO_RETRY_MS = 60_000;
+/** Meta's quality rating is read at most this often; the approved copies of the auto industries are re-checked this often. */
+export const QUALITY_CACHE_MS = 5 * 60_000;
+export const TEMPLATE_RECHECK_MS = 15 * 60_000;
+/** Test mode's allowlist: at most this many numbers. */
+export const ALLOWLIST_MAX = 20;
+/** Meta's quality ratings that pause Full auto. GREEN sends; anything else (unknown, unreadable) waits. */
+export const QUALITY_PAUSE = ["YELLOW", "RED"] as const;
 
 /** The call languages whose AI Agents get the fixed WhatsApp consent question (INTERESTED_LEADS_CONSENT_QUESTION). */
 export function consentQuestionLanguages(): Set<string> {
@@ -75,6 +104,8 @@ export const DEFAULTS = {
   failurePauseCount: 3,
   shadowMinDays: 7,
   shadowMinDecisions: 50,
+  autoDailyCap: 20, // 0061
+  testMode: true, // 0061
 } as const;
 
 /** What a settings save may hold. The daily cap is also never above Meta's messaging limit when that is known. */
@@ -86,6 +117,7 @@ export const LIMITS = {
   failurePauseCount: { min: 1, max: 20 },
   shadowMinDays: { min: 1, max: 90 },
   shadowMinDecisions: { min: 1, max: 1000 },
+  autoDailyCap: { min: 1, max: 200 }, // 0061: also never above Meta's messaging limit
   fields: { max: 30, nameMax: 60 }, // the industries (Call follow-ups, 0055) — the same limits
 } as const;
 

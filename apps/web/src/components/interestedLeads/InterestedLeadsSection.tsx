@@ -1,10 +1,11 @@
-// Settings → Interested leads (admins only). PHASE 1: the master switch (Off / Review first / Shadow, default Off;
-// Full auto shown but not available until Phase 2, with what it will need), "Stop all now", the limits (confidence
+// Settings → Interested leads (admins only). The master switch (Off / Review first / Shadow / Full auto, default Off;
+// Phase D: Full auto can be chosen when the server flag is on, after a Shadow run or an override, with the risks
+// confirmed — then the Full auto panel, FullAutoPanel.tsx), "Stop all now", the limits (confidence
 // threshold with the measured false-positive rate beside it, the daily cap with WhatsApp's current messaging limit,
 // gap, sending hours 9:00-21:00 IST by default), the interest fields (= the Call follow-ups industries, edited on
 // WhatsApp follow-ups → Templates; shown read-only here) and their old WhatsApp template per language (READ ONLY since
 // Call follow-ups Phase C: converted once into template copies, the only source of templates),
-// the auto-pause thresholds and the Shadow requirement (both used from Phase 2), and the change log.
+// the auto-pause thresholds and the Shadow requirement, and the change log.
 
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
@@ -24,6 +25,7 @@ import {
   type TemplateOption,
 } from "../../lib/interestedLeads";
 import { useConfirm } from "../confirm";
+import { FullAutoPanel } from "./FullAutoPanel";
 import { TimePicker12 } from "../TimePicker12";
 import { ErrorNote, Spinner } from "../ui";
 
@@ -93,6 +95,11 @@ const EVENT_LABEL: Record<string, string> = {
   do_not_call_set: "Do not call set (stop request)",
   do_not_call_skipped: "Do not call not set",
   do_not_call_undone: "Do not call undone",
+  // Phase D
+  auto_paused: "Full auto paused",
+  auto_resumed: "Full auto resumed",
+  test_mode_changed: "Test mode",
+  industry_changed: "Industry",
 };
 
 export function InterestedLeadsSection({ isAdmin }: { isAdmin: boolean }) {
@@ -121,7 +128,8 @@ function Section() {
 
   const refresh = () => void qc.invalidateQueries({ queryKey: INTERESTED_LEADS_KEY });
   const setMode = useMutation({
-    mutationFn: (b: { mode: Mode }) => api<Settings>(`${INTERESTED_LEADS_API}/mode`, { method: "PUT", json: b, notify: `Interested leads: ${MODE_LABEL[b.mode]}` }),
+    mutationFn: (b: { mode: Mode; confirmRisks?: boolean; overrideShadow?: boolean }) =>
+      api<Settings>(`${INTERESTED_LEADS_API}/mode`, { method: "PUT", json: b, notify: `Interested leads: ${MODE_LABEL[b.mode]}` }),
     onSettled: refresh,
   });
   const stopAll = useMutation({
@@ -141,7 +149,34 @@ function Section() {
 
   const mode = s?.mode ?? "off";
   const pick = async (m: Mode) => {
-    if (m === mode || m === "full_auto") return;
+    if (m === mode) return;
+    if (m === "full_auto") {
+      if (!s?.fullAutoAvailable) return;
+      let overrideShadow = false;
+      if (!s.shadow.ready) {
+        if (
+          !(await confirm({
+            title: "Shadow has not run long enough",
+            body: `Full auto normally needs a Shadow run of ${s.shadowMinDays} days or ${s.shadowMinDecisions} decisions (so far ${s.shadow.days} days, ${s.shadow.decisions} decisions). Override it? This is logged.`,
+            confirmText: "Override",
+            tone: "danger",
+          }))
+        )
+          return;
+        overrideShadow = true;
+      }
+      if (
+        !(await confirm({
+          title: "Switch to Full auto?",
+          body: "I understand the risks: WhatsApp messages will be sent WITHOUT a person's click when every rule passes (consent evidence, confidence ≥ 0.85, the industry's auto-send switch, an approved template, the caps and sending hours). It starts in test mode (only the allowlist) with every industry switched off. It pauses itself on opt-outs, failures, a template no longer approved or a Yellow/Red quality rating. “Stop all now” stops it at once.",
+          confirmText: "I understand — switch to Full auto",
+          tone: "danger",
+        }))
+      )
+        return;
+      setMode.mutate({ mode: m, confirmRisks: true, ...(overrideShadow ? { overrideShadow: true } : {}) });
+      return;
+    }
     if (
       m === "shadow" &&
       !(await confirm({
@@ -187,7 +222,7 @@ function Section() {
                   aria-checked={mode === m}
                   aria-disabled={unavailable || undefined}
                   disabled={setMode.isPending || unavailable}
-                  title={unavailable ? "Full auto arrives in Phase 2" : undefined}
+                  title={unavailable ? "Full auto needs INTERESTED_LEADS_FULL_AUTO_ENABLED on the server" : undefined}
                   onClick={() => void pick(m)}
                   className={`rounded-md px-3 py-1.5 text-sm font-semibold transition ${mode === m ? "bg-accent text-white shadow-sm" : unavailable ? "cursor-not-allowed text-slate-400" : "text-slate-550 hover:text-ink"}`}
                 >
@@ -198,7 +233,8 @@ function Section() {
           </div>
           {s ? (
             <p className="text-xs text-slate-550" data-testid="il-full-auto-note">
-              Full auto is not available yet (Phase 2). It will also need INTERESTED_LEADS_FULL_AUTO_ENABLED on the server (now {s.fullAutoFlag ? "on" : "off"}) and a Shadow run of{" "}
+              {s.fullAutoAvailable ? "Full auto can be chosen. " : s.fullAutoBuilt ? "Full auto is turned off on this server. " : "Full auto is not available yet (Phase 2). "}
+              It needs INTERESTED_LEADS_FULL_AUTO_ENABLED on the server (now {s.fullAutoFlag ? "on" : "off"}) and a Shadow run of{" "}
               {s.shadowMinDays} days or {s.shadowMinDecisions} decisions — so far {s.shadow.days} days, {s.shadow.decisions} decisions
               {s.shadow.running ? " (Shadow is running)" : s.shadow.startedAt ? " (last run ended)" : " (Shadow has not run)"}. The decision count
               includes decisions on leads that were later deleted.
@@ -225,6 +261,8 @@ function Section() {
             </button>
           </div>
         ) : null}
+
+        {s && s.testMode !== undefined && (s.fullAutoAvailable || mode === "full_auto") ? <FullAutoPanel s={s} /> : null}
 
         {form && s ? (
           <form
@@ -334,10 +372,13 @@ function Section() {
             </fieldset>
 
             <fieldset className="grid gap-4 sm:grid-cols-2">
-              <legend className="mb-2 text-sm font-semibold text-ink">Auto-pause (Phase 2: Full auto pauses, it does not turn off)</legend>
+              <legend className="mb-2 text-sm font-semibold text-ink">Auto-pause (Full auto pauses, it does not turn off; an admin resumes it)</legend>
               <Num id="il-optout" label="Opt-outs / blocks in 24 h above (%)" hint="Default 3%" value={form.optOutPausePct} step="0.1" min={s.limits.optOutPausePct.min} max={s.limits.optOutPausePct.max} onChange={(v) => set({ optOutPausePct: v })} />
               <Num id="il-fails" label="Consecutive failed sends" hint="Default 3" value={form.failurePauseCount} min={s.limits.failurePauseCount.min} max={s.limits.failurePauseCount.max} onChange={(v) => set({ failurePauseCount: v })} />
-              <p className="text-xs text-slate-550 sm:col-span-2">Pauses on the opt-out rate and the failure rate only: the WhatsApp webhook here sends no quality-rating signal.</p>
+              <p className="text-xs text-slate-550 sm:col-span-2">
+                Also pauses on a template no longer approved in Meta and on WhatsApp's quality rating Yellow or Red (read from Meta; when it can't be read, Full auto waits and sends nothing). The opt-out
+                rate is judged only once Full auto sent 30 messages in 24 hours.
+              </p>
             </fieldset>
 
             <fieldset className="grid gap-4 sm:grid-cols-2">

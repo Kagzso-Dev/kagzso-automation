@@ -564,12 +564,34 @@ describe("tags carry the industry id", () => {
 describe("Shadow judges the matched copy; nothing is sent", () => {
   it("would send the matched copy; a lead without an industry would go to a person", async () => {
     settings();
+    // Phase D: Shadow runs Full auto's rules, so the industry's auto-send switch must be on for a "would send".
+    fake.tables.followUpIndustry.find((i) => i.id === ids.re)!.autoSend = true;
+    // …and exactly one listing that can fit (Full auto never picks between two).
+    for (const id of [ids.velachery, ids.omr]) fake.tables.followUpListing.find((l) => l.id === id)!.active = false;
     expect((await call("PUT", `${IL}/mode`, "ADMIN", { mode: "shadow" })).status).toBe(200);
     await calls(["+919876500001", "TX-FLAT"], ["+919876500003", "TX-NONE"]);
     const rows = fake.tables.interestedLeadShadow;
     const of = (phone: string) => rows.find((r) => r.leadId === leadOf(phone).id)!;
-    expect(of("+919876500001")).toMatchObject({ decision: "would_send", templateId: "tpl-flat" });
+    expect(of("+919876500001")).toMatchObject({ decision: "would_send", templateId: "tpl-flat", threshold: 0.85 });
     expect(of("+919876500003")).toMatchObject({ decision: "would_review" });
     expect(env.batches).toEqual([]);
+  });
+
+  it("Phase D: with the industry's auto-send off (the default) Shadow says a person decides, as Full auto would", async () => {
+    settings();
+    expect((await call("PUT", `${IL}/mode`, "ADMIN", { mode: "shadow" })).status).toBe(200);
+    await calls(["+919876500001", "TX-FLAT"]);
+    const row = fake.tables.interestedLeadShadow.find((r) => r.leadId === leadOf("+919876500001").id)!;
+    expect(row).toMatchObject({ decision: "would_review", code: "industry_auto_off" });
+    expect(env.batches).toEqual([]);
+  });
+
+  it("Phase D: two listings that could fit → a person picks (listing_ambiguous), as Full auto would", async () => {
+    settings();
+    fake.tables.followUpIndustry.find((i) => i.id === ids.re)!.autoSend = true;
+    expect((await call("PUT", `${IL}/mode`, "ADMIN", { mode: "shadow" })).status).toBe(200);
+    await calls(["+919876500001", "TX-FLAT"]);
+    const row = fake.tables.interestedLeadShadow.find((r) => r.leadId === leadOf("+919876500001").id)!;
+    expect(row).toMatchObject({ decision: "would_review", code: "listing_ambiguous" });
   });
 });

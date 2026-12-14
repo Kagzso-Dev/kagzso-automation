@@ -2,7 +2,8 @@
 // enough?) are in rules.ts; the periodic work (read calls, analyse, Shadow decisions, follow results) is in engine.ts.
 //
 // PHASE 1: nothing is ever sent without a person's click ("Send template"). Shadow mode only LOGS what Full auto would
-// do. Full auto itself can't be turned on yet (FULL_AUTO_BUILT), whatever INTERESTED_LEADS_FULL_AUTO_ENABLED says.
+// do. PHASE D (0061): Full auto is built (autoSend.ts); it runs only with INTERESTED_LEADS_FULL_AUTO_ENABLED on and an
+// admin choosing it, and starts with test mode ON and every industry's auto-send OFF.
 //
 // PHASE 2a (contacts.ts): a qualified lead is moved to WhatsApp Contacts — a contact is CREATED when its number has
 // none, an existing one is never changed — with an "Interested: <field>" tag (whatsapp_contact_tags); the opt-out list
@@ -18,6 +19,7 @@ import type { InterestedLead, InterestedLeadSend, InterestedLeadSettings, Intere
 import {
   DEFAULTS,
   FULL_AUTO_BUILT,
+  FULL_AUTO_MIN_THRESHOLD,
   isFullAutoAllowed,
   LIMITS,
   MAX_SEND_ATTEMPTS,
@@ -209,11 +211,27 @@ export async function settingsView(s: InterestedLeadSettings) {
     optOut: measured.optOut,
     suppressed: measured.suppressed,
     whatsappLimit: limit,
+    // Phase D (0061): Full auto's own settings and state.
+    fullAutoMinThreshold: FULL_AUTO_MIN_THRESHOLD,
+    ...fullAutoView(s),
     updatedByEmail: s.updatedByEmail,
     updatedAt: s.updatedAt,
     counts: { needsReview, waiting },
     defaults: DEFAULTS,
     limits: LIMITS,
+  };
+}
+
+/** The Full auto part of the settings view (0061). The allowlist is shown to admins only (the settings are admin only). */
+export function fullAutoView(s: InterestedLeadSettings) {
+  const list = Array.isArray(s.testAllowlist) ? (s.testAllowlist as unknown[]).filter((n): n is string => typeof n === "string") : [];
+  return {
+    autoDailyCap: s.autoDailyCap,
+    testMode: s.testMode,
+    testAllowlist: list.map((n) => `+${n}`),
+    paused: s.pausedAt ? { at: s.pausedAt, reason: s.pausedReason, byEmail: s.pausedByEmail } : null,
+    autoFromAt: s.autoFromAt,
+    nextAutoSendAt: s.nextAutoSendAt,
   };
 }
 
@@ -275,8 +293,8 @@ export const MODE_LABEL: Record<InterestedLeadsMode, string> = { off: "Off", rev
 
 /**
  * Change the mode. Full auto needs, in this order: the server flag, a long enough Shadow run (or an admin's override
- * with its own confirmation), the risks confirmed — and Phase 2. In Phase 1 the last check always refuses it, so the
- * mode never becomes full_auto.
+ * with its own confirmation), the risks confirmed (and FULL_AUTO_BUILT, true since Phase D). Choosing it sends nothing by
+ * itself: test mode starts ON and every industry's auto-send OFF (0061).
  */
 export async function setMode(next: string, opts: { confirmRisks?: boolean; overrideShadow?: boolean }, actor: Actor): Promise<InterestedLeadSettings> {
   if (!isMode(next)) throw bad("Mode must be off, review_first, shadow or full_auto.");
@@ -298,6 +316,9 @@ export async function setMode(next: string, opts: { confirmRisks?: boolean; over
   const data: Prisma.InterestedLeadSettingsUpdateInput = { mode: next, updatedByEmail: actor.email };
   // Leaving Off: only calls that end from now on are read (calls made while it was off are never analysed).
   if (old === "off") Object.assign(data, { scanFrom: now, scanCursor: now });
+  // Phase D: Full auto picks only leads analysed from now on (never the ones already waiting for a person), and its gap
+  // starts fresh. Test mode, the allowlist, the industry switches and a pause are kept as they are.
+  if (next === "full_auto") Object.assign(data, { autoFromAt: now, nextAutoSendAt: null });
   // A new Shadow run starts; leaving Shadow ends it (its length and decisions decide when Full auto may be chosen).
   if (next === "shadow") Object.assign(data, { shadowStartedAt: now, shadowEndedAt: null });
   if (old === "shadow") Object.assign(data, { shadowEndedAt: now });
@@ -366,7 +387,7 @@ export async function logEvent(e: { type: string; leadId?: string | null; oldVal
 }
 
 export async function listEvents(page: number, pageSize: number, settingsOnly = false) {
-  const where: Prisma.InterestedLeadEventWhereInput = settingsOnly ? { type: { in: ["mode_changed", "setting_changed", "kill_switch", "shadow_overridden", "industry_changed"] } } : {};
+  const where: Prisma.InterestedLeadEventWhereInput = settingsOnly ? { type: { in: ["mode_changed", "setting_changed", "kill_switch", "shadow_overridden", "industry_changed", "auto_paused", "auto_resumed", "test_mode_changed"] } } : {};
   const [total, items] = await Promise.all([
     prisma.interestedLeadEvent.count({ where }),
     prisma.interestedLeadEvent.findMany({ where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], skip: (page - 1) * pageSize, take: pageSize }),
@@ -829,5 +850,6 @@ export async function publicConfig() {
     effectiveMode: effectiveMode(s),
     fullAutoAvailable: fullAutoAvailable(),
     hasLeads: any > 0,
+    paused: !!s.pausedAt, // Phase D: Full auto's auto-pause (the page's banner)
   };
 }
