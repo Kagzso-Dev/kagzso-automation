@@ -5,6 +5,7 @@
 //   2. analyse  the transcript with the AI (analysis.ts), and save the CONSENT EVIDENCE (the exact transcript lines,
 //               the call id and the times). Interested with evidence → "new" (a person clicks Send template). Interested
 //               without evidence, an analysis failure or an invalid answer → Needs review. Nothing is ever sent here.
+//               A temporary AI error (busy, rate limit, unreachable) is tried again every 2 min for 30 min first.
 //   3. shadow   in Shadow mode, the Full auto rules (rules.fullAutoGate) run on each analysed lead and their verdict is
 //               LOGGED ("would send / would queue / would review" with the reason). Nothing is sent.
 //   4. follow   each message a person sent: its WhatsApp result (sent / delivered / read / failed), replies, opt-outs.
@@ -24,10 +25,11 @@
 
 import { DEFAULT_AI_CALL_LANGUAGE, isInterested, startOfTodayIn, type AiCallInterest } from "@dispatch/shared";
 import type { InterestedLead, InterestedLeadSettings } from "@prisma/client";
-import { ANALYSE_BATCH, RESULT_FOLLOW_MS, SCAN_BATCH, SCAN_SETTLE_MS, stopAutoOptOut } from "../../config/interestedLeads.js";
+import { ANALYSE_BATCH, ANALYSIS_RETRY_FOR_MS, ANALYSIS_RETRY_MS, RESULT_FOLLOW_MS, SCAN_BATCH, SCAN_SETTLE_MS, stopAutoOptOut } from "../../config/interestedLeads.js";
 import { whatsappConfig } from "../../config/whatsapp.js";
 import { logger } from "../../logger.js";
 import { prisma } from "../../prisma.js";
+import { AiError } from "../../services/dataQualityAi.js";
 import { normalizeWhatsAppPhone } from "../whatsappPhone.js";
 import { analyseTranscript, type Analysis } from "./analysis.js";
 import { qualifyLead, suppressedAmong, suppressNumber } from "./contacts.js";
@@ -190,8 +192,13 @@ function nextStatus(a: Analysis): { status: string; reason: string | null } {
 }
 
 async function analysePending(now: Date): Promise<{ analysed: number; shadowDecisions: number }> {
-  // 0059: a deleted lead is never analysed (restored, it is picked up again).
-  const pending = await prisma.interestedLead.findMany({ where: { status: "analysing", deletedAt: null }, orderBy: { createdAt: "asc" }, take: ANALYSE_BATCH });
+  // 0059: a deleted lead is never analysed (restored, it is picked up again). A lead whose analysis hit a temporary AI
+  // error (analysedAt = that try) waits ANALYSIS_RETRY_MS before the next try.
+  const pending = await prisma.interestedLead.findMany({
+    where: { status: "analysing", deletedAt: null, OR: [{ analysedAt: null }, { analysedAt: { lte: new Date(now.getTime() - ANALYSIS_RETRY_MS) } }] },
+    orderBy: { createdAt: "asc" },
+    take: ANALYSE_BATCH,
+  });
   let analysed = 0;
   let shadowDecisions = 0;
   for (const lead of pending) {
@@ -249,6 +256,15 @@ async function analysePending(now: Date): Promise<{ analysed: number; shadowDeci
     } catch (err) {
       // The AI failed, was unreachable or answered something invalid: never sent, a person decides.
       const msg = (err instanceof Error ? err.message : String(err)).slice(0, 250);
+      // A temporary AI error (busy, rate limit, unreachable): the lead stays "analysing" and is tried again shortly, for
+      // ANALYSIS_RETRY_FOR_MS after it was made. Nothing else is saved; Shadow skips a lead that is still analysing.
+      if (isTemporaryAiError(err) && now.getTime() - lead.createdAt.getTime() < ANALYSIS_RETRY_FOR_MS) {
+        const { count } = await prisma.interestedLead.updateMany({ where: { id: lead.id, status: "analysing" }, data: { analysisError: msg, analysedAt: now } });
+        if (count) {
+          logger.warn({ leadId: lead.id, err: msg }, "interested leads: the AI is busy or unreachable — the analysis is tried again in 2 minutes");
+          continue;
+        }
+      }
       const { count } = await prisma.interestedLead.updateMany({
         where: { id: lead.id, status: "analysing" },
         data: { status: "needs_review", analysisError: msg, analysedAt: now, reason: `Analysis failed: ${msg}`.slice(0, 300) },
@@ -267,6 +283,12 @@ async function analysePending(now: Date): Promise<{ analysed: number; shadowDeci
     }
   }
   return { analysed, shadowDecisions };
+}
+
+/** The AI service was busy (5xx), limited the rate or could not be reached: worth trying the same lead again. */
+function isTemporaryAiError(err: unknown): boolean {
+  if (!(err instanceof AiError) || err.denied) return false;
+  return err.retryAfterMs !== null || / (?:unreachable|5\d\d): /.test(err.message);
 }
 
 /* ------------------------------------------------------------------ 3. Shadow: what Full auto would do (no send) */
