@@ -126,6 +126,12 @@ export const SCAN_SETTLE_MS = 2 * 60_000;
 /** Calls read per tick, and leads analysed per tick (each analysis is one AI request). */
 export const SCAN_BATCH = 100;
 export const ANALYSE_BATCH = 5;
+/**
+ * A temporary AI error (the AI busy, e.g. "Gemini 503", a rate limit, or unreachable): the lead stays "analysing" and
+ * is tried again after ANALYSIS_RETRY_MS, for ANALYSIS_RETRY_FOR_MS after the lead was made; then Needs review as before.
+ */
+export const ANALYSIS_RETRY_MS = 2 * 60_000;
+export const ANALYSIS_RETRY_FOR_MS = 30 * 60_000;
 /** One send plus at most one retry (a person's "Send template" again on a failed lead), never more. */
 export const MAX_SEND_ATTEMPTS = 2;
 /** Delivery results are followed for this long after a send. */

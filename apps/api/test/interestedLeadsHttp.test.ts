@@ -474,6 +474,58 @@ describe("Review first and consent evidence", () => {
     expect(sendBatches).toEqual([]);
   });
 
+  it("a temporary AI error (Gemini 503) is tried again 2 minutes later; the lead then gets its consent evidence", async () => {
+    const { AiError } = await import("../src/services/dataQualityAi.js");
+    await setup("shadow");
+    seedCall({ phone: "+919876500001", tx: "TX-YES" });
+    advance(4 * MIN);
+    generate.mockRejectedValueOnce(new AiError("Gemini 503: This model is currently experiencing high demand."));
+    await tick();
+    expect(leadOf("+919876500001")).toMatchObject({ status: "analysing", reason: null, analysisError: "Gemini 503: This model is currently experiencing high demand." });
+    expect(fake.tables.interestedLeadShadow).toEqual([]); // Shadow waits for the analysis
+    const calls = generate.mock.calls.length;
+    advance(MIN);
+    await tick();
+    expect(generate.mock.calls.length).toBe(calls); // not before 2 minutes
+    advance(MIN);
+    await tick();
+    expect(leadOf("+919876500001")).toMatchObject({ status: "new", whatsappConsent: true, analysisError: null });
+    expect(leadOf("+919876500001").consentLines).toEqual(yes("TX-YES"));
+    expect(shadowOf("+919876500001")).toMatchObject({ decision: "would_send" });
+    expect(sendBatches).toEqual([]);
+  });
+
+  it.each(["rate limit", "unreachable"])("a temporary AI error (%s) for 30 minutes: Needs review 'Analysis failed', as before", async (kind) => {
+    const { AiError } = await import("../src/services/dataQualityAi.js");
+    const err = () => (kind === "rate limit" ? new AiError("Gemini rate limit reached", 30_000) : new AiError("Gemini unreachable: no reply within 60s"));
+    await setup("review_first");
+    seedCall({ phone: "+919876500001", tx: "TX-YES" });
+    advance(4 * MIN);
+    for (let i = 0; i < 16 && leadOf("+919876500001")?.status !== "needs_review"; i++) {
+      generate.mockRejectedValueOnce(err());
+      await tick();
+      if (leadOf("+919876500001").status === "analysing") advance(2 * MIN);
+    }
+    expect(leadOf("+919876500001")).toMatchObject({ status: "needs_review", whatsappConsent: null, reason: `Analysis failed: ${err().message}` });
+    advance(2 * MIN);
+    await tick();
+    expect(leadOf("+919876500001").status).toBe("needs_review"); // never analysed again by itself
+    expect(sendBatches).toEqual([]);
+  });
+
+  it("a refused AI key (401/403) or an invalid answer is not retried: Needs review at once, as before", async () => {
+    const { AiError } = await import("../src/services/dataQualityAi.js");
+    await setup("review_first");
+    seedCall({ phone: "+919876500001", tx: "TX-YES" });
+    seedCall({ phone: "+919876500002", tx: "TX-BAD" });
+    advance(4 * MIN);
+    generate.mockRejectedValueOnce(new AiError("Gemini 401: API key not valid", null, true));
+    await tick();
+    expect(leadOf("+919876500001")).toMatchObject({ status: "needs_review", reason: "Analysis failed: Gemini 401: API key not valid" });
+    expect(leadOf("+919876500002")).toMatchObject({ status: "needs_review" });
+    expect(leadOf("+919876500002").reason).toMatch(/Analysis failed/);
+  });
+
   it("Send template still refuses an opted-out number, an unapproved template and a duplicate", async () => {
     await setup("review_first");
     seedCall({ phone: "+919876500001", tx: "TX-YES" });
