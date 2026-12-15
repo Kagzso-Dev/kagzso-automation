@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { ConfirmProvider } from "../src/components/confirm";
 import { ToastProvider } from "../src/components/toast";
-import { InterestedLeadsPage } from "../src/components/interestedLeads/InterestedLeadsPage";
+import { WhatsAppFollowUpsPage } from "../src/pages/WhatsAppFollowUps";
 
 // Interested leads (0058) — the lead list, one row per rule:
 //   - "Said no to WhatsApp" only when the customer really said no (no Send / Approve)
@@ -51,6 +51,7 @@ const LEADS = [
   lead("Conflict", { whatsappConsent: true, consent: { ...NONE, lines: ["Customer: yes"] }, matchedBy: "stated_conflict", statedBusiness: "restaurant", businessName: "Real estate business" }),
 ];
 
+vi.mock("../src/lib/auth", () => ({ useAuth: () => ({ user: { role: "ADMIN" } }) }));
 vi.mock("../src/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/lib/api")>()),
   api: vi.fn(async (path: string) => {
@@ -70,22 +71,27 @@ const wrap = () =>
       <MemoryRouter>
         <ToastProvider>
           <ConfirmProvider>
-            <InterestedLeadsPage />
+            <WhatsAppFollowUpsPage />
           </ConfirmProvider>
         </ToastProvider>
       </MemoryRouter>
     </QueryClientProvider>,
   );
 
-const rowOf = async (name: string) => (await screen.findByText(name, { selector: "div" })).closest("tr")!;
-const state = (row: HTMLElement) => within(row).queryByTestId("il-consent-state")?.textContent ?? null;
-const buttons = (row: HTMLElement) => ["WhatsApp", "Approve"].filter((b) => within(row).queryByRole("button", { name: b }));
+const rowOf = async (name: string) => (await screen.findByRole("button", { name })).closest("tr")!;
+/** The row's "Expand": the consent lines, the Do not call state, the confidence. */
+const detailOf = (row: HTMLElement) => {
+  fireEvent.click(within(row).getByRole("button", { name: /^Expand .*'s interest$/ }));
+  return screen.getByRole("dialog", { name: /'s interest$/ });
+};
+const state = (row: HTMLElement) => within(detailOf(row)).queryByTestId("il-consent-state")?.textContent ?? null;
+const buttons = (row: HTMLElement) => ["Send WhatsApp", "Approve"].filter((b) => within(row).queryByRole("button", { name: b }));
 
 describe("Interested leads: declined, stop request, consent override, industry conflict (0058)", () => {
   it.each([
     ["Declined", "Said no to WhatsApp", []],
     ["Stopped", "Asked not to be contacted: “Customer: please don't message me”", []],
-    ["Offered", "No WhatsApp consent (offered on the call: a person may confirm it with the call's lines)", ["WhatsApp", "Approve"]],
+    ["Offered", "No WhatsApp consent (offered on the call: a person may confirm it with the call's lines)", ["Send WhatsApp", "Approve"]],
     ["NeverAsked", "No WhatsApp consent", []],
   ])("%s → %s", async (name, text, want) => {
     wrap();

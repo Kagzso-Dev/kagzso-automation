@@ -580,7 +580,7 @@ export function Layout({ children }: { children: ReactNode }) {
               ? "max-w-[1400px]"
               : current.path.startsWith("/send-queue")
                 ? "max-w-[1264px]"
-                : current.path === "/whatsapp-followups/preview" // the redesign's ten-column table
+                : current.path === "/whatsapp-followups" // a ten-column table
                   ? "max-w-[1600px]"
                   : "max-w-[1120px]",
           )}

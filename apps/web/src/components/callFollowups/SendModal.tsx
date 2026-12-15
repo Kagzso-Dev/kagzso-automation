@@ -135,9 +135,11 @@ export function FollowUpSendModal({
               ) : preview.error ? (
                 <ErrorNote error={preview.error} />
               ) : p?.body ? (
-                <p className="whitespace-pre-wrap rounded-md bg-surface-muted px-3 py-2" data-testid="cf-send-preview">
-                  {p.body}
-                </p>
+                <div className="fu-chat rounded-lg p-3">
+                  <p className="fu-bubble" lang={lead.language} data-testid="cf-send-preview">
+                    {p.body}
+                  </p>
+                </div>
               ) : (
                 <p className="text-xs text-slate-550">Pick a template to see the message.</p>
               )}

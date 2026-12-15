@@ -1,8 +1,8 @@
-/* WhatsApp Follow-ups REDESIGN (preview). Loaded only with that page.
-   .fu               brand colours + fonts, on the page and on everything it opens (drawer, modal, menus)
+/* WhatsApp follow-ups.
+   .fu               brand colours + fonts, on the page and on everything it opens (drawer, dialogs, menus)
    html[data-theme]  the dark palette, set on <html> only while the page is open, so the sidebar and toasts match
-   Both only re-point the app's own colour tokens (src/index.css), so the usual Tailwind class names keep working. */
-@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400..700&family=Noto+Sans+Devanagari:wght@400..700&family=Noto+Sans+Kannada:wght@400..700&family=Noto+Sans+Malayalam:wght@400..700&family=Noto+Sans+Tamil:wght@400..700&family=Noto+Sans+Telugu:wght@400..700&display=swap");
+   Both only re-point the app's own colour tokens (src/index.css), so the usual Tailwind class names keep working.
+   The page loads its web fonts itself (pages/WhatsAppFollowUps.tsx). */
 
 html[data-theme="dark"] {
   color-scheme: dark;
@@ -66,7 +66,7 @@ html[data-theme="dark"] .skeleton::after {
   --fu-read-soft: #e4f0fd;
   font-family:
     Inter, "Noto Sans Tamil", "Noto Sans Devanagari", "Noto Sans Telugu", "Noto Sans Malayalam", "Noto Sans Kannada",
-    ui-sans-serif, system-ui, sans-serif;
+    "Nirmala UI", ui-sans-serif, system-ui, sans-serif;
   color: rgb(var(--c-ink));
 }
 html[data-theme="dark"] .fu {
@@ -223,15 +223,6 @@ select.fu-field-sm {
   box-shadow: -8px 0 12px -8px rgb(0 0 0 / 0.18);
 }
 
-.fu-recording {
-  transform-origin: left;
-  animation: fu-play linear forwards;
-}
-@keyframes fu-play {
-  from {
-    transform: scaleX(0);
-  }
-}
 .fu-drawer {
   animation: fu-slide 220ms var(--ease-out);
 }
@@ -246,14 +237,35 @@ select.fu-field-sm {
 .fu-chat {
   --bubble: #d9fdd3;
   --bubble-ink: #111b21;
-  --bubble-meta: #54656f;
-  --bubble-link: #00708f;
   background-color: #efe7dd;
 }
 html[data-theme="dark"] .fu-chat {
   --bubble: #005c4b;
   --bubble-ink: #e9edef;
-  --bubble-meta: #a9c9c1;
-  --bubble-link: #7fdcf5;
   background-color: #0b141a;
+}
+.fu-bubble {
+  width: fit-content;
+  max-width: 88%;
+  margin-left: auto;
+  border-radius: 8px 0 8px 8px;
+  background: var(--bubble);
+  padding: 8px 10px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--bubble-ink);
+  box-shadow: 0 1px 1px rgb(0 0 0 / 0.1);
+}
+
+/* The app's shared buttons inside this page (Templates, Shadow decisions, Auto-sent, Opt-outs, the dialogs). */
+.fu .btn-primary {
+  background: var(--fu-fill);
+  color: var(--fu-on-fill);
+  box-shadow: none;
+}
+.fu .btn-primary:hover {
+  background: var(--fu-fill-hover);
+  box-shadow: none;
 }

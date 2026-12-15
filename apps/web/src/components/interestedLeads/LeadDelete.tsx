@@ -1,95 +1,17 @@
-// WhatsApp follow-ups — the row "…" menu and DELETE (migration 0059, admins only; a SOFT delete). Used by
-// InterestedLeadsPage on every language view (/whatsapp-followups and /:lang/whatsapp-followups).
-//   RowActionsMenu    the less frequent row actions behind "…" (WhatsApp and Approve stay visible on the row)
+// WhatsApp follow-ups — DELETE (migration 0059, admins only; a SOFT delete). Used by components/followups/LeadsTab on
+// every language view (/whatsapp-followups and /:lang/whatsapp-followups).
 //   DeleteLeadModal   name, masked number, status and what a delete does (and does not do); the API's reason when it
 //                     is refused (a lead with any message in the send log)
 //   BulkDeleteModal   "Delete selected" (at most 50), one result per lead
-// Restore lives on the Deleted tab (InterestedLeadsPage).
+// Restore lives on the Deleted tab.
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { maskPhone } from "@dispatch/shared";
 import { api } from "../../lib/api";
 import { BULK_DELETE_MAX, DELETE_EFFECT_TEXT, INTERESTED_LEADS_API, INTERESTED_LEADS_KEY, STATUS_LABEL, type BulkDeleteResult, type Lead } from "../../lib/interestedLeads";
 import { useToast } from "../toast";
 import { ErrorNote, Modal } from "../ui";
-
-export interface RowAction {
-  label: string;
-  onSelect: () => void;
-  danger?: boolean;
-  title?: string;
-}
-
-/** The "…" button and its menu. The menu is fixed to the screen, so the table's scroll box never cuts it off. */
-export function RowActionsMenu({ label, actions }: { label: string; actions: RowAction[] }) {
-  const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
-  const button = useRef<HTMLButtonElement>(null);
-  const menu = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    if (!open || !button.current) return;
-    const r = button.current.getBoundingClientRect();
-    setPos({ top: r.bottom + 4, right: Math.max(8, window.innerWidth - r.right) });
-  }, [open]);
-  useEffect(() => {
-    if (!open) return;
-    const close = () => setOpen(false);
-    const onDown = (e: MouseEvent) => {
-      if (!menu.current?.contains(e.target as Node) && !button.current?.contains(e.target as Node)) close();
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        close();
-        button.current?.focus();
-      }
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    window.addEventListener("resize", close);
-    window.addEventListener("scroll", close, true);
-    menu.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-      window.removeEventListener("resize", close);
-      window.removeEventListener("scroll", close, true);
-    };
-  }, [open]);
-  if (!actions.length) return null;
-  return (
-    <>
-      <button ref={button} type="button" className="btn-ghost ml-2 px-2" aria-label={label} title={label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        …
-      </button>
-      {open ? (
-        <div
-          ref={menu}
-          role="menu"
-          aria-label={label}
-          className="fixed z-50 min-w-[12rem] rounded-lg border border-line bg-surface py-1 text-left shadow-card"
-          style={pos ? { top: pos.top, right: pos.right } : undefined}
-        >
-          {actions.map((a) => (
-            <button
-              key={a.label}
-              type="button"
-              role="menuitem"
-              title={a.title}
-              className={`block w-full px-3 py-1.5 text-left text-sm hover:bg-surface-muted ${a.danger ? "text-crit" : "text-ink"}`}
-              onClick={() => {
-                setOpen(false);
-                a.onSelect();
-              }}
-            >
-              {a.label}
-            </button>
-          ))}
-        </div>
-      ) : null}
-    </>
-  );
-}
 
 /** The number as the API logs it: masked (+91******0001). */
 export const maskedNumber = (l: Pick<Lead, "waPhone" | "phone">) => maskPhone(l.waPhone ? `+${l.waPhone}` : l.phone);

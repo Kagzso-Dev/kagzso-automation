@@ -158,7 +158,7 @@ function renderAt(path: string) {
   );
 }
 const writes = () => s.calls.filter((c) => c.method !== "GET");
-const rowOf = async (name: string) => (await screen.findByText(name, { selector: "div" })).closest("tr")!;
+const rowOf = async (name: string) => (await screen.findByRole("button", { name })).closest("tr")!;
 const openMenu = (row: HTMLElement, name: string) => {
   fireEvent.click(within(row).getByRole("button", { name: `More actions for ${name}` }));
   return screen.getByRole("menu", { name: `More actions for ${name}` });
@@ -212,7 +212,7 @@ describe("the row menu", () => {
     s.leads = [lead("Low", { confidence: 0.5 }), lead("Flagged", { status: "needs_review", suppressed: "opted_out" })];
     renderAt("/whatsapp-followups");
     const low = await rowOf("Low");
-    expect(within(low).getByRole("button", { name: "WhatsApp" })).toBeTruthy();
+    expect(within(low).getByRole("button", { name: "Send WhatsApp" })).toBeTruthy();
     expect(within(low).getByRole("button", { name: "Approve" })).toBeTruthy();
     expect(within(low).queryByRole("button", { name: /^(Add to opt-out|Wrong lead|Dismiss|Delete)$/ })).toBeNull(); // not on the row itself
     expect(within(openMenu(low, "Low")).getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Add to opt-out", "Wrong lead", "Dismiss", "Delete"]);
@@ -310,7 +310,7 @@ describe("the Deleted tab (admins)", () => {
     expect(within(gone).getByTestId("il-deleted-by").textContent).toContain("admin@test");
     expect(within(gone).queryByRole("checkbox")).toBeNull();
     expect(within(gone).queryByRole("button", { name: /More actions/ })).toBeNull();
-    expect(within(gone).queryByRole("button", { name: "WhatsApp" })).toBeNull();
+    expect(within(gone).queryByRole("button", { name: "Send WhatsApp" })).toBeNull();
     fireEvent.click(within(gone).getByRole("button", { name: "Restore" }));
     await waitFor(() => expect(writes()).toEqual([{ path: "/api/interested-leads/leads/Gone/restore", method: "POST", json: undefined }]));
     expect(await screen.findByText("Gone restored")).toBeTruthy();

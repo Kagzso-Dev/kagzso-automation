@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { ConfirmProvider } from "../src/components/confirm";
 import { ToastProvider } from "../src/components/toast";
-import { InterestedLeadsPage } from "../src/components/interestedLeads/InterestedLeadsPage";
+import { WhatsAppFollowUpsPage } from "../src/pages/WhatsAppFollowUps";
 import { api } from "../src/lib/api";
 
 // Interested leads, after the decision-flow review:
@@ -55,6 +55,7 @@ const LEADS = [
 ];
 
 const cfg = vi.hoisted(() => ({ canEdit: true }));
+vi.mock("../src/lib/auth", () => ({ useAuth: () => ({ user: { role: "ADMIN" } }) }));
 vi.mock("../src/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/lib/api")>()),
   api: vi.fn(async (path: string) => {
@@ -88,15 +89,20 @@ const wrap = () =>
       <MemoryRouter>
         <ToastProvider>
           <ConfirmProvider>
-            <InterestedLeadsPage />
+            <WhatsAppFollowUpsPage />
           </ConfirmProvider>
         </ToastProvider>
       </MemoryRouter>
     </QueryClientProvider>,
   );
 
-const rowOf = async (name: string) => (await screen.findByText(name, { selector: "div" })).closest("tr")!;
-const dnc = (row: HTMLElement) => within(row).queryByTestId("il-dnc-state")?.textContent ?? null;
+const rowOf = async (name: string) => (await screen.findByRole("button", { name })).closest("tr")!;
+/** The row's "Expand": the consent lines, the Do not call state, the confidence. */
+const detailOf = (row: HTMLElement) => {
+  fireEvent.click(within(row).getByRole("button", { name: /^Expand .*'s interest$/ }));
+  return screen.getByRole("dialog", { name: /'s interest$/ });
+};
+const dnc = (box: HTMLElement) => within(box).queryByTestId("il-dnc-state")?.textContent ?? null;
 
 describe("the confirmation tick", () => {
   it("Approve stays disabled until the box is ticked; the answer is sent with the lines", async () => {
@@ -120,7 +126,7 @@ describe("the confirmation tick", () => {
   it("the lead shows who confirmed its lines", async () => {
     wrap();
     const row = await rowOf("Confirmed");
-    expect(within(row).getByTestId("il-consent-confirmed").textContent).toMatch(new RegExp(`^Confirmed by admin@test \\(.+\\): “${CONFIRM}”$`));
+    expect(within(detailOf(row)).getByTestId("il-consent-confirmed").textContent).toMatch(new RegExp(`^Confirmed by admin@test \\(.+\\): “${CONFIRM}”$`));
   });
 });
 
@@ -132,12 +138,12 @@ describe("a stop request and Do not call", () => {
     ["DncNoRecord", /^No AI Call Customer record for .* Do not call was not set\. A stop request alone does not stop AI calls/],
   ])("%s", async (name, text) => {
     wrap();
-    expect(dnc(await rowOf(name))).toMatch(text);
+    expect(dnc(detailOf(await rowOf(name)))).toMatch(text);
   });
 
   it("admins: 'Undo Do not call' asks first, then calls the API", async () => {
     wrap();
-    const row = await rowOf("DncSet");
+    const row = detailOf(await rowOf("DncSet"));
     fireEvent.click(within(row).getByRole("button", { name: "Undo Do not call" }));
     const dialog = await screen.findByRole("alertdialog");
     expect(dialog.textContent).toMatch(/cancelled are not restored/);
@@ -148,7 +154,7 @@ describe("a stop request and Do not call", () => {
   it("editors: no undo button", async () => {
     cfg.canEdit = false;
     wrap();
-    const row = await rowOf("DncSet");
+    const row = detailOf(await rowOf("DncSet"));
     expect(within(row).queryByRole("button", { name: "Undo Do not call" })).toBeNull();
     expect(dnc(row)).toMatch(/^Do not call set/);
   });

@@ -1,24 +1,13 @@
-// WhatsApp Follow-ups REDESIGN (preview): the small pieces shared by the table, the cards, the drawer and the modal.
+// WhatsApp follow-ups: the small pieces shared by the table, the cards and the drawer.
 
-import { Ban, Calendar, Check, CheckCheck, Clock, Copy, Loader2, MessageSquareText, MoreHorizontal, Pause, Play, Tag, TriangleAlert, X } from "lucide-react";
+import { Ban, Check, CheckCheck, Clock, Copy, Loader2, MoreHorizontal, Reply, Tag, TriangleAlert, UserRound, X, type LucideIcon } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import { RESULT_LABEL, SUPPRESSION_LABEL, type Lead, type LeadStatus } from "../../lib/interestedLeads";
+import { ConsentState } from "../interestedLeads/LeadDialogs";
 import { Tooltip } from "../Tooltip";
 import { useToast } from "../toast";
-import { fillTemplate, fmtLength, fmtWhen, initials, language, META_ERROR, type Lang, type Lead, type Template, type Vars } from "./mock";
-
-/** What a person can do with a lead. The page owns the state; here it only changes mock data. */
-export interface LeadActions {
-  open: (l: Lead) => void;
-  preview: (l: Lead) => void;
-  send: (l: Lead) => void;
-  sms: (l: Lead) => void;
-  approve: (l: Lead) => void;
-  optOut: (l: Lead) => void;
-  remove: (l: Lead) => void;
-  restore: (l: Lead) => void;
-  update: (id: string, patch: Partial<Lead>) => void;
-}
+import { fmtWhen, followUpStatus, initials, isTagged, language, metaError, who } from "./leads";
 
 /* ================================================================== layers: Escape, Tab, focus */
 
@@ -39,6 +28,7 @@ function useLayer(box: RefObject<HTMLElement>, onClose: () => void) {
     (box.current?.querySelector<HTMLElement>("[data-autofocus]") ?? box.current?.querySelector<HTMLElement>(FOCUSABLE) ?? box.current)?.focus({ preventScroll: true });
     const onKey = (e: KeyboardEvent) => {
       if (layers[layers.length - 1] !== me || !box.current) return;
+      if (document.querySelector('[role="alertdialog"]')) return; // a confirm on top has its own keys
       if (e.key === "Escape") {
         e.preventDefault();
         close.current();
@@ -155,12 +145,12 @@ export interface MenuItem {
   icon: ReactNode;
   onSelect: () => void;
   danger?: boolean;
-  disabled?: boolean;
 }
 
 export function RowMenu({ label, items }: { label: string; items: MenuItem[] }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
+  if (!items.length) return null;
   return (
     <>
       <button ref={button} type="button" className="fu-icon-btn" aria-label={label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
@@ -170,7 +160,7 @@ export function RowMenu({ label, items }: { label: string; items: MenuItem[] }) 
         <Floating anchor={button} onClose={() => setOpen(false)} role="menu" label={label} className="min-w-[200px] py-1">
           <div
             onKeyDown={(e) => {
-              const all = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])')];
+              const all = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]')];
               const at = all.indexOf(document.activeElement as HTMLElement);
               const next = e.key === "ArrowDown" ? (at + 1) % all.length : e.key === "ArrowUp" ? (at - 1 + all.length) % all.length : e.key === "Home" ? 0 : e.key === "End" ? all.length - 1 : -1;
               if (next < 0) return;
@@ -183,8 +173,7 @@ export function RowMenu({ label, items }: { label: string; items: MenuItem[] }) 
                 key={i.label}
                 type="button"
                 role="menuitem"
-                disabled={i.disabled}
-                className={`flex h-9 w-full items-center gap-2.5 px-3 text-left text-[13px] hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-45 ${i.danger ? "text-crit" : "text-ink"}`}
+                className={`flex h-9 w-full items-center gap-2.5 px-3 text-left text-[13px] hover:bg-surface-muted ${i.danger ? "text-crit" : "text-ink"}`}
                 onClick={() => {
                   setOpen(false);
                   i.onSelect();
@@ -204,14 +193,15 @@ export function RowMenu({ label, items }: { label: string; items: MenuItem[] }) 
 /* ================================================================== lead bits */
 
 export function Avatar({ lead, size = 36 }: { lead: Lead; size?: number }) {
+  const text = initials(lead.customerName ?? "");
   return (
     <span aria-hidden="true" className="grid shrink-0 place-items-center rounded-full bg-accent-soft text-xs font-semibold text-accent-ink" style={{ width: size, height: size }}>
-      {initials(lead.name)}
+      {text || <UserRound size={size * 0.45} />}
     </span>
   );
 }
 
-export function PhoneLine({ phone, name }: { phone: string; name: string }) {
+export function PhoneLine({ lead }: { lead: Lead }) {
   const toast = useToast();
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -221,14 +211,14 @@ export function PhoneLine({ phone, name }: { phone: string; name: string }) {
   }, [copied]);
   return (
     <span className="flex items-center gap-0.5">
-      <span className="whitespace-nowrap text-xs tabular-nums text-slate-550">{phone}</span>
+      <span className="whitespace-nowrap text-xs tabular-nums text-slate-550">{lead.phone}</span>
       <button
         type="button"
         className="fu-icon-btn !h-6 !w-6"
-        aria-label={copied ? "Copied" : `Copy ${name}'s number`}
+        aria-label={copied ? "Copied" : `Copy ${who(lead)}'s number`}
         title="Copy number"
         onClick={() =>
-          void (navigator.clipboard?.writeText(phone.replace(/\s/g, "")) ?? Promise.reject()).then(
+          void (navigator.clipboard?.writeText(lead.phone.replace(/\s/g, "")) ?? Promise.reject()).then(
             () => setCopied(true),
             () => toast.error("Couldn't copy the number", ["Select it and copy it by hand."]),
           )
@@ -240,11 +230,7 @@ export function PhoneLine({ phone, name }: { phone: string; name: string }) {
   );
 }
 
-export function Chip({ children }: { children: ReactNode }) {
-  return <span className="inline-flex h-6 items-center rounded-full bg-surface-muted px-2.5 text-xs font-medium text-slate-600">{children}</span>;
-}
-
-export function LangChip({ code }: { code: Lang }) {
+export function LangChip({ code }: { code: string }) {
   const l = language(code);
   return (
     <span className="inline-flex h-6 items-center gap-1.5 rounded-full border border-line px-2 text-xs font-semibold text-slate-600" title={l.name}>
@@ -255,33 +241,8 @@ export function LangChip({ code }: { code: Lang }) {
   );
 }
 
-/** Play / stop, with a line that fills while it plays. The mock has no audio file. */
-export function RecordingButton({ lead }: { lead: Lead }) {
-  const [playing, setPlaying] = useState(false);
-  return (
-    <span className="inline-flex items-center gap-1.5 text-xs tabular-nums text-slate-550">
-      <button
-        type="button"
-        className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-accent-soft text-accent-ink hover:bg-accent/25"
-        aria-pressed={playing}
-        aria-label={`${playing ? "Stop" : "Play"} the recording of ${lead.name}'s call`}
-        title={playing ? "Stop recording" : "Play recording (no audio in this preview)"}
-        onClick={() => setPlaying((p) => !p)}
-      >
-        {playing ? <Pause size={11} fill="currentColor" aria-hidden="true" /> : <Play size={11} fill="currentColor" className="ml-px" aria-hidden="true" />}
-      </button>
-      {playing ? (
-        <span className="h-1 w-10 overflow-hidden rounded-full bg-surface-muted">
-          <span className="fu-recording block h-full rounded-full bg-accent" style={{ animationDuration: `${lead.callSeconds}s` }} onAnimationEnd={() => setPlaying(false)} />
-        </span>
-      ) : (
-        fmtLength(lead.callSeconds)
-      )}
-    </span>
-  );
-}
-
-export function ConfidenceBar({ value }: { value: number }) {
+function ConfidenceBar({ value }: { value: number | null }) {
+  if (value == null) return <p className="text-xs text-slate-550">Confidence: not known</p>;
   const pct = Math.round(value * 100);
   const tone = value >= 0.8 ? ["bg-ok-bright", "text-ok"] : value >= 0.6 ? ["bg-warn-bright", "text-warn"] : ["bg-crit-bright", "text-crit"];
   return (
@@ -299,56 +260,90 @@ export function ConfidenceBar({ value }: { value: number }) {
   );
 }
 
-/** The customer's words, where they agreed to WhatsApp, and how sure the AI is. Used in the popover and the drawer. */
-export function InterestDetail({ lead }: { lead: Lead }) {
+function Interest({ lead, clamp = false }: { lead: Lead; clamp?: boolean }) {
   return (
-    <div className="space-y-4 text-[13px] leading-relaxed">
-      <p className="font-medium text-ink">{lead.summary}</p>
-      <blockquote lang={lead.language} className="border-l-2 border-accent pl-3 text-slate-600">
-        “{lead.quote}”
-      </blockquote>
-      <div>
-        <div className="mb-1 text-xs text-slate-550">WhatsApp consent</div>
-        {lead.consent ? (
-          <p className="flex gap-2 text-ink">
-            <Check size={16} className="mt-0.5 shrink-0 text-ok" aria-hidden="true" />
-            <span>
-              <span lang={lead.language}>“{lead.consent}”</span>
-              <span className="block text-xs text-slate-550">Said on the call, {fmtWhen(lead.callAt)}</span>
-            </span>
+    <>
+      <p className="font-medium text-ink" data-testid={clamp ? "il-interest" : undefined}>
+        {lead.field ?? "—"} · {lead.topic ?? "-"}
+      </p>
+      {lead.snippet ? (
+        clamp ? (
+          <p lang={lead.language} className="line-clamp-2 text-slate-600">
+            “{lead.snippet}”
           </p>
         ) : (
-          <p className="flex gap-2 text-crit">
-            <X size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
-            No consent found on this call
-          </p>
-        )}
+          <blockquote lang={lead.language} className="border-l-2 border-accent pl-3 text-slate-600">
+            “{lead.snippet}”
+          </blockquote>
+        )
+      ) : null}
+      {lead.matchedBy === "stated_conflict" ? (
+        <p className="text-warn" data-testid={clamp ? "il-industry-conflict" : undefined}>
+          Call says: {lead.statedBusiness ?? "—"} · contact record: {lead.businessName ?? "—"}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+/** The customer's words, where they agreed to WhatsApp, and how sure the AI is. Used in the popover and the drawer. */
+export function InterestDetail({ lead, canUndo }: { lead: Lead; canUndo: boolean }) {
+  return (
+    <div className="space-y-4 text-[13px] leading-relaxed">
+      <div className="space-y-2">
+        <Interest lead={lead} />
+      </div>
+      <div>
+        <div className="mb-1 text-xs text-slate-550">WhatsApp consent</div>
+        <ConsentState lead={lead} canUndo={canUndo} open />
       </div>
       <ConfidenceBar value={lead.confidence} />
     </div>
   );
 }
 
-export function InterestCell({ lead }: { lead: Lead }) {
+/** The consent in a few words, for the list; InterestDetail has the lines. */
+function ConsentFlag({ lead: l }: { lead: Lead }) {
+  const [tone, text] = l.stopRequested
+    ? ["text-crit", "Asked not to be contacted"]
+    : l.consent.lines.length
+      ? ["text-ok", "Agreed to WhatsApp"]
+      : l.whatsappConsent !== false
+        ? ["text-crit", "No consent evidence"]
+        : l.whatsappDeclined === true
+          ? ["text-crit", "Said no to WhatsApp"]
+          : ["text-warn", "No WhatsApp consent"];
+  const Icon = tone === "text-ok" ? Check : TriangleAlert;
+  return (
+    <span className={`inline-flex items-center gap-1 ${tone}`}>
+      <Icon size={12} className="shrink-0" aria-hidden="true" /> {text}
+    </span>
+  );
+}
+
+export function InterestCell({ lead, canUndo }: { lead: Lead; canUndo: boolean }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   return (
     <div className="text-[13px] leading-snug">
-      <p className="line-clamp-2 text-ink">{lead.summary}</p>
-      <button
-        ref={button}
-        type="button"
-        className="mt-0.5 text-xs font-medium text-accent-ink hover:underline"
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-label={`Expand ${lead.name}'s interest`}
-        onClick={() => setOpen((o) => !o)}
-      >
-        Expand
-      </button>
+      <Interest lead={lead} clamp />
+      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs">
+        <ConsentFlag lead={lead} />
+        <button
+          ref={button}
+          type="button"
+          className="font-medium text-accent-ink hover:underline"
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          aria-label={`Expand ${who(lead)}'s interest`}
+          onClick={() => setOpen((o) => !o)}
+        >
+          Expand
+        </button>
+      </div>
       {open ? (
-        <Floating anchor={button} onClose={() => setOpen(false)} role="dialog" label={`${lead.name}'s interest`} className="w-[min(340px,calc(100vw-16px))] p-4">
-          <InterestDetail lead={lead} />
+        <Floating anchor={button} onClose={() => setOpen(false)} role="dialog" label={`${who(lead)}'s interest`} className="scroll-thin max-h-[min(480px,calc(100vh-16px))] w-[min(360px,calc(100vw-16px))] overflow-y-auto p-4">
+          <InterestDetail lead={lead} canUndo={canUndo} />
         </Floating>
       ) : null}
     </div>
@@ -357,7 +352,7 @@ export function InterestCell({ lead }: { lead: Lead }) {
 
 /* ================================================================== status */
 
-const PILL = "inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-full px-2 text-xs font-medium";
+const PILL = "inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-full px-2 text-xs font-medium [&>svg]:shrink-0";
 const TONE = {
   ok: "bg-ok-soft text-ok",
   crit: "bg-crit-soft text-crit",
@@ -365,89 +360,103 @@ const TONE = {
   accent: "bg-accent-soft text-accent-ink",
   grey: "bg-surface-muted text-slate-600",
 };
+const STATUS_LOOK: Record<LeadStatus, { tone: string; icon: LucideIcon }> = {
+  analysing: { tone: TONE.grey, icon: Loader2 },
+  new: { tone: TONE.accent, icon: Clock },
+  needs_review: { tone: TONE.warn, icon: TriangleAlert },
+  sending: { tone: TONE.accent, icon: Loader2 },
+  sent: { tone: TONE.ok, icon: Check },
+  failed: { tone: TONE.crit, icon: TriangleAlert },
+  not_interested: { tone: TONE.grey, icon: Ban },
+  dismissed: { tone: TONE.grey, icon: X },
+};
+
+function ResultPill({ lead }: { lead: Lead }) {
+  const r = lead.status === "sent" ? lead.result : null;
+  if (!r || r === "sent" || r === "failed") return null;
+  if (r === "read")
+    return (
+      <span className={PILL} style={{ background: "var(--fu-read-soft)", color: "var(--fu-read)" }}>
+        <CheckCheck size={14} aria-hidden="true" /> Read
+      </span>
+    );
+  const Icon = r === "delivered" ? CheckCheck : r === "replied" ? Reply : r === "opted_out" ? Ban : Clock;
+  return (
+    <span className={`${PILL} ${r === "replied" ? TONE.ok : r === "opted_out" ? TONE.crit : TONE.grey}`}>
+      <Icon size={13} aria-hidden="true" /> {RESULT_LABEL[r]}
+    </span>
+  );
+}
 
 export function StatusPills({ lead }: { lead: Lead }) {
-  const { status, delivery } = lead;
-  const error = status === "failed" && lead.errorCode ? META_ERROR[lead.errorCode] : null;
+  const { tone, icon: Icon } = STATUS_LOOK[lead.status] ?? STATUS_LOOK.analysing;
+  const failed = lead.status === "failed";
+  const error = failed ? metaError(lead.reason) : null;
   return (
     <div className="flex flex-wrap items-center gap-1">
-      {status === "pending" ? (
-        <span className={`${PILL} ${TONE.grey}`}>
-          <Clock size={12} aria-hidden="true" /> Pending
-        </span>
-      ) : status === "sending" ? (
-        <span className={`${PILL} ${TONE.accent}`}>
-          <Loader2 size={12} className="animate-spin" aria-hidden="true" /> Sending
-        </span>
-      ) : status === "scheduled" ? (
-        <span className={`${PILL} ${TONE.accent}`} title={lead.scheduledFor ? new Date(lead.scheduledFor).toLocaleString("en-IN") : undefined}>
-          <Calendar size={12} aria-hidden="true" /> Scheduled{lead.scheduledFor ? `, ${new Date(lead.scheduledFor).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}` : ""}
-        </span>
-      ) : status === "needs_review" ? (
-        <Tooltip label={lead.reviewReason ?? "Needs review"} describe>
-          <span tabIndex={0} className={`${PILL} ${TONE.warn}`}>
-            <TriangleAlert size={12} aria-hidden="true" /> Needs review
-          </span>
-        </Tooltip>
-      ) : status === "opted_out" ? (
-        <span className={`${PILL} ${TONE.crit}`}>
-          <Ban size={12} aria-hidden="true" /> Opted out
-        </span>
-      ) : error ? (
+      {failed && lead.reason ? (
         <Tooltip
           describe
           label={
-            <>
-              <strong className="block">{error.short}</strong>
-              {error.detail}
-            </>
+            error?.text ? (
+              <>
+                <strong className="block">Meta error {error.code}</strong>
+                {error.text}
+              </>
+            ) : (
+              lead.reason
+            )
           }
         >
-          <span tabIndex={0} className={`${PILL} ${TONE.crit}`}>
-            <TriangleAlert size={12} aria-hidden="true" /> Failed · {lead.errorCode}
+          <span tabIndex={0} className={`${PILL} ${tone}`}>
+            <Icon size={12} aria-hidden="true" /> Failed{error ? ` · ${error.code}` : ""}
           </span>
         </Tooltip>
       ) : (
-        <span className={`${PILL} ${TONE.ok}`}>
-          {lead.channel === "sms" ? <MessageSquareText size={12} aria-hidden="true" /> : <Check size={12} aria-hidden="true" />}
-          {lead.channel === "sms" ? "Sent by SMS" : "Sent manually"}
+        <span className={`${PILL} ${tone}`}>
+          <Icon size={12} className={lead.status === "sending" ? "animate-spin" : ""} aria-hidden="true" /> {followUpStatus(lead)}
         </span>
       )}
-      {status === "sent" && delivery === "read" ? (
-        <span className={PILL} style={{ background: "var(--fu-read-soft)", color: "var(--fu-read)" }}>
-          <CheckCheck size={14} aria-hidden="true" /> Read
-        </span>
-      ) : status === "sent" && delivery === "delivered" ? (
-        <span className={`${PILL} ${TONE.grey}`}>
-          <CheckCheck size={14} aria-hidden="true" /> Delivered
+      <ResultPill lead={lead} />
+      {isTagged(lead) ? (
+        <span className={`${PILL} border border-line text-slate-600`} data-testid="il-contact-state" title={lead.contact.result === "created" ? "Added to WhatsApp Contacts" : "Tagged in WhatsApp Contacts"}>
+          <Tag size={11} aria-hidden="true" /> Tagged
+          <span className="sr-only">{lead.contact.result === "created" ? ": Added to WhatsApp Contacts" : " in WhatsApp Contacts"}</span>
         </span>
       ) : null}
-      {lead.tagged ? (
-        <span className={`${PILL} border border-line text-slate-600`} title="Tagged in WhatsApp Contacts">
-          <Tag size={11} aria-hidden="true" /> Tagged<span className="sr-only"> in WhatsApp Contacts</span>
+      {lead.wrongLead ? (
+        <span className={`${PILL} ${TONE.crit}`} title={`Flagged by ${lead.wrongLead.byEmail ?? "someone"}, ${fmtWhen(lead.wrongLead.at)}`}>
+          Wrong lead
+        </span>
+      ) : null}
+      {lead.suppressed && lead.suppressed !== "wrong_lead" ? (
+        <span className={`${PILL} ${TONE.crit}`} title="On the opt-out list">
+          <Ban size={12} aria-hidden="true" /> {SUPPRESSION_LABEL[lead.suppressed]}
         </span>
       ) : null}
     </div>
   );
 }
 
-/* ================================================================== WhatsApp bubble */
-
-export function ChatBubble({ template, vars, status = "sent", time }: { template: Template; vars: Vars; status?: "sent" | "delivered" | "read"; time?: string }) {
+/** Why the lead is where it is, under its status. A known Meta error is already in the Failed label's tooltip. */
+export function StatusNotes({ lead, full = false }: { lead: Lead; full?: boolean }) {
+  const error = metaError(lead.reason);
+  const reason = error?.text ? (full || lead.status !== "failed" ? `Meta error ${error.code}: ${error.text}` : null) : lead.reason;
+  const contact = lead.contact.result === "skipped" ? `Not added to WhatsApp Contacts: ${lead.contact.note}` : null;
+  const look = full ? "" : "line-clamp-2";
+  if (!reason && !contact) return null;
   return (
-    <div className="ml-auto w-fit max-w-[88%]" lang={template.language}>
-      <div className="rounded-lg rounded-tr-none bg-[var(--bubble)] px-2.5 pb-1.5 pt-2 text-[13.5px] leading-[1.5] text-[color:var(--bubble-ink)] shadow-sm">
-        <p className="whitespace-pre-wrap break-words">{fillTemplate(template.body, vars)}</p>
-        <div lang="en" className="mt-0.5 flex items-center justify-end gap-1 text-[11px] text-[color:var(--bubble-meta)]">
-          {time ?? new Date().toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}
-          {status === "sent" ? <Check size={14} aria-hidden="true" /> : <CheckCheck size={14} className={status === "read" ? "text-[#34a0dc]" : ""} aria-hidden="true" />}
-        </div>
-      </div>
-      {template.buttons.map((b) => (
-        <div key={b} className="mt-1 rounded-lg bg-[var(--bubble)] px-3 py-2 text-center text-[13px] font-medium text-[color:var(--bubble-link)] shadow-sm">
-          {b}
-        </div>
-      ))}
+    <div className="mt-1 space-y-0.5 text-xs leading-snug text-slate-550">
+      {reason ? (
+        <p className={look} title={full ? undefined : reason}>
+          {reason}
+        </p>
+      ) : null}
+      {contact ? (
+        <p className={look} title={full ? undefined : contact} data-testid="il-contact-state">
+          {contact}
+        </p>
+      ) : null}
     </div>
   );
 }

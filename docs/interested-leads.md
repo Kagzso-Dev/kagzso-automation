@@ -218,6 +218,12 @@ environment variables. Nothing in Phase A sends anything or touches a call.
 **Email follow-ups — Coming soon**. They show while AI calls are on and the API has the feature. The old
 `/interested-leads` address redirects to `/whatsapp-followups`. Admins and editors (editors view only).
 
+**The page today (redesign, 2026-12-15).** One page for every language (`apps/web/src/pages/WhatsAppFollowUps.tsx`): the
+Language menu goes to that language's address, or to `?lang=all` (every language together); the tab is in the address
+(`?tab=needs_review`). Search and paging are the API's. The business, status and call date filters work in the browser over
+the newest 500 leads, and today's numbers over the newest 100, because the API has no such filters or totals. The status
+tooltip explains Meta's errors 131049, 131026 and 131042. No `.env` setting. The actions and rules below are unchanged.
+
 **WhatsApp follow-ups page.** Tabs Leads / Needs review / **Templates** / Shadow decisions / All. Leads columns:
 contact, business name (from the Voicecall contact), language, call date and time, interest (industry · topic — the
 topic shows "-" until Phase C), template, status (**New / Sent manually / Sent automatically / Needs review**, else the

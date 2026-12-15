@@ -159,6 +159,8 @@ export interface ConsentEvidence {
 
 export interface Lead {
   id: string;
+  /** The AI call it came from (its recording, admins only). */
+  callLogId?: string | null;
   customerName: string | null;
   phone: string;
   waPhone: string | null;

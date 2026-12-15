@@ -6,7 +6,7 @@ import { api } from "../src/lib/api";
 import { ConfirmProvider } from "../src/components/confirm";
 import { ToastProvider } from "../src/components/toast";
 import { InterestedLeadsSection } from "../src/components/interestedLeads/InterestedLeadsSection";
-import { InterestedLeadsPage } from "../src/components/interestedLeads/InterestedLeadsPage";
+import { WhatsAppFollowUpsPage } from "../src/pages/WhatsAppFollowUps";
 import { ContactTagBadges, ContactTagFilter } from "../src/components/interestedLeads/ContactTags";
 
 // Interested leads UI, PHASE 1 + 2a. lib/api is mocked (only /api/interested-leads/* answers):
@@ -121,6 +121,7 @@ const lead = (id: string, over: Record<string, unknown>) => ({
 });
 const NOT_MOVED = { qualifiedAt: null, qualifiedBy: null, contact: { id: null, result: null, note: null, at: null } };
 
+vi.mock("../src/lib/auth", () => ({ useAuth: () => ({ user: { role: "ADMIN" } }) }));
 vi.mock("../src/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/lib/api")>()),
   api: vi.fn(async (path: string, opts: { method?: string; json?: any } = {}) => {
@@ -249,6 +250,11 @@ const wrap = (ui: React.ReactNode) =>
       </MemoryRouter>
     </QueryClientProvider>,
   );
+/** The row's "Expand": the consent lines, the Do not call state, the confidence. */
+const detailOf = (row: HTMLElement) => {
+  fireEvent.click(within(row).getByRole("button", { name: /^Expand .*'s interest$/ }));
+  return screen.getByRole("dialog", { name: /'s interest$/ });
+};
 const writes = () => s.calls.filter((c) => c.method !== "GET" && !c.path.endsWith("/preview"));
 
 describe("Settings → Interested leads", () => {
@@ -353,15 +359,18 @@ describe("Settings → Interested leads", () => {
 describe("Interested leads page", () => {
   it("shows each lead's consent evidence; with it, WhatsApp sends at once (the matched copy, previewed)", async () => {
     s.mode = "review_first";
-    wrap(<InterestedLeadsPage />);
+    wrap(<WhatsAppFollowUpsPage />);
     const row = (await screen.findByText("Ravi")).closest("tr")!;
-    expect(within(row).getByText(/Consent evidence \(2 lines\)/)).toBeTruthy();
-    expect(within(row).getByText("“Customer: Yes please”")).toBeTruthy();
-    expect(within(row).getByText(/Call plivo-1/)).toBeTruthy();
+    expect(within(row).getByText("Agreed to WhatsApp")).toBeTruthy();
+    const detail = detailOf(row);
+    expect(within(detail).getByText(/Consent evidence \(2 lines\)/)).toBeTruthy();
+    expect(within(detail).getByText("“Customer: Yes please”")).toBeTruthy();
+    expect(within(detail).getByText(/Call plivo-1/)).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
     // The lead the AI said no for has no Send button at all.
     const no = screen.getByText("SaidNo").closest("tr")!;
-    expect(within(no).queryByRole("button", { name: "WhatsApp" })).toBeNull();
-    fireEvent.click(within(row).getByRole("button", { name: "WhatsApp" }));
+    expect(within(no).queryByRole("button", { name: "Send WhatsApp" })).toBeNull();
+    fireEvent.click(within(row).getByRole("button", { name: "Send WhatsApp" }));
     const modal = await screen.findByTestId("cf-send-modal");
     expect((await within(modal).findByTestId("cf-send-preview")).textContent).toBe("Hi Ravi");
     const send = within(modal).getByRole("button", { name: "Send" }) as HTMLButtonElement;
@@ -372,10 +381,10 @@ describe("Interested leads page", () => {
 
   it("without evidence, a customer line must be ticked from the transcript", async () => {
     s.mode = "review_first";
-    wrap(<InterestedLeadsPage />);
+    wrap(<WhatsAppFollowUpsPage />);
     const row = (await screen.findByText("NoEvidence")).closest("tr")!;
     expect(within(row).getByText("No consent evidence", { selector: "span" })).toBeTruthy();
-    fireEvent.click(within(row).getByRole("button", { name: "WhatsApp" }));
+    fireEvent.click(within(row).getByRole("button", { name: "Send WhatsApp" }));
     const modal = await screen.findByTestId("cf-send-modal");
     const agentLine = await within(modal).findByText("Agent: May I send the details on WhatsApp?");
     const send = within(modal).getByRole("button", { name: "Send" }) as HTMLButtonElement;
@@ -396,7 +405,7 @@ describe("Interested leads page", () => {
   it("Shadow decisions: counters, the decision and reason, and what a person did; editors can view", async () => {
     s.mode = "shadow";
     s.canEdit = false;
-    wrap(<InterestedLeadsPage />);
+    wrap(<WhatsAppFollowUpsPage />);
     expect(await screen.findByText(/only log what they would send/)).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: "Shadow decisions" }));
     const row = (await screen.findByText("Meena")).closest("tr")!;
@@ -420,9 +429,9 @@ describe("Phase 2a", () => {
 
   it("each lead shows whether it went to WhatsApp Contacts, and the Wrong lead flag", async () => {
     s.mode = "review_first";
-    wrap(<InterestedLeadsPage />);
+    wrap(<WhatsAppFollowUpsPage />);
     const ravi = (await screen.findByText("Ravi")).closest("tr")!;
-    expect(within(ravi).getByTestId("il-contact-state").textContent).toBe("Added to WhatsApp Contacts");
+    expect(within(ravi).getByTestId("il-contact-state").textContent).toMatch(/Added to WhatsApp Contacts/);
     expect(within(screen.getByText("Skipped").closest("tr")!).getByTestId("il-contact-state").textContent).toMatch(/Not added to WhatsApp Contacts: On a do-not-contact/);
     const flagged = screen.getByText("Flagged").closest("tr")!;
     expect(within(flagged).getByText("Wrong lead", { selector: "span" })).toBeTruthy();
@@ -435,7 +444,7 @@ describe("Phase 2a", () => {
 
   it("Approve (admins): a qualified or said-no lead has none; with saved evidence it approves at once", async () => {
     s.mode = "review_first";
-    wrap(<InterestedLeadsPage />);
+    wrap(<WhatsAppFollowUpsPage />);
     const low = (await screen.findByText("Low")).closest("tr")!;
     expect(within(screen.getByText("Ravi").closest("tr")!).queryByRole("button", { name: "Approve" })).toBeNull();
     expect(within(screen.getByText("SaidNo").closest("tr")!).queryByRole("button", { name: "Approve" })).toBeNull();
@@ -448,7 +457,7 @@ describe("Phase 2a", () => {
 
   it("Approve without evidence needs a customer line ticked", async () => {
     s.mode = "review_first";
-    wrap(<InterestedLeadsPage />);
+    wrap(<WhatsAppFollowUpsPage />);
     const row = (await screen.findByText("NoEvidence")).closest("tr")!;
     fireEvent.click(within(row).getByRole("button", { name: "Approve" }));
     await screen.findByText("Customer: Sure, send it");
@@ -465,9 +474,9 @@ describe("Phase 2a", () => {
   it("an editor can Add to opt-out (with the reason) and mark a Wrong lead, but not Approve or Send", async () => {
     s.mode = "review_first";
     s.canEdit = false;
-    wrap(<InterestedLeadsPage />);
+    wrap(<WhatsAppFollowUpsPage />);
     const ravi = (await screen.findByText("Ravi")).closest("tr")!;
-    expect(within(ravi).queryByRole("button", { name: "WhatsApp" })).toBeNull();
+    expect(within(ravi).queryByRole("button", { name: "Send WhatsApp" })).toBeNull();
     expect(within(screen.getByText("Low").closest("tr")!).queryByRole("button", { name: "Approve" })).toBeNull();
 
     expect(within(ravi).queryByRole("checkbox")).toBeNull(); // no "Delete selected" for editors
@@ -492,9 +501,9 @@ describe("Phase 2a", () => {
     s.mode = "review_first";
     s.canEdit = false;
     s.canFlag = false;
-    wrap(<InterestedLeadsPage />);
+    wrap(<WhatsAppFollowUpsPage />);
     await screen.findByText("Ravi");
-    expect(screen.queryByRole("button", { name: /Add to opt-out|Wrong lead|Approve|^WhatsApp$/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Add to opt-out|Wrong lead|Approve|WhatsApp$/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /^More actions for/ })).toBeNull(); // an empty "…" menu is not shown
   });
 
