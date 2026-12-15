@@ -123,6 +123,13 @@ export function toGoogleError(status: number, body: any, customerId?: string): A
   logger.warn({ platform: "google", status, errorKind: kind, errorValue: value, requestId: failure?.requestId }, "google ads error");
 
   if (status === 429 || kind === "quotaError") return new AppError(429, "Google Ads rate limit reached — try again in a minute.", "rate_limited", { retryAfterSec: 60 });
+  // Access is approved per Google Cloud project (the one that owns the OAuth client), not only per developer token.
+  if (value === "CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION")
+    return new AppError(
+      502,
+      "The Google Cloud project behind GOOGLE_ADS_CLIENT_ID is approved for Google Ads test accounts only. Apply for production access (Explorer) at https://console.cloud.google.com/google/ads-apis/overview, or point GOOGLE_ADS_CUSTOMER_ID at a test account.",
+      "developer_token_test_only",
+    );
   if (status === 401 || kind === "authenticationError")
     return new AppError(502, `Google Ads rejected the sign-in${value ? ` (${value})` : ""}. Check GOOGLE_ADS_REFRESH_TOKEN and the OAuth client in ${where()}. ${TOKEN_HELP}`, "token_invalid");
   if (kind === "authorizationError") {

@@ -6,7 +6,6 @@ import { useAuth } from "../../../lib/auth";
 import { useAutomationState } from "../../../lib/automation";
 import { META_ADS_PATH, useMetaAdsPage } from "../../../lib/metaAdsPage";
 import {
-  customRangeProblem,
   isTokenProblem,
   META_INSIGHTS_API,
   money,
@@ -27,10 +26,11 @@ import {
   type WhatsAppLeads,
 } from "../../../lib/metaInsights";
 import { fullNumber } from "../../../lib/numberFormat";
-import { AreaChart, ChartCard, Funnel, Legend, RangeTabs, SERIES } from "../../charts";
+import { ChartCard, Funnel, RangeTabs, SERIES } from "../../charts";
 import { ChartEmpty, StatTile } from "../../dashboard/parts";
 import { PageHeader } from "../../PageHeader";
 import { EmptyState, ErrorNote, Skeleton, SkeletonCards } from "../../ui";
+import { DailyCharts, InsightsRangePicker, KpiSkeleton, VOLUME_ALL_ON, type CustomDates, type VolumeOn } from "../insights/InsightsParts";
 import { BarChart } from "./BarChart";
 import { InsightsTable } from "./InsightsTable";
 
@@ -75,22 +75,17 @@ const BREAKDOWN_CARDS: { by: BreakdownKey; title: string }[] = [
   { by: "placement", title: "By placement" },
   { by: "device", title: "By device" },
 ];
-const VOLUME = [
-  { key: "impressions", label: "Impressions", color: SERIES.sent },
-  { key: "clicks", label: "Clicks", color: SERIES.opened },
-];
 
 const count = (v: number | null | undefined) => (v === null || v === undefined ? "—" : fullNumber.format(v));
 const time = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-const today = () => new Date().toISOString().slice(0, 10);
 
 export function MetaInsightsPage({ config }: { config: MetaInsightsConfig }) {
   const [range, setRange] = useState<Range>({ key: "7d" });
-  const [draft, setDraft] = useState<{ since: string; until: string }>({ since: "", until: "" });
+  const [draft, setDraft] = useState<CustomDates>({ since: "", until: "" });
   const [scope, setScope] = useState<{ id: string; label: string } | null>(null);
   const [level, setLevel] = useState<EntityLevel>("campaign");
   const [metric, setMetric] = useState<BarMetric>("impressions");
-  const [volumeOn, setVolumeOn] = useState<Record<string, boolean>>({ impressions: true, clicks: true });
+  const [volumeOn, setVolumeOn] = useState<VolumeOn>(VOLUME_ALL_ON);
   // "Refresh": the next load of each query skips the server cache (the server allows that once a minute per query).
   const [nonce, setNonce] = useState(0);
   const resetNonce = () => setNonce(0);
@@ -129,7 +124,6 @@ export function MetaInsightsPage({ config }: { config: MetaInsightsConfig }) {
     if (key !== "custom") setRange({ key });
     else setRange((r) => (r.key === "custom" ? r : { key: "custom", since: draft.since || undefined, until: draft.until || undefined }));
   };
-  const customProblem = customRangeProblem(draft.since, draft.until, config.maxRangeDays);
 
   return (
     <div>
@@ -145,35 +139,18 @@ export function MetaInsightsPage({ config }: { config: MetaInsightsConfig }) {
       </p>
 
       <div className="card mb-4 flex flex-wrap items-end gap-4">
-        <div>
-          <div className="label mb-1">Date range</div>
-          <RangeTabs options={RANGES} value={range.key} onChange={pickRange} />
-        </div>
-        {range.key === "custom" && (
-          <form
-            className="flex flex-wrap items-end gap-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!customProblem) {
-                resetNonce();
-                setRange({ key: "custom", since: draft.since, until: draft.until });
-              }
-            }}
-          >
-            <label className="text-xs text-slate-550">
-              From
-              <input className="input mt-1 h-9" type="date" max={today()} value={draft.since} onChange={(e) => setDraft((d) => ({ ...d, since: e.target.value }))} aria-label="From" />
-            </label>
-            <label className="text-xs text-slate-550">
-              To
-              <input className="input mt-1 h-9" type="date" max={today()} value={draft.until} onChange={(e) => setDraft((d) => ({ ...d, until: e.target.value }))} aria-label="To" />
-            </label>
-            <button className="btn-primary h-9 px-4 text-sm" disabled={!!customProblem}>
-              Apply
-            </button>
-            {customProblem && (draft.since || draft.until) ? <span className="text-xs text-crit">{customProblem}</span> : null}
-          </form>
-        )}
+        <InsightsRangePicker
+          options={RANGES}
+          value={range.key}
+          onPick={pickRange}
+          draft={draft}
+          setDraft={setDraft}
+          maxRangeDays={config.maxRangeDays}
+          onApply={(d) => {
+            resetNonce();
+            setRange({ key: "custom", since: d.since, until: d.until });
+          }}
+        />
         <div className="ml-auto text-right text-xs text-slate-550">
           {overview.data ? (
             <>
@@ -286,20 +263,10 @@ function OverviewSection({
   currency: string | null;
   leadTotal: number | null;
   tokenProblem: boolean;
-  volumeOn: Record<string, boolean>;
-  setVolumeOn: (fn: (v: Record<string, boolean>) => Record<string, boolean>) => void;
+  volumeOn: VolumeOn;
+  setVolumeOn: (fn: (v: VolumeOn) => VolumeOn) => void;
 }) {
-  if (overview.isLoading)
-    return (
-      <div role="status" aria-label="Loading" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {Array.from({ length: 8 }).map((_, i) => (
-          <div key={i} className="card">
-            <Skeleton className="h-3 w-24" />
-            <Skeleton className="mt-3 h-7 w-16" />
-          </div>
-        ))}
-      </div>
-    );
+  if (overview.isLoading) return <KpiSkeleton />;
   if (overview.error) return tokenProblem ? null : <ErrorNote error={overview.error} />;
   const data = overview.data!;
   const t: Metrics | null = data.totals;
@@ -309,8 +276,6 @@ function OverviewSection({
         Meta has no impressions or spend for {data.range.label.toLowerCase()}. Try a longer range.
       </EmptyState>
     );
-  const points = data.daily.map((d) => ({ date: d.date, spend: d.metrics.spend, impressions: d.metrics.impressions, clicks: d.metrics.clicks }));
-  const volume = VOLUME.filter((s) => volumeOn[s.key]);
   return (
     <>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -323,17 +288,7 @@ function OverviewSection({
         <StatTile label="Cost per conversation" value={t.costPerConversation ?? 0} display={money(t.costPerConversation, currency)} />
         <StatTile label="WhatsApp chats from ads" value={leadTotal ?? 0} display={count(leadTotal)} sub="From our WhatsApp Inbox (approximate dates)" />
       </div>
-      <div className="mt-4 grid gap-4 lg:grid-cols-2">
-        <ChartCard title="Daily spend" subtitle={currency ?? undefined}>
-          {points.length ? <AreaChart data={points} series={[{ key: "spend", label: "Spend", color: SERIES.clicked }]} valueFormat={(n) => money(n, currency)} /> : <ChartEmpty>No daily numbers</ChartEmpty>}
-        </ChartCard>
-        <ChartCard
-          title="Daily impressions and clicks"
-          right={<Legend items={VOLUME} active={volumeOn} onToggle={(k) => setVolumeOn((v) => ({ ...v, [k]: !v[k] }))} />}
-        >
-          {points.length && volume.length ? <AreaChart data={points} series={volume} /> : <ChartEmpty>{points.length ? "Pick a line above" : "No daily numbers"}</ChartEmpty>}
-        </ChartCard>
-      </div>
+      <DailyCharts daily={data.daily} currency={currency} formatMoney={(n) => money(n, currency)} volumeOn={volumeOn} setVolumeOn={setVolumeOn} />
       <div className="mt-4">
         <ChartCard title="Funnel" subtitle="Impressions → link clicks → messaging conversations started">
           <Funnel

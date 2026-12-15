@@ -12,10 +12,12 @@ import { Badge, EmptyState, ErrorNote, SkeletonCards, Spinner, Table, type Badge
 import { BrandIcon } from "../BrandIcons";
 import { GoogleAdsHistory } from "./GoogleAdsHistory";
 import { GoogleAdsWizard } from "./GoogleAdsWizard";
+import { GoogleInsightsSection } from "./GoogleInsightsSection";
 
 // The "Google Ads" page (ENABLE_AUTOMATION + ENABLE_GOOGLE_ADS, admins): the account's campaigns with last-30-day spend
 // and results, Pause / Resume, "Create ad" (one Search campaign, everything paused, required end date) and an Ads
-// section. Flag off, or not an admin: the address goes to the Dashboard.
+// section. With ENABLE_GOOGLE_ADS_INSIGHTS also a read-only Insights section on top. Flag off, or not an admin: the
+// address goes to the Dashboard.
 
 /** The route element: waits for both switches, then the page — or the Dashboard. */
 export function GoogleAdsGate() {
@@ -36,6 +38,7 @@ export function GoogleAdsPage({ config }: { config: GoogleAdsConfig }) {
   const qc = useQueryClient();
   const confirm = useConfirm();
   const [wizard, setWizard] = useState(false);
+  const [insightsRefresh, setInsightsRefresh] = useState(0);
   const list = useQuery({
     queryKey: ["automation", "google-ads", "campaigns"],
     queryFn: () => api<{ campaigns: GoogleCampaign[]; metricsError: string | null; currency: string | null }>(`${GOOGLE_ADS_API}/campaigns`),
@@ -65,8 +68,19 @@ export function GoogleAdsPage({ config }: { config: GoogleAdsConfig }) {
         logo={<BrandIcon brand="google" size={26} />}
         subtitle="Google Search campaigns through the Google Ads API. Everything is created paused, with an end date; nothing spends until you publish."
         primaryAction={{ label: "Create ad", onClick: () => setWizard(true), disabled: !connected, title: connected ? "Create a Search campaign and ad (paused)" : "Connect Google Ads first" }}
-        secondaryActions={[{ label: "Refresh", onClick: () => void qc.invalidateQueries({ queryKey: ["automation", "google-ads"] }), title: "Load campaigns again" }]}
+        secondaryActions={[
+          {
+            label: "Refresh",
+            onClick: () => {
+              void qc.invalidateQueries({ queryKey: ["automation", "google-ads"] });
+              setInsightsRefresh((n) => n + 1); // the Insights section, when it's on
+            },
+            title: "Load campaigns again",
+          },
+        ]}
       />
+
+      <GoogleInsightsSection refreshSignal={insightsRefresh} />
 
       <section aria-labelledby="google-ads-campaigns">
         <h2 id="google-ads-campaigns" className="mb-3 text-base font-semibold text-ink">
