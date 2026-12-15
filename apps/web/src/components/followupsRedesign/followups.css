@@ -1,0 +1,259 @@
+/* WhatsApp Follow-ups REDESIGN (preview). Loaded only with that page.
+   .fu               brand colours + fonts, on the page and on everything it opens (drawer, modal, menus)
+   html[data-theme]  the dark palette, set on <html> only while the page is open, so the sidebar and toasts match
+   Both only re-point the app's own colour tokens (src/index.css), so the usual Tailwind class names keep working. */
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400..700&family=Noto+Sans+Devanagari:wght@400..700&family=Noto+Sans+Kannada:wght@400..700&family=Noto+Sans+Malayalam:wght@400..700&family=Noto+Sans+Tamil:wght@400..700&family=Noto+Sans+Telugu:wght@400..700&display=swap");
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --c-ink: 233 240 247;
+  --c-text-strong: 203 214 226;
+  --c-text-body: 166 180 197;
+  --c-text-muted: 148 163 182;
+  --c-text-faint: 122 138 159;
+  --c-accent-soft: 18 50 62;
+  --c-accent-ink: 92 205 226;
+  --c-tint: 25 42 55;
+  --hover-tint: rgba(92, 205, 226, 0.1);
+  --gradient-accent-text: linear-gradient(90deg, #5ccde2 0%, #5fd6bd 100%);
+  --c-ok: 96 222 148;
+  --c-ok-soft: 18 53 38;
+  --c-warn: 250 196 106;
+  --c-warn-soft: 58 44 20;
+  --c-crit: 255 150 150;
+  --c-crit-soft: 66 30 36;
+  --c-crit-line: 112 48 56;
+  --c-surface: 21 30 42;
+  --c-surface-sunken: 16 24 34;
+  --c-surface-muted: 35 47 63;
+  --c-line: 47 61 80;
+  --c-line-strong: 70 87 110;
+  --c-line-subtle: 34 45 61;
+  --bg-app: #0d141d;
+  --bg-app-gradient: linear-gradient(180deg, #0f1722 0%, #0c121a 100%);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.22);
+  --shadow-pop: 0 4px 12px rgba(0, 0, 0, 0.35), 0 20px 48px rgba(0, 0, 0, 0.5);
+}
+/* Shared parts that assume a light page: dark text on the gradient, white on ink, an ink backdrop, a white shimmer. */
+html[data-theme="dark"] :is(.sidebar-avatar, .pill-gradient, .btn-primary, .btn-whatsapp) {
+  color: #111827;
+}
+html[data-theme="dark"] .bg-ink.text-white {
+  color: #111827;
+}
+html[data-theme="dark"] .bg-ink\/30 {
+  background-color: rgb(0 0 0 / 0.6);
+}
+html[data-theme="dark"] .skeleton::after {
+  opacity: 0.12;
+}
+
+.fu {
+  --c-accent: 14 143 168; /* #0E8FA8 */
+  --c-accent-teal: 14 143 168;
+  --c-accent-ink: 10 108 128; /* the brand teal, darker: readable as small text */
+  --c-accent-soft: 227 244 248;
+  --c-tint: 240 249 251;
+  --hover-tint: rgba(14, 143, 168, 0.08);
+  --focus-ring: 0 0 0 3px rgba(14, 143, 168, 0.22);
+  --c-ok: 17 115 60;
+  --c-ok-soft: 224 247 233;
+  --c-ok-bright: 37 211 102; /* WhatsApp green */
+  --fu-fill: #0b7a90; /* white text on #0E8FA8 is only 3.8:1; on this it is 5:1 */
+  --fu-fill-hover: #0a6c80;
+  --fu-on-fill: #ffffff;
+  --fu-read: #1570cd;
+  --fu-read-soft: #e4f0fd;
+  font-family:
+    Inter, "Noto Sans Tamil", "Noto Sans Devanagari", "Noto Sans Telugu", "Noto Sans Malayalam", "Noto Sans Kannada",
+    ui-sans-serif, system-ui, sans-serif;
+  color: rgb(var(--c-ink));
+}
+html[data-theme="dark"] .fu {
+  --c-accent: 47 176 201;
+  --c-accent-ink: 110 211 230;
+  --c-accent-soft: 18 50 62;
+  --c-tint: 25 42 55;
+  --hover-tint: rgba(92, 205, 226, 0.1);
+  --focus-ring: 0 0 0 3px rgba(92, 205, 226, 0.28);
+  --c-ok: 96 222 148;
+  --c-ok-soft: 18 53 38;
+  --fu-fill: #3bb8cf;
+  --fu-fill-hover: #58c7db;
+  --fu-on-fill: #06222a;
+  --fu-read: #8cc4ff;
+  --fu-read-soft: #16304c;
+}
+
+.fu-btn {
+  display: inline-flex;
+  height: 40px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1px solid rgb(var(--c-line-strong));
+  border-radius: 8px;
+  background: rgb(var(--c-surface));
+  padding: 0 16px;
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: rgb(var(--c-ink));
+  transition:
+    background-color 150ms,
+    border-color 150ms,
+    color 150ms;
+}
+.fu-btn svg {
+  flex-shrink: 0;
+}
+.fu-btn:hover {
+  background: rgb(var(--c-surface-muted));
+}
+.fu-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+.fu-btn-sm {
+  height: 32px;
+  gap: 6px;
+  padding: 0 10px;
+  font-size: 12.5px;
+}
+.fu-btn-primary {
+  border-color: transparent;
+  background: var(--fu-fill);
+  font-weight: 600;
+  color: var(--fu-on-fill);
+}
+.fu-btn-primary:hover {
+  background: var(--fu-fill-hover);
+}
+.fu-btn-danger {
+  border-color: rgb(var(--c-crit-line));
+  color: rgb(var(--c-crit));
+}
+.fu-btn-danger:hover {
+  background: rgb(var(--c-crit-soft));
+}
+
+.fu-icon-btn {
+  display: inline-grid;
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  place-items: center;
+  border-radius: 8px;
+  color: rgb(var(--c-text-body));
+  transition:
+    background-color 150ms,
+    color 150ms;
+}
+.fu-icon-btn:hover {
+  background: rgb(var(--c-surface-muted));
+  color: rgb(var(--c-ink));
+}
+
+.fu-field {
+  height: 40px;
+  min-width: 0;
+  border: 1px solid rgb(var(--c-line-strong));
+  border-radius: 8px;
+  background: rgb(var(--c-surface));
+  padding: 0 12px;
+  font-size: 14px;
+  color: rgb(var(--c-ink));
+  transition:
+    border-color 150ms,
+    box-shadow 150ms;
+}
+.fu-field::placeholder {
+  color: rgb(var(--c-text-muted));
+}
+.fu-field:hover {
+  border-color: rgb(var(--c-accent));
+}
+.fu-field:focus-visible {
+  border-color: rgb(var(--c-accent));
+  box-shadow: var(--focus-ring);
+}
+select.fu-field {
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%238a94a6' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' viewBox='0 0 24 24'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-position: right 10px center;
+  background-repeat: no-repeat;
+  padding-right: 32px;
+  text-overflow: ellipsis;
+}
+.fu-field:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+.fu-field-sm {
+  height: 32px;
+  padding-left: 8px;
+  font-size: 12.5px;
+}
+select.fu-field-sm {
+  background-position: right 6px center;
+  padding-right: 24px;
+}
+
+/* Row: a thin border in the language's colour (--lang). Cells paint their own background so the sticky one is opaque. */
+.fu-row > td {
+  background: rgb(var(--c-surface));
+  transition: background-color 150ms;
+}
+.fu-row > td:first-child {
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--lang) 65%, transparent);
+}
+.fu-row:hover > td {
+  background: rgb(var(--c-tint));
+}
+.fu-row[data-selected] > td {
+  background: color-mix(in srgb, rgb(var(--c-accent-soft)) 50%, rgb(var(--c-surface)));
+}
+/* The actions stay in view when the table is wider than the screen. */
+.fu-stick {
+  position: sticky;
+  right: 0;
+}
+.fu-scrollable .fu-stick {
+  box-shadow: -8px 0 12px -8px rgb(0 0 0 / 0.18);
+}
+
+.fu-recording {
+  transform-origin: left;
+  animation: fu-play linear forwards;
+}
+@keyframes fu-play {
+  from {
+    transform: scaleX(0);
+  }
+}
+.fu-drawer {
+  animation: fu-slide 220ms var(--ease-out);
+}
+@keyframes fu-slide {
+  from {
+    transform: translateX(32px);
+    opacity: 0;
+  }
+}
+
+/* The WhatsApp chat: its own colours, light and dark. */
+.fu-chat {
+  --bubble: #d9fdd3;
+  --bubble-ink: #111b21;
+  --bubble-meta: #54656f;
+  --bubble-link: #00708f;
+  background-color: #efe7dd;
+}
+html[data-theme="dark"] .fu-chat {
+  --bubble: #005c4b;
+  --bubble-ink: #e9edef;
+  --bubble-meta: #a9c9c1;
+  --bubble-link: #7fdcf5;
+  background-color: #0b141a;
+}

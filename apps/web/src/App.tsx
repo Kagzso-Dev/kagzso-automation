@@ -34,7 +34,16 @@ import { LinkedInAssistantPage } from "./pages/LinkedInAssistant";
 import { WhatsAppFollowUpsPage } from "./pages/WhatsAppFollowUps";
 import { MetaInsightsAutomationPage } from "./pages/MetaInsightsAutomation";
 import { canSeePath } from "./lib/navAccess";
-import type { ReactNode } from "react";
+import { lazy, Suspense, type ReactNode } from "react";
+
+/**
+ * The WhatsApp Follow-ups redesign with made-up data, for review (/whatsapp-followups/preview). On the dev server, or in
+ * a build made with VITE_FOLLOWUPS_REDESIGN_PREVIEW=true; a normal build leaves its code out (vite.config.ts).
+ */
+const FollowUpsRedesign =
+  import.meta.env.VITE_FOLLOWUPS_REDESIGN_PREVIEW === "true"
+    ? lazy(() => import("./pages/WhatsAppFollowUpsRedesign").then((m) => ({ default: m.WhatsAppFollowUpsRedesignPage })))
+    : null;
 
 /** A page this role doesn't get (lib/navAccess): a typed-in URL goes to the Dashboard instead. */
 function RoleRoute({ path, children }: { path: string; children: ReactNode }) {
@@ -90,6 +99,7 @@ export function App() {
         <Route path="/whatsapp-inbox" element={<WhatsAppInboxPage />} />
         <Route path="/interested-leads" element={<Navigate to="/whatsapp-followups" replace />} /> {/* the old Interested leads page: now WhatsApp follow-ups */}
         <Route path="/whatsapp-followups" element={<WhatsAppFollowUpsPage />} /> {/* Call follow-ups (migrations 0053-0055): admins + editors */}
+        {FollowUpsRedesign ? <Route path="/whatsapp-followups/preview" element={<Suspense fallback={<Spinner />}><FollowUpsRedesign /></Suspense>} /> : null}
         <Route path="/:lang/whatsapp-followups" element={<LanguageRoute><WhatsAppFollowUpsPage /></LanguageRoute>} />
         <Route path="/lists" element={<ListsPage />} />
         <Route path="/lists/:id" element={<ListDetailPage />} />
