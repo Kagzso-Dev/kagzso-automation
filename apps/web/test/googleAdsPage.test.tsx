@@ -12,13 +12,27 @@ import { GoogleAdsAutomationPage } from "../src/pages/GoogleAdsAutomation";
 
 // The "Google Ads" page (ENABLE_GOOGLE_ADS, admins).
 //   - off (404), automation off, or an editor: the Dashboard; the menu item only when on
-//   - campaigns with spend; Resume asks first
+//   - laid out like Meta Ads: Insights card, account, Campaigns (status + end date, objective, network, …), Ads
+//   - skeleton rows while loading; an error card with Retry; Resume asks first
+//   - "Add ad group": off with the reason when the campaign can't take one; its own short wizard
+//   - publishing: a paused campaign stays paused; a running one is warned about and needs its own confirm click
 //   - the wizard: budget + end date required, total possible spend (both dates counted), 4,000 INR warning, location
-//     search, keywords, responsive search ad limits; "Create paused" body; publishing needs the box ticked
+//     search, keywords, responsive search ad limits; "Create paused" body; publishing asks first
 //   - a failing readiness check blocks creating
 //   - Settings → Google Ads credentials: shown only when Google says the setting is on; secrets never filled in
 
-const s = vi.hoisted(() => ({ flag: true, automation: true, role: "ADMIN", ready: true, credentialSettings: false }));
+const s = vi.hoisted(() => ({ flag: true, automation: true, role: "ADMIN", ready: true, credentialSettings: false, insights: true, campaigns: [] as any[], ads: [] as any[], campaignsError: null as string | null, adsError: null as string | null, hang: false, runningOnServer: false }));
+
+const CAMPAIGN = (over: Record<string, unknown> = {}) => ({
+  id: "222", name: "Search · Kagzso", status: "PAUSED", state: "paused", objective: "Website traffic", network: "Google Search", dailyBudget: 1500, currency: "INR", endDate: "2027-01-31",
+  spend: 125.5, impressions: 12900, clicks: 30, conversions: 2, canPause: false, canResume: true, addAdGroupBlocked: null, ...over,
+});
+const RUNNING = { status: "ENABLED", state: "active", canPause: true, canResume: false };
+const AD = (campaignStatus: string) => ({
+  buildId: "b-1", status: "created_paused", adName: "My ad", campaignName: "Search · Kagzso", campaignId: "222", adId: "444", keywordCount: 2, dailyBudget: 500, currency: "INR", startDate: "2027-01-01", endDate: "2027-01-31",
+  errorMessage: null, createdAt: "2026-12-15T05:30:00.000Z", createdByEmail: "a@example.com", publishedAt: null, publishedByEmail: null,
+  live: { adStatus: "PAUSED", approvalStatus: null, reviewStatus: null, campaignStatus, reviewState: "paused", feedback: [] },
+});
 
 const CONFIG = () => ({
   enabled: true,
@@ -38,7 +52,7 @@ vi.mock("../src/lib/api", async (importOriginal) => {
   const real = await importOriginal<typeof import("../src/lib/api")>();
   return {
     ...real,
-    api: vi.fn(async (path: string, opts?: { method?: string }) => {
+    api: vi.fn(async (path: string, opts?: { method?: string; json?: any }) => {
       const method = opts?.method ?? "GET";
       if (path === "/api/automation/config") {
         if (!s.automation) throw new real.ApiError(404, "Automation not found");
@@ -48,14 +62,17 @@ vi.mock("../src/lib/api", async (importOriginal) => {
         if (!s.flag) throw new real.ApiError(404, "Google Ads not found");
         return CONFIG();
       }
-      if (path === "/api/automation/google-ads/campaigns")
-        return {
-          metricsError: null,
-          currency: "INR",
-          campaigns: [
-            { id: "222", name: "Search · Kagzso", status: "PAUSED", state: "paused", channel: "SEARCH", bidding: "TARGET_SPEND", dailyBudget: 500, currency: "INR", endDate: "2027-01-31", spend: 125.5, impressions: 900, clicks: 30, conversions: 2, canPause: false, canResume: true },
-          ],
-        };
+      if (path === "/api/automation/google-ads/insights/config") {
+        if (!s.insights) throw new real.ApiError(404, "Google Ads Insights not found");
+        return { enabled: true, maxRangeDays: 90, cacheMinutes: 10 };
+      }
+      if (path === "/api/automation/google-ads/campaigns") {
+        if (s.hang) return new Promise(() => undefined);
+        if (s.campaignsError) throw new real.ApiError(502, s.campaignsError);
+        return { metricsError: null, currency: "INR", account: { name: "Kagzso", currency: "INR", status: "ENABLED" }, campaigns: s.campaigns };
+      }
+      if (path === "/api/automation/google-ads/campaigns/222/ad-groups")
+        return { buildId: "b-1", budgetId: null, campaignId: "222", adGroupId: "333", adId: "444", status: "PAUSED", startDate: "2026-12-15", endDate: "2027-01-31" };
       if (path === "/api/automation/google-ads/campaigns/222/resume") return { id: "222", status: "ENABLED" };
       if (path === "/api/automation/google-ads/readiness")
         return s.ready
@@ -71,8 +88,14 @@ vi.mock("../src/lib/api", async (importOriginal) => {
       if (path.startsWith("/api/automation/google-ads/locations")) return { results: [{ resourceName: "geoTargetConstants/2356", name: "India", type: "Country" }] };
       if (path === "/api/automation/google-ads/build")
         return { buildId: "b-1", budgetId: "111", campaignId: "222", adGroupId: "333", adId: "444", status: "PAUSED", startDate: "2027-01-01", endDate: "2027-01-10" };
-      if (path === "/api/automation/google-ads/builds/b-1/publish") return { buildId: "b-1", status: "ENABLED" };
-      if (path.startsWith("/api/automation/google-ads?page=")) return { total: 0, page: 1, pageSize: 20, liveError: null, items: [] };
+      if (path === "/api/automation/google-ads/builds/b-1/publish") {
+        if (s.runningOnServer && opts?.json?.confirmSpend !== true) throw new real.ApiError(409, "This campaign is already running, so the new ad group can start spending immediately. Confirm that to publish it.", { campaignRunning: true });
+        return { buildId: "b-1", status: "ENABLED", campaignRunning: s.runningOnServer };
+      }
+      if (path.startsWith("/api/automation/google-ads?page=")) {
+        if (s.adsError) throw new real.ApiError(502, s.adsError);
+        return { total: s.ads.length, page: 1, pageSize: 20, liveError: null, items: s.ads };
+      }
       if (path === "/api/automation/google-ads/credentials")
         return {
           source: "environment",
@@ -111,6 +134,9 @@ function renderAt(path: string) {
 }
 const calls = () => vi.mocked(api).mock.calls.map(([p, o]) => `${(o as { method?: string } | undefined)?.method ?? "GET"} ${p}`);
 const callBody = (path: string) => (vi.mocked(api).mock.calls.find(([p]) => p === path)?.[1] as { json?: any } | undefined)?.json;
+const publishBodies = () => vi.mocked(api).mock.calls.filter(([p]) => p.endsWith("/publish")).map(([, o]) => (o as { json?: unknown }).json);
+const NOTHING_SPENDS = /The campaign stays paused, so nothing spends until you press Resume/;
+const SPENDS_NOW = /already running, so the new ad group can start spending immediately/;
 const next = () => fireEvent.click(screen.getByRole("button", { name: "Next" }));
 const nextDisabled = () => (screen.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled;
 const dateIn = (days: number) => {
@@ -120,7 +146,7 @@ const dateIn = (days: number) => {
 };
 
 beforeEach(() => {
-  Object.assign(s, { flag: true, automation: true, role: "ADMIN", ready: true, credentialSettings: false });
+  Object.assign(s, { flag: true, automation: true, role: "ADMIN", ready: true, credentialSettings: false, insights: true, campaigns: [CAMPAIGN()], ads: [], campaignsError: null, adsError: null, hang: false, runningOnServer: false });
   vi.mocked(api).mockClear();
 });
 afterEach(cleanup);
@@ -154,11 +180,78 @@ describe("access and menu", () => {
 });
 
 describe("the page", () => {
+  it("is laid out like Meta Ads: header, Insights card, account, Campaigns, Ads", async () => {
+    s.campaigns = [CAMPAIGN(), CAMPAIGN({ id: "223", name: "Old one", status: "ENABLED", state: "ended", endDate: "2026-11-30", objective: "Other", network: null, canResume: false, addAdGroupBlocked: "This campaign has ended." }), CAMPAIGN({ id: "224", name: "Forever", ...RUNNING, endDate: null, addAdGroupBlocked: "This campaign has no end date. Set one in Google Ads first." })];
+    renderAt("/automation/google-ads");
+    const row = (await screen.findByText("Search · Kagzso")).closest("tr")!;
+    expect(screen.getByRole("heading", { level: 1, name: "Google Ads" })).toBeTruthy();
+    expect(screen.getByText("Google Search ads through the Google Ads API. Everything is created paused, with an end date; nothing spends until you publish and resume.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeTruthy();
+    expect((await screen.findByRole("link", { name: "Open Insights" })).getAttribute("href")).toBe("/automation/google-ads/insights");
+    expect(screen.getByText("Kagzso · INR · ENABLED")).toBeTruthy();
+    expect(screen.getAllByRole("columnheader").slice(0, 10).map((h) => h.textContent)).toEqual(["Campaign", "Status", "Objective", "Network", "Daily budget", "Spend", "Impressions", "Clicks", "Conversions", ""]);
+    for (const text of ["222", "PAUSED", "ends 2027-01-31", "Website traffic", "Google Search", "₹1,500.00", "₹125.50", "12,900", "30", "2"]) expect(within(row).getByText(text), text).toBeTruthy();
+    const ended = screen.getByText("Old one").closest("tr")!;
+    for (const text of ["ENDED", "ended 2026-11-30", "Other"]) expect(within(ended).getByText(text), text).toBeTruthy();
+    expect(within(ended).queryByRole("button", { name: /Pause|Resume/ })).toBeNull();
+    const forever = screen.getByText("Forever").closest("tr")!;
+    expect(within(forever).getByText("no end date")).toBeTruthy();
+    expect(within(forever).getByRole("button", { name: "Pause" })).toBeTruthy();
+    // Why an ad group can't be added: the button is off and says so.
+    const add = within(ended).getByRole("button", { name: "Add ad group to Old one" }) as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+    expect((within(row).getByRole("button", { name: "Add ad group to Search · Kagzso" }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.mouseEnter(add.parentElement!);
+    expect(await screen.findAllByText("This campaign has ended.")).toHaveLength(2); // the visible one and the one for screen readers
+    expect(document.getElementById(add.getAttribute("aria-describedby")!)?.textContent).toBe("This campaign has ended.");
+    expect(await screen.findByText("No ads created here yet")).toBeTruthy();
+    expect(screen.getByText(/Use “Create campaign” or “Add ad group”. Everything is created paused./)).toBeTruthy();
+  });
+
+  it("the Insights card only with its switch on", async () => {
+    s.insights = false;
+    renderAt("/automation/google-ads");
+    await screen.findByText("Search · Kagzso");
+    expect(screen.queryByRole("link", { name: "Open Insights" })).toBeNull();
+  });
+
+  it("loading: skeleton rows under the table's header, and nothing to create with yet", async () => {
+    s.hang = true;
+    renderAt("/automation/google-ads");
+    const loading = await screen.findByRole("status", { name: "Loading" });
+    expect(within(loading).getAllByRole("row").length).toBeGreaterThan(3);
+    expect(within(loading).getByText("Objective")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Create campaign" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("error: the message and Retry, which loads again", async () => {
+    s.campaignsError = "The Google Ads rate limit was reached. Wait a few minutes and try again.";
+    renderAt("/automation/google-ads");
+    const box = await screen.findByRole("alert");
+    expect(within(box).getByText("Google Ads isn't reachable")).toBeTruthy();
+    expect(within(box).getByText(s.campaignsError)).toBeTruthy();
+    s.campaignsError = null;
+    fireEvent.click(within(box).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Search · Kagzso")).toBeTruthy();
+    expect(screen.queryByText("Google Ads isn't reachable")).toBeNull();
+  });
+
+  it("no campaigns yet; the Ads section fails and recovers on its own", async () => {
+    s.campaigns = [];
+    s.adsError = "Google Ads is busy.";
+    renderAt("/automation/google-ads");
+    expect(await screen.findByText("No campaigns yet")).toBeTruthy();
+    const box = await screen.findByRole("alert");
+    expect(within(box).getByText("The ads couldn't be loaded")).toBeTruthy();
+    s.adsError = null;
+    fireEvent.click(within(box).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("No ads created here yet")).toBeTruthy();
+  });
+
   it("campaigns with spend; Resume asks first", async () => {
     renderAt("/automation/google-ads");
     const row = (await screen.findByText("Search · Kagzso")).closest("tr")!;
     expect(within(row).getByText("₹125.50")).toBeTruthy();
-    expect(within(row).getByText("2027-01-31")).toBeTruthy();
     fireEvent.click(within(row).getByRole("button", { name: "Resume" }));
     expect(await screen.findByText(/spending its budget/)).toBeTruthy();
     expect(calls().some((c) => c.includes("/resume"))).toBe(false);
@@ -166,10 +259,10 @@ describe("the page", () => {
     await waitFor(() => expect(calls()).toContain("POST /api/automation/google-ads/campaigns/222/resume"));
   });
 
-  it("the wizard: budget, end date, total spend, warning, locations, keywords, RSA limits, paused body, publish only when ticked", async () => {
+  it("the wizard: budget, end date, total spend, warning, locations, keywords, RSA limits, paused body, publish asks first", async () => {
     renderAt("/automation/google-ads");
     await screen.findByText("Search · Kagzso");
-    fireEvent.click(screen.getByRole("button", { name: "Create ad" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create campaign" }));
     expect(await screen.findByText(/Google reviews ads after they're published/)).toBeTruthy();
 
     // 1 campaign & budget
@@ -211,7 +304,7 @@ describe("the page", () => {
 
     // 5 review
     expect(screen.getByText(/₹10,000\.00 \(₹1,000\.00 × 10 days\)/)).toBeTruthy();
-    expect((screen.getByRole("button", { name: "Create and publish" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/The campaign stays paused: nothing spends until you press Resume on it/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Create paused" }));
     await screen.findByText("Created — paused, nothing is spending");
     expect(callBody("/api/automation/google-ads/build")).toEqual({
@@ -232,19 +325,110 @@ describe("the page", () => {
       },
     });
     expect(calls().some((c) => c.includes("/publish"))).toBe(false);
-    fireEvent.click(screen.getByRole("checkbox", { name: /I understand this will start spending/ }));
     fireEvent.click(screen.getByRole("button", { name: "Publish" }));
-    await screen.findByText("Published");
-    expect(callBody("/api/automation/google-ads/builds/b-1/publish")).toEqual({ confirmSpend: true });
+    expect(await screen.findByText(NOTHING_SPENDS)).toBeTruthy();
+    expect(publishBodies()).toEqual([]);
+    fireEvent.click(screen.getAllByRole("button", { name: "Publish" }).at(-1)!);
+    await screen.findByText("Published — the campaign is still paused");
+    expect(publishBodies()).toEqual([{ confirmSpend: false }]);
+    expect(calls().some((c) => c.includes("/resume"))).toBe(false);
   });
 
   it("a failing readiness check is shown and blocks creating", async () => {
     s.ready = false;
     renderAt("/automation/google-ads");
     await screen.findByText("Search · Kagzso");
-    fireEvent.click(screen.getByRole("button", { name: "Create ad" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create campaign" }));
     expect(await screen.findByText(/Ads can't be created until this is fixed/)).toBeTruthy();
     expect(screen.getByText(/test-only/)).toBeTruthy();
+  });
+});
+
+describe("publishing from the Ads section", () => {
+  const publishRow = async () => fireEvent.click(await screen.findByRole("button", { name: "Publish My ad" }));
+
+  it("paused campaign: says that nothing spends until Resume; cancelling sends nothing", async () => {
+    s.ads = [AD("PAUSED")];
+    renderAt("/automation/google-ads");
+    await publishRow();
+    expect(await screen.findByText(NOTHING_SPENDS)).toBeTruthy();
+    expect(screen.queryByText(SPENDS_NOW)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByText(NOTHING_SPENDS)).toBeNull());
+    expect(publishBodies()).toEqual([]);
+    await publishRow();
+    await screen.findByText(NOTHING_SPENDS);
+    fireEvent.click(screen.getAllByRole("button", { name: "Publish" }).at(-1)!);
+    await waitFor(() => expect(publishBodies()).toEqual([{ confirmSpend: false }]));
+    expect(calls().some((c) => c.includes("/resume"))).toBe(false);
+  });
+
+  it("running campaign: the warning that it can start spending immediately, with its own confirm button", async () => {
+    Object.assign(s, { ads: [AD("ENABLED")], runningOnServer: true });
+    renderAt("/automation/google-ads");
+    await publishRow();
+    expect(await screen.findByText(SPENDS_NOW)).toBeTruthy();
+    expect(publishBodies()).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Publish and start spending" }));
+    await waitFor(() => expect(publishBodies()).toEqual([{ confirmSpend: true }]));
+  });
+
+  it("resumed since the page loaded: the server refuses, then the warning is asked before anything is turned on", async () => {
+    Object.assign(s, { ads: [AD("PAUSED")], runningOnServer: true });
+    renderAt("/automation/google-ads");
+    await publishRow();
+    await screen.findByText(NOTHING_SPENDS);
+    fireEvent.click(screen.getAllByRole("button", { name: "Publish" }).at(-1)!);
+    expect(await screen.findByText(SPENDS_NOW)).toBeTruthy();
+    expect(publishBodies()).toEqual([{ confirmSpend: false }]);
+    fireEvent.click(screen.getByRole("button", { name: "Publish and start spending" }));
+    await waitFor(() => expect(publishBodies()).toEqual([{ confirmSpend: false }, { confirmSpend: true }]));
+  });
+});
+
+describe("Add ad group", () => {
+  async function toReview() {
+    renderAt("/automation/google-ads");
+    fireEvent.click(await screen.findByRole("button", { name: "Add ad group to Search · Kagzso" }));
+    expect(await screen.findByText("Add ad group to “Search · Kagzso”")).toBeTruthy();
+    expect(screen.queryByLabelText(/Daily budget/)).toBeNull(); // the campaign's own
+    fireEvent.change(screen.getByLabelText(/^Keywords/), { target: { value: "email automation" } });
+    fireEvent.change(screen.getByLabelText(/^Negative keywords/), { target: { value: "free" } });
+    next();
+    fireEvent.change(screen.getByLabelText("Ad name (on this page)"), { target: { value: "Second ad" } });
+    fireEvent.change(screen.getByLabelText("Ad group name"), { target: { value: "Second group" } });
+    fireEvent.change(screen.getByLabelText(/^Headlines/), { target: { value: "One\nTwo\nThree" } });
+    fireEvent.change(screen.getByLabelText(/^Descriptions/), { target: { value: "First text.\nSecond text." } });
+    fireEvent.change(screen.getByLabelText("Final URL"), { target: { value: "https://kagzso.com/" } });
+    next();
+  }
+
+  it("keywords, ad, review: only the ad group is sent; created paused", async () => {
+    await toReview();
+    expect(screen.getByText(/Search · Kagzso \(paused, ends 2027-01-31\)/)).toBeTruthy();
+    expect(screen.queryByText(/This campaign is already running/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Create paused" }));
+    await screen.findByText("Created — paused, nothing is spending");
+    expect(callBody("/api/automation/google-ads/campaigns/222/ad-groups")).toEqual({
+      adName: "Second ad",
+      adGroupName: "Second group",
+      keywords: [{ text: "email automation", matchType: "PHRASE" }],
+      negativeKeywords: [{ text: "free", matchType: "BROAD" }],
+      ad: { headlines: ["One", "Two", "Three"], descriptions: ["First text.", "Second text."], finalUrl: "https://kagzso.com/", path1: null, path2: null },
+    });
+    expect(calls().some((c) => c.endsWith("/build") || c.includes("/publish"))).toBe(false);
+  });
+
+  it("running campaign: the warning is on the review step, and publishing needs the explicit confirm", async () => {
+    Object.assign(s, { campaigns: [CAMPAIGN(RUNNING)], runningOnServer: true });
+    await toReview();
+    expect(screen.getByText(/can start spending immediately/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Create and publish" }));
+    expect(await screen.findByText(SPENDS_NOW)).toBeTruthy();
+    expect(publishBodies()).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Publish and start spending" }));
+    await screen.findByText("Published — the campaign is running");
+    expect(publishBodies()).toEqual([{ confirmSpend: true }]);
   });
 });
 

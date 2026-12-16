@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  breakdownGaql,
+  breakdownQuery,
+  breakdownRows,
   dailyGaql,
   dailyPoints,
   dateWindow,
@@ -9,6 +12,7 @@ import {
   fractionToPercent,
   insightsQuery,
   isEmpty,
+  locationNamesGaql,
   mergeEntities,
   metricsOf,
   microsToCurrency,
@@ -103,9 +107,20 @@ describe("GAQL", () => {
       `SELECT campaign.id, campaign.name, campaign.status, campaign.end_date_time, ${METRICS} FROM campaign WHERE ${between} ORDER BY metrics.cost_micros DESC LIMIT 2001`,
     );
   });
+  it("breakdowns: device, location (campaign.id selected when filtered on), keyword", () => {
+    const sums = "metrics.impressions, metrics.clicks, metrics.cost_micros, metrics.conversions";
+    expect(breakdownGaql("device", W)).toBe(`SELECT segments.device, ${sums} FROM customer WHERE ${between}`);
+    expect(breakdownGaql("device", W, "222")).toBe(`SELECT segments.device, ${sums} FROM campaign WHERE ${between} AND campaign.id = 222`);
+    expect(breakdownGaql("location", W, "222")).toBe(`SELECT segments.geo_target_region, campaign.id, ${sums} FROM geographic_view WHERE ${between} AND campaign.id = 222 ORDER BY metrics.impressions DESC LIMIT 2001`);
+    expect(breakdownGaql("keyword", W)).toBe(`SELECT ad_group_criterion.keyword.text, ad_group_criterion.keyword.match_type, ${sums} FROM keyword_view WHERE ${between} ORDER BY metrics.impressions DESC LIMIT 2001`);
+  });
+  it("location names: only well-formed ids are asked for", () => {
+    expect(locationNamesGaql(["geoTargetConstants/1", "geoTargetConstants/1", "x') OR ('1", ""])).toBe("SELECT geo_target_constant.resource_name, geo_target_constant.name FROM geo_target_constant WHERE geo_target_constant.resource_name IN ('geoTargetConstants/1')");
+    expect(locationNamesGaql(["", "nope"])).toBeNull();
+  });
   it("is only ever a SELECT", () => {
-    const all = [totalsGaql(W), dailyGaql(W), ...(["campaign", "adgroup", "ad"] as const).flatMap((l) => [entityListGaql(l), entityMetricsGaql(l, W, "1")])];
-    for (const q of all) expect(q).toMatch(/^SELECT [a-z_., ]+ FROM (customer|campaign|ad_group|ad_group_ad) WHERE /);
+    const all = [...(["device", "location", "keyword"] as const).flatMap((b) => [breakdownGaql(b, W), breakdownGaql(b, W, "1")]), totalsGaql(W), dailyGaql(W), ...(["campaign", "adgroup", "ad"] as const).flatMap((l) => [entityListGaql(l), entityMetricsGaql(l, W, "1")])];
+    for (const q of all) expect(q).toMatch(/^SELECT [a-z_., ]+ FROM (customer|campaign|ad_group|ad_group_ad|geographic_view|keyword_view) WHERE /);
   });
 });
 
@@ -120,6 +135,8 @@ describe("the request", () => {
     expect(ok({ range: "custom", since: "2026-11-01' OR", until: "2026-11-02" })).toBe(false);
     expect(ok({ level: "keyword" })).toBe(false);
     expect(ok({ range: "LAST_30_DAYS" })).toBe(false);
+    expect(breakdownQuery.safeParse({ by: "device" }).success).toBe(true);
+    for (const q of [{}, { by: "age" }, { by: "device", campaignId: "1 OR 1" }, { by: "device", range: "custom" }]) expect(breakdownQuery.safeParse(q).success).toBe(false);
   });
   it("custom ranges: both dates, real, in order, at most 90 days, not in the future", () => {
     const c = (since?: string, until?: string) => ok({ range: "custom", ...(since ? { since } : {}), ...(until ? { until } : {}) });
@@ -134,6 +151,12 @@ describe("the request", () => {
 });
 
 describe("rows", () => {
+  it("breakdowns: the same bar is added up, zeros are left out, most seen first", () => {
+    const k = (text: string, matchType: string, impressions: string, costMicros = "0") => ({ adGroupCriterion: { keyword: { text, matchType } }, metrics: { impressions, costMicros } });
+    expect(breakdownRows("keyword", [k("a", "EXACT", "1", "400000"), k("b", "BROAD", "9"), k("a", "EXACT", "2", "400000"), k("c", "EXACT", "0"), {}]).map((r) => [r.label, r.metrics.impressions, r.metrics.spend])).toEqual([["b (broad)", 9, 0], ["a (exact)", 3, 0.8]]);
+    const g = (geoTargetRegion: string | undefined) => ({ segments: { geoTargetRegion }, metrics: { impressions: "1" } });
+    expect(breakdownRows("location", [g("geoTargetConstants/1"), g("geoTargetConstants/2"), g(undefined)], new Map([["geoTargetConstants/1", "Kerala"]])).map((r) => [r.label, r.metrics.impressions])).toEqual([["Unknown", 2], ["Kerala", 1]]);
+  });
   it("an ad without a name shows its first headline; policy review is read", () => {
     const e = entityOf("ad", {
       adGroupAd: { ad: { id: "444", responsiveSearchAd: { headlines: [{ text: "AI calls" }] } }, status: "ENABLED", policySummary: { approvalStatus: "DISAPPROVED", policyTopicEntries: [{ topic: "DESTINATION_NOT_WORKING", type: "PROHIBITED" }] } },

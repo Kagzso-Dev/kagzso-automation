@@ -6,15 +6,15 @@ import { ConfirmProvider } from "../src/components/confirm";
 import { ToastProvider } from "../src/components/toast";
 import { api } from "../src/lib/api";
 import { sortEntities, type Entity } from "../src/lib/googleAdsInsights";
-import { GoogleAdsAutomationPage } from "../src/pages/GoogleAdsAutomation";
+import { GoogleInsightsAutomationPage } from "../src/pages/GoogleInsightsAutomation";
 
-// Google Ads → Insights, the section on the Google Ads page (ENABLE_GOOGLE_ADS_INSIGHTS, admins). READ-ONLY.
-//   - switch off (404): no section; Campaigns and Ads as before
-//   - on: KPIs, daily charts, a table that sorts on every column; a campaign narrows the numbers
-//   - no data → the "create and publish an ad" message; a Google problem → its message, once
-//   - the page's Refresh reloads campaigns and insights; only GET requests
+// Google Ads → Insights, its own page (/automation/google-ads/insights, ENABLE_GOOGLE_ADS_INSIGHTS, admins). READ-ONLY.
+//   - any switch off, or an editor: the Dashboard, without asking for numbers
+//   - on: KPIs, daily charts, device / location / keyword bars, a table that sorts on every column; a campaign narrows it all
+//   - no data → the "create and publish an ad" message; a Google problem → its message, once, with Retry
+//   - one chart that fails doesn't take the others with it; Refresh skips the server's cache; only GET requests
 
-const s = vi.hoisted(() => ({ insights: true, delivery: true, error: null as string | null }));
+const s = vi.hoisted(() => ({ role: "ADMIN", page: true, insights: true, delivery: true, error: null as string | null, broken: null as string | null, hang: false }));
 const T = { spend: 125.5, impressions: 900, clicks: 30, ctr: 3.33, cpc: 4.18, conversions: 2, costPerConversion: 62.75, conversionRate: 6.67 };
 const FRESH = { cachedAt: "2026-12-15T05:30:00.000Z", stale: false, staleReason: null };
 const I = "/api/automation/google-ads/insights";
@@ -23,7 +23,7 @@ const row = (id: string, name: string, metrics: typeof T | null, level = "campai
   campaignId: null, campaignName: null, adsetId: null, adsetName: null, metrics,
 });
 
-vi.mock("../src/lib/auth", () => ({ useAuth: () => ({ user: { role: "ADMIN", email: "a@example.com" }, loading: false, logout: () => undefined }) }));
+vi.mock("../src/lib/auth", () => ({ useAuth: () => ({ user: { role: s.role, email: "a@example.com" }, loading: false, logout: () => undefined }) }));
 vi.mock("../src/lib/api", async (importOriginal) => {
   const real = await importOriginal<typeof import("../src/lib/api")>();
   return {
@@ -32,15 +32,21 @@ vi.mock("../src/lib/api", async (importOriginal) => {
       const [p, qs] = path.split("?");
       const q = new URLSearchParams(qs);
       if (p === "/api/automation/config") return { enabled: true, linkedin: {}, instagram: {} };
+      if (p === "/api/automation/google-ads/config" && !s.page) throw new real.ApiError(404, "Google Ads not found");
       if (p === "/api/automation/google-ads/config")
         return { enabled: true, languages: [], matchTypes: [], rsa: {}, keywords: {}, warnDaily: {}, credentialSettings: false };
-      if (p === "/api/automation/google-ads/campaigns") return { metricsError: null, currency: "INR", campaigns: [] };
-      if (p === "/api/automation/google-ads") return { total: 0, page: 1, pageSize: 20, liveError: null, items: [] };
       if (p === `${I}/config`) {
         if (!s.insights) throw new real.ApiError(404, "Google Ads Insights not found");
         return { enabled: true, maxRangeDays: 90, cacheMinutes: 10 };
       }
+      if (p === `${I}/breakdowns`) {
+        const by = q.get("by")!;
+        if (s.broken === by) throw new real.ApiError(400, "Google Ads couldn't answer this request.");
+        const label = { device: "Mobile", location: "Tamil Nadu", keyword: "email automation (phrase)" }[by];
+        return { ...FRESH, by, truncated: false, rows: [{ label, group: null, metrics: { spend: 100, impressions: 800, clicks: 25, conversions: 1 } }] };
+      }
       if (p === I) {
+        if (s.hang) return new Promise(() => undefined);
         if (s.error) throw new real.ApiError(409, s.error);
         if (q.get("level") === "account")
           return {
@@ -64,54 +70,95 @@ vi.mock("../src/lib/api", async (importOriginal) => {
   };
 });
 
-async function open() {
+function open() {
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <ToastProvider>
         <ConfirmProvider>
-          <MemoryRouter initialEntries={["/automation/google-ads"]}>
+          <MemoryRouter initialEntries={["/automation/google-ads/insights"]}>
             <Routes>
-              <Route path="/automation/google-ads" element={<GoogleAdsAutomationPage />} />
+              <Route path="/" element={<p>dashboard</p>} />
+              <Route path="/automation/google-ads/insights" element={<GoogleInsightsAutomationPage />} />
             </Routes>
           </MemoryRouter>
         </ConfirmProvider>
       </ToastProvider>
     </QueryClientProvider>,
   );
-  await screen.findByText("No campaigns yet");
 }
-const section = () => screen.findByRole("region", { name: /^Insights/ });
+const section = async () => {
+  await screen.findByRole("heading", { level: 1, name: "Google Insights" });
+  return document.body;
+};
+const askedFor = () => vi.mocked(api).mock.calls.map(([p]) => p).filter((p) => /insights(\/breakdowns)?\?/.test(p));
 const insightCalls = () => vi.mocked(api).mock.calls.map(([p]) => p).filter((p) => p.startsWith(`${I}?`));
 const names = (el: HTMLElement) => within(el).getAllByRole("row").slice(1).map((r) => within(r).getAllByRole("cell")[0]!.firstElementChild!.textContent);
 
 beforeEach(() => {
-  Object.assign(s, { insights: true, delivery: true, error: null });
+  Object.assign(s, { role: "ADMIN", page: true, insights: true, delivery: true, error: null, broken: null, hang: false });
   vi.mocked(api).mockClear();
 });
 afterEach(cleanup);
 
-it("switch off: no section, the page as before, no insights request", async () => {
-  s.insights = false;
-  await open();
-  expect(screen.queryByRole("heading", { name: /Insights/ })).toBeNull();
-  expect(screen.getByRole("heading", { name: /^Campaigns/ })).toBeTruthy();
-  expect(insightCalls()).toEqual([]);
+it.each([
+  ["the Insights switch is off", { insights: false }],
+  ["the Google Ads switch is off", { page: false }],
+  ["an editor", { role: "EDITOR" }],
+])("%s: the Dashboard, and no numbers are asked for", async (_name, over) => {
+  Object.assign(s, over);
+  open();
+  expect(await screen.findByText("dashboard")).toBeTruthy();
+  expect(askedFor()).toEqual([]);
 });
 
 describe("switch on", () => {
-  it("KPIs, charts and the table, above Campaigns", async () => {
-    await open();
+  it("KPIs, charts and the table, with the way back", async () => {
+    open();
     const el = await section();
     await within(el).findByText("Cost / conv.", { selector: ".label" });
     for (const label of ["Spend", "Impressions", "Clicks", "CTR", "CPC", "Conversions", "Cost / conv.", "Conv. rate"]) expect(within(el).getByText(label, { selector: ".label" })).toBeTruthy();
     for (const value of ["₹125.50", "900", "3.33%", "₹4.18", "₹62.75", "6.67%"]) expect(within(el).getByText(value, { selector: ".metric-value" })).toBeTruthy();
     expect(within(el).getByText("Daily spend")).toBeTruthy();
-    const campaigns = screen.getByRole("heading", { name: /^Campaigns/ });
-    expect(el.compareDocumentPosition(campaigns) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Back to Google Ads/ }).getAttribute("href")).toBe("/automation/google-ads");
+  });
+
+  it("device, location and keyword bars; the picker changes the number; a campaign narrows them", async () => {
+    open();
+    const el = await section();
+    for (const label of ["Mobile", "Tamil Nadu", "email automation (phrase)"]) expect((await within(el).findAllByText(label)).length).toBeGreaterThan(0);
+    for (const title of ["By device", "By location (state or region)", "By keyword"]) expect(within(el).getByText(title)).toBeTruthy();
+    expect(within(el).getAllByText("800").length).toBeGreaterThan(0);
+    const picker = within(el).getByRole("region", { name: "Where the results come from" });
+    fireEvent.click(within(picker).getByRole("button", { name: "Spend" }));
+    expect(within(picker).getAllByText("₹100.00").length).toBeGreaterThan(0);
+    fireEvent.click(await within(el).findByRole("button", { name: "Show insights for campaign Alpha" }));
+    await waitFor(() => expect(askedFor()).toContain(`${I}/breakdowns?range=30d&by=location&campaignId=1`));
+  });
+
+  it("one chart fails: its own message and Retry; the rest stays", async () => {
+    s.broken = "location";
+    open();
+    const el = await section();
+    const box = await within(el).findByRole("alert");
+    expect(within(box).getByText("This chart couldn't be loaded")).toBeTruthy();
+    expect((await within(el).findAllByText("Mobile")).length).toBeGreaterThan(0);
+    await within(el).findByText("Alpha");
+    s.broken = null;
+    fireEvent.click(within(box).getByRole("button", { name: "Retry" }));
+    expect((await within(el).findAllByText("Tamil Nadu")).length).toBeGreaterThan(0);
+  });
+
+  it("loading: skeletons, no message", async () => {
+    s.hang = true;
+    open();
+    const el = await section();
+    expect(within(el).queryByRole("alert")).toBeNull();
+    expect(within(el).queryByText(/No data yet/)).toBeNull();
+    expect(el.querySelectorAll(".animate-pulse, .skeleton, [class*=skeleton]").length).toBeGreaterThan(0);
   });
 
   it("the table sorts on any column; rows without numbers stay last", async () => {
-    await open();
+    open();
     const el = await section();
     await within(el).findByText("Alpha");
     expect(names(el)).toEqual(["Beta", "Alpha", "Gamma"]); // spend, biggest first
@@ -124,7 +171,7 @@ describe("switch on", () => {
   });
 
   it("range, level and one campaign end up in the request", async () => {
-    await open();
+    open();
     const el = await section();
     await within(el).findByText("Alpha");
     fireEvent.click(within(el).getByRole("button", { name: "90 days" }));
@@ -137,7 +184,7 @@ describe("switch on", () => {
   });
 
   it("custom: nothing is asked until a usable range is applied", async () => {
-    await open();
+    open();
     const el = await section();
     await within(el).findByText("Alpha");
     const before = insightCalls().length;
@@ -154,31 +201,32 @@ describe("switch on", () => {
 
   it("no data: the message, and no table of zeros", async () => {
     s.delivery = false;
-    await open();
+    open();
     const el = await section();
     await within(el).findByText("No data yet — create and publish an ad to see insights");
     expect(within(el).queryByRole("table")).toBeNull();
   });
 
-  it("a Google problem: its message, once; Campaigns still shows", async () => {
+  it("a Google problem: its message, once; Retry loads the page", async () => {
     s.error = "The Google Ads account isn't enabled (not set up, or cancelled). Fix it in Google Ads first.";
-    await open();
+    open();
     const el = await section();
     await waitFor(() => expect(within(el).getAllByText(s.error!)).toHaveLength(1));
-    expect(screen.getByText("No campaigns yet")).toBeTruthy();
+    s.error = null;
+    fireEvent.click(within(el).getByRole("button", { name: "Retry" }));
+    expect(await within(el).findByText("Alpha")).toBeTruthy();
   });
 
-  it("the page's Refresh reloads campaigns and insights; later loads use the cache again; only GET", async () => {
-    await open();
+  it("Refresh reads everything again from Google; later loads use the cache again; only GET", async () => {
+    open();
     const el = await section();
     await within(el).findByText("Alpha");
-    const campaignLoads = () => vi.mocked(api).mock.calls.filter(([p]) => p === "/api/automation/google-ads/campaigns").length;
-    const before = campaignLoads();
+    await within(el).findAllByText("Tamil Nadu");
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     await waitFor(() => {
       expect(insightCalls()).toContain(`${I}?range=30d&level=account&refresh=1`);
       expect(insightCalls()).toContain(`${I}?range=30d&level=campaign&refresh=1`);
-      expect(campaignLoads()).toBe(before + 1);
+      for (const by of ["device", "location", "keyword"]) expect(askedFor()).toContain(`${I}/breakdowns?range=30d&by=${by}&refresh=1`);
     });
     await waitFor(() => expect(within(el).queryByText("Reading from Google…")).toBeNull());
     fireEvent.click(within(el).getByRole("button", { name: "7 days" }));

@@ -1,19 +1,22 @@
 // The "Google Ads" page (ENABLE_AUTOMATION + ENABLE_GOOGLE_ADS, migration 0045). ADMIN only. Search campaigns only.
 //
 // Either flag off: EVERY endpoint here answers 404 — checked before sign-in, so it is 404 for everyone.
-// "Create ad" makes a budget, a Search campaign, an ad group, a responsive search ad and keywords, ALL PAUSED, in one
-// atomic Google request (checked with validateOnly first): either everything exists afterwards or nothing does, so
-// there are no half-made campaigns. Only POST /builds/:buildId/publish turns anything on (ad + ad group + campaign,
-// atomically), only with { confirmSpend: true } and only for a build made here. Nothing is ever removed on Google.
+// "Create campaign" makes a budget, a Search campaign, an ad group, a responsive search ad and keywords, ALL PAUSED, in
+// one atomic Google request (checked with validateOnly first): either everything exists afterwards or nothing does, so
+// there are no half-made campaigns. "Add ad group" does the same for one ad group in a Search campaign that still has
+// days to run. POST /builds/:buildId/publish turns on the ad + ad group (atomically, only for a build made here) and
+// NEVER the campaign: that is only ever turned on by Resume. When the campaign is already running, the ad can spend at
+// once, so publishing then needs { confirmSpend: true }. Nothing is ever removed on Google.
 // Secrets: from .env or Settings → Google Ads credentials; never returned or logged (services/automation/googleAds.ts).
 //
 //   GET  /api/automation/google-ads/config               what the wizard offers (languages, match types, limits)
 //   GET  /api/automation/google-ads/readiness            sign-in, developer token, account, billing, access
 //   GET  /api/automation/google-ads/campaigns            campaigns with last-30-day spend / results
+//   POST /api/automation/google-ads/campaigns/:id/ad-groups     "Add ad group" (everything PAUSED)
 //   POST /api/automation/google-ads/campaigns/:id/pause|resume
 //   GET  /api/automation/google-ads/locations?q=         Google's location suggestions
 //   POST /api/automation/google-ads/build                the wizard's one step (everything PAUSED)
-//   POST /api/automation/google-ads/builds/:buildId/publish   ({ confirmSpend: true })
+//   POST /api/automation/google-ads/builds/:buildId/publish   ({ confirmSpend?: true })
 //   GET  /api/automation/google-ads                      ads made here, with live status and policy review
 //   GET|PUT|DELETE /api/automation/google-ads/credentials     Settings → Google Ads credentials (needs
 //                                                             ENABLE_AUTOMATION_CREDENTIAL_SETTINGS too; else 404)
@@ -24,7 +27,7 @@ import { rateLimit } from "express-rate-limit";
 import { z } from "zod";
 import { isAutomationEnabled } from "../../config/automation.js";
 import { GOOGLE_ADS_WARN_DAILY, isGoogleAdsCredentialSettingsEnabled, isGoogleAdsEnabled } from "../../config/googleAds.js";
-import { GOOGLE_LANGUAGES, googleBuildInput, googleReviewStateOf, KEYWORD, MATCH_TYPES, policyLines, publishInput, RSA } from "../../domain/automation/googleAdsRules.js";
+import { GOOGLE_LANGUAGES, googleAdGroupInput, googleBuildInput, googleReviewStateOf, KEYWORD, MATCH_TYPES, policyLines, publishInput, RSA } from "../../domain/automation/googleAdsRules.js";
 import {
   ensureGoogleTables,
   findGoogleBuild,
@@ -130,6 +133,32 @@ googleAdsRouter.get(
   }),
 );
 
+const campaignParams = z.object({ id: z.string().regex(/^\d{1,30}$/, "Invalid campaign id") });
+
+// Before "/campaigns/:id/:action", which would take "ad-groups" for an action.
+googleAdsRouter.post(
+  "/campaigns/:id/ad-groups",
+  writeLimiter,
+  handle(async (req, res) => {
+    const { id } = campaignParams.parse(req.params);
+    const body = googleAdGroupInput.parse(req.body);
+    const account = await advertisingAccount();
+    // Read from Google now, not from what the page showed: it may have ended or changed since.
+    const campaign = await google.getCampaign(id, account);
+    if (!campaign) throw new AppError(404, "That campaign isn't in the connected Google Ads account.", "not_found");
+    if (campaign.addAdGroupBlocked) throw new AppError(409, campaign.addAdGroupBlocked, "conflict");
+    const startDate = todayIn(account.timeZone);
+    const endDate = campaign.endDate!; // adGroupBlock() refuses a campaign without one
+    await ensureGoogleTables();
+    const made = await runBuild(
+      req,
+      { customerId: account.id, adName: body.adName, campaignName: campaign.name, keywordCount: body.keywords.length, dailyBudget: campaign.dailyBudget ?? 0, currency: account.currency, startDate, endDate },
+      (step) => google.createAdGroup(body, id, step),
+    );
+    res.status(201).json({ ...made, status: "PAUSED", startDate, endDate });
+  }),
+);
+
 const actionParams = z.object({ id: z.string().regex(/^\d{1,30}$/, "Invalid campaign id"), action: z.enum(["pause", "resume"]) });
 
 googleAdsRouter.post(
@@ -162,23 +191,46 @@ googleAdsRouter.get(
 
 /* ------------------------------------------------------------------ build (one atomic request) */
 
+async function advertisingAccount(): Promise<google.GoogleAccount> {
+  const account = await google.getAccount();
+  if (account.manager) throw new AppError(409, "GOOGLE_ADS_CUSTOMER_ID is a manager account, which can't hold campaigns. Use the advertising account's ID.", "manager_account");
+  return account;
+}
+
+/** Logs the build, runs the create, logs how it went. A refusal means Google made nothing (one atomic request). */
+async function runBuild(req: Request, row: Omit<Parameters<typeof startGoogleBuild>[0], "buildId">, create: (step: (s: "check" | "create") => void) => Promise<google.CreatedIds>) {
+  const buildId = randomUUID();
+  await startGoogleBuild({ buildId, ...row }, actor(req));
+  let step: GoogleAdStep = "check";
+  let ids: google.CreatedIds;
+  try {
+    ids = await create((s) => {
+      step = s;
+    });
+  } catch (err) {
+    const e = errorInfo(err);
+    await updateGoogleBuild(buildId, { status: "failed", failedStep: step, errorCode: e.code, errorMessage: e.message });
+    throw new AppError(err instanceof AppError ? err.status : 500, `${e.message} — Nothing was created in Google Ads.`, e.code, { buildId });
+  }
+  await updateGoogleBuild(buildId, { ...ids, status: "created_paused" });
+  return { buildId, ...ids };
+}
+
 googleAdsRouter.post(
   "/build",
   writeLimiter,
   handle(async (req, res) => {
     const body = googleBuildInput.parse(req.body);
-    const account = await google.getAccount();
-    if (account.manager) throw new AppError(409, "GOOGLE_ADS_CUSTOMER_ID is a manager account, which can't hold campaigns. Use the advertising account's ID.", "manager_account");
+    const account = await advertisingAccount();
     const today = todayIn(account.timeZone);
     const startDate = body.campaign.startDate ?? today;
     if (startDate < today) throw badRequest(`The start date is in the past for the account's time zone (${account.timeZone ?? "UTC"}).`);
     if (body.campaign.endDate < startDate) throw badRequest("The end date is before the start date.");
     await ensureGoogleTables();
 
-    const buildId = randomUUID();
-    await startGoogleBuild(
+    const made = await runBuild(
+      req,
       {
-        buildId,
         customerId: account.id,
         adName: body.adName,
         campaignName: body.campaign.name,
@@ -188,49 +240,42 @@ googleAdsRouter.post(
         startDate,
         endDate: body.campaign.endDate,
       },
-      actor(req),
+      (step) => google.createSearchCampaign(body, startDate, step),
     );
-    let step: GoogleAdStep = "check";
-    let ids: google.CreatedIds;
-    try {
-      ids = await google.createSearchCampaign(body, startDate, (s) => {
-        step = s;
-      });
-    } catch (err) {
-      const e = errorInfo(err);
-      await updateGoogleBuild(buildId, { status: "failed", failedStep: step, errorCode: e.code, errorMessage: e.message });
-      // One atomic request: when it fails, Google made nothing.
-      throw new AppError(err instanceof AppError ? err.status : 500, `${e.message} — Nothing was created in Google Ads.`, e.code, { buildId });
-    }
-    await updateGoogleBuild(buildId, { ...ids, status: "created_paused" });
-    res.status(201).json({ buildId, ...ids, status: "PAUSED", startDate, endDate: body.campaign.endDate });
+    res.status(201).json({ ...made, status: "PAUSED", startDate, endDate: body.campaign.endDate });
   }),
 );
 
-/* ------------------------------------------------------------------ publish (starts spending) */
+/* ------------------------------------------------------------------ publish (ad + ad group; never the campaign) */
 
 googleAdsRouter.post(
   "/builds/:buildId/publish",
   publishLimiter,
   handle(async (req, res) => {
     const { buildId } = z.object({ buildId: z.string().uuid("Invalid build id") }).parse(req.params);
-    publishInput.parse(req.body ?? {});
+    const { confirmSpend } = publishInput.parse(req.body ?? {});
     await ensureGoogleTables();
     const row = await findGoogleBuild(buildId);
     if (!row) throw new AppError(404, "Only ads created on this page can be published here. Publish other ads in Google Ads.", "not_found");
     if (row.status !== "created_paused" && row.status !== "publish_failed") throw new AppError(409, "This ad was already published, or wasn't created.", "conflict");
     if (!row.campaignId || !row.adGroupId || !row.adId) throw new AppError(409, "This build has no campaign, ad group or ad — it can't be published.", "conflict");
     const account = await google.getAccount();
-    if (account.id !== row.customerId) throw new AppError(409, `This ad belongs to Google Ads account ${row.customerId}, not the connected one (${account.id}).`, "conflict");
+    if (account.id !== row.customerId) throw new AppError(409, "This ad belongs to another Google Ads account, not the connected one.", "conflict");
+    // Read from Google now: someone may have resumed the campaign since the page loaded.
+    const campaign = await google.getCampaign(row.campaignId, account);
+    if (!campaign || campaign.status === "REMOVED") throw new AppError(409, "This ad's campaign no longer exists in Google Ads.", "conflict");
+    const running = campaign.state === "active";
+    if (running && !confirmSpend)
+      throw new AppError(409, "This campaign is already running, so the new ad group can start spending immediately. Confirm that to publish it.", "campaign_running", { campaignRunning: true });
     try {
-      await google.publish({ campaignId: row.campaignId, adGroupId: row.adGroupId, adId: row.adId });
+      await google.publish({ adGroupId: row.adGroupId, adId: row.adId });
     } catch (err) {
       const e = errorInfo(err);
       await markGooglePublishFailed(buildId, e.code, e.message);
       throw new AppError(err instanceof AppError ? err.status : 500, `${e.message} — Nothing was turned on.`, e.code);
     }
     await markGooglePublished(buildId, actor(req));
-    res.json({ buildId, campaignId: row.campaignId, adGroupId: row.adGroupId, adId: row.adId, status: "ENABLED" });
+    res.json({ buildId, campaignId: row.campaignId, adGroupId: row.adGroupId, adId: row.adId, status: "ENABLED", campaignRunning: running });
   }),
 );
 
@@ -276,7 +321,7 @@ googleAdsRouter.get(
           createdAt: r.createdAt,
           publishedAt: r.publishedAt,
           publishedByEmail: r.publishedByEmail,
-          live: l ? { adStatus: l.adStatus, approvalStatus: l.approvalStatus, reviewStatus: l.reviewStatus, reviewState: googleReviewStateOf(l), feedback: policyLines(l.policyTopics) } : null,
+          live: l ? { adStatus: l.adStatus, approvalStatus: l.approvalStatus, reviewStatus: l.reviewStatus, campaignStatus: l.campaignStatus, reviewState: googleReviewStateOf(l), feedback: policyLines(l.policyTopics) } : null,
         };
       }),
     });

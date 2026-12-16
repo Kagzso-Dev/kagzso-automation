@@ -6,9 +6,11 @@
 //               custom           since..until (YYYY-MM-DD), at most GOOGLE_INSIGHTS_MAX_RANGE_DAYS days, not in the future
 //   level       account          totals + one point per day (the same shape as Meta Insights' overview)
 //               campaign | adgroup | ad   one row each (the same shape as Meta Insights' entities)
+//   by          device | location | keyword   the bar charts (the same shape as Meta Insights' breakdowns)
 //   campaignId  optional: only this campaign
 //
-// The only text that reaches GAQL is two checked dates, one all-digits id and a fixed row limit.
+// The only text that reaches GAQL is two checked dates, one all-digits id, a fixed row limit, and location names
+// (geoTargetConstants/<digits>) that Google itself sent.
 // Google answers money in micros (1,000,000 = one unit of the account's currency) and rates as fractions (0.05 = 5%).
 
 import { z } from "zod";
@@ -21,6 +23,9 @@ export const ENTITY_LEVELS = ["campaign", "adgroup", "ad"] as const;
 export type EntityLevel = (typeof ENTITY_LEVELS)[number];
 export const LEVELS = ["account", ...ENTITY_LEVELS] as const;
 
+export const BREAKDOWNS = ["device", "location", "keyword"] as const;
+export type BreakdownKey = (typeof BREAKDOWNS)[number];
+
 const DAY_MS = 24 * 3_600_000;
 const dayMs = (d: string) => Date.parse(`${d}T00:00:00Z`);
 const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
@@ -29,28 +34,29 @@ const isRealDate = (d: string) => !Number.isNaN(dayMs(d)) && isoDay(dayMs(d)) ==
 
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use a date like 2026-12-01");
 
-export const insightsQuery = z
-  .object({
-    level: z.enum(LEVELS).default("account"),
-    campaignId: z.string().regex(/^\d{1,20}$/, "Invalid id").optional(),
-    range: z.enum(RANGES).default("30d"),
-    since: DATE.optional(),
-    until: DATE.optional(),
-    refresh: z.enum(["0", "1"]).optional(),
-  })
-  .superRefine((q, ctx) => {
-    if (q.range !== "custom") return;
-    const issue = (path: "since" | "until", message: string) => ctx.addIssue({ code: "custom", path: [path], message });
-    if (!q.since || !q.until) return issue("since", "A custom range needs a start and an end date.");
-    if (!isRealDate(q.since) || !isRealDate(q.until)) return issue("since", "Those aren't real dates.");
-    const s = dayMs(q.since);
-    const u = dayMs(q.until);
-    if (u < s) issue("until", "The end date is before the start date.");
-    else if ((u - s) / DAY_MS + 1 > GOOGLE_INSIGHTS_MAX_RANGE_DAYS) issue("until", `A custom range is at most ${GOOGLE_INSIGHTS_MAX_RANGE_DAYS} days.`);
-    // One day of slack: the ad account's time zone can be ahead of the server's.
-    if (u > Date.now() + DAY_MS) issue("until", "The end date is in the future.");
-  });
+const queryFields = {
+  campaignId: z.string().regex(/^\d{1,20}$/, "Invalid id").optional(),
+  range: z.enum(RANGES).default("30d"),
+  since: DATE.optional(),
+  until: DATE.optional(),
+  refresh: z.enum(["0", "1"]).optional(),
+};
+const checkRange = (q: { range: RangeKey; since?: string; until?: string }, ctx: z.RefinementCtx) => {
+  if (q.range !== "custom") return;
+  const issue = (path: "since" | "until", message: string) => ctx.addIssue({ code: "custom", path: [path], message });
+  if (!q.since || !q.until) return issue("since", "A custom range needs a start and an end date.");
+  if (!isRealDate(q.since) || !isRealDate(q.until)) return issue("since", "Those aren't real dates.");
+  const s = dayMs(q.since);
+  const u = dayMs(q.until);
+  if (u < s) issue("until", "The end date is before the start date.");
+  else if ((u - s) / DAY_MS + 1 > GOOGLE_INSIGHTS_MAX_RANGE_DAYS) issue("until", `A custom range is at most ${GOOGLE_INSIGHTS_MAX_RANGE_DAYS} days.`);
+  // One day of slack: the ad account's time zone can be ahead of the server's.
+  if (u > Date.now() + DAY_MS) issue("until", "The end date is in the future.");
+};
+export const insightsQuery = z.object({ level: z.enum(LEVELS).default("account"), ...queryFields }).superRefine(checkRange);
 export type InsightsQuery = z.infer<typeof insightsQuery>;
+export const breakdownQuery = z.object({ by: z.enum(BREAKDOWNS), ...queryFields }).superRefine(checkRange);
+export type BreakdownQuery = z.infer<typeof breakdownQuery>;
 export type RangeQuery = Pick<InsightsQuery, "range" | "since" | "until">;
 
 export interface DateWindow {
@@ -146,6 +152,31 @@ export function entityMetricsGaql(level: EntityLevel, w: DateWindow, campaignId?
   return select([...e.fields, ...METRIC_FIELDS], e.from, [between(w), ...onlyCampaign(campaignId)], `ORDER BY metrics.cost_micros DESC ${LIMIT}`);
 }
 
+/** The bar charts only need numbers that can be added up. */
+const SUM_FIELDS = ["metrics.impressions", "metrics.clicks", "metrics.cost_micros", "metrics.conversions"];
+const MOST_SEEN = `ORDER BY metrics.impressions DESC ${LIMIT}`;
+
+/** Results by device, by state / region (where the searcher was, or was interested in), or by keyword. */
+export function breakdownGaql(by: BreakdownKey, w: DateWindow, campaignId?: string): string {
+  const where = [between(w), ...onlyCampaign(campaignId)];
+  switch (by) {
+    case "device":
+      return select(["segments.device", ...SUM_FIELDS], overviewScope(campaignId).from, where);
+    case "location":
+      // A campaign isn't part of geographic_view itself: GAQL wants campaign.id selected when it is filtered on.
+      return select(["segments.geo_target_region", ...(campaignId ? ["campaign.id"] : []), ...SUM_FIELDS], "geographic_view", where, MOST_SEEN);
+    case "keyword":
+      return select(["ad_group_criterion.keyword.text", "ad_group_criterion.keyword.match_type", ...SUM_FIELDS], "keyword_view", where, MOST_SEEN);
+  }
+}
+
+const GEO = /^geoTargetConstants\/\d{1,12}$/;
+/** The names of locations Google sent as geoTargetConstants/<digits>; null when there are none to look up. */
+export function locationNamesGaql(resourceNames: string[]): string | null {
+  const ok = [...new Set(resourceNames)].filter((n) => GEO.test(n));
+  return ok.length ? select(["geo_target_constant.resource_name", "geo_target_constant.name"], "geo_target_constant", [`geo_target_constant.resource_name IN (${ok.map((n) => `'${n}'`).join(", ")})`]) : null;
+}
+
 /* ------------------------------------------------------------------ rows → numbers */
 
 export interface Metrics {
@@ -213,6 +244,47 @@ export function dailyPoints(rows: unknown[], w: DateWindow): DailyPoint[] {
   const out: DailyPoint[] = [];
   for (let t = dayMs(w.since); t <= dayMs(w.until); t += DAY_MS) out.push({ date: isoDay(t), metrics: byDate.get(isoDay(t)) ?? metricsOf({}) });
   return out;
+}
+
+export interface BreakdownRow {
+  label: string;
+  group: null;
+  metrics: Pick<Metrics, "spend" | "impressions" | "clicks" | "conversions">;
+}
+
+const DEVICE: Readonly<Record<string, string>> = { MOBILE: "Mobile", DESKTOP: "Computers", TABLET: "Tablets", CONNECTED_TV: "TV screens", OTHER: "Other" };
+const MATCH: Readonly<Record<string, string>> = { BROAD: "broad", PHRASE: "phrase", EXACT: "exact" };
+
+/** What one row is about, before locations are given their names. Null = the row can't be named. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function breakdownKeyOf(by: BreakdownKey, r: any): string | null {
+  if (by === "device") return DEVICE[r?.segments?.device] ?? "Unknown";
+  if (by === "location") return str(r?.segments?.geoTargetRegion) ?? "Unknown";
+  const k = r?.adGroupCriterion?.keyword;
+  const text = str(k?.text);
+  return text ? `${text}${MATCH[k?.matchType] ? ` (${MATCH[k.matchType]})` : ""}` : null;
+}
+
+/** Google's rows → one bar each (the same device / region / keyword in several campaigns is added up), most seen first. */
+export function breakdownRows(by: BreakdownKey, rows: unknown[], names: ReadonlyMap<string, string> = new Map()): BreakdownRow[] {
+  const sums = new Map<string, { micros: number; impressions: number; clicks: number; conversions: number }>();
+  for (const r of rows) {
+    const key = breakdownKeyOf(by, r);
+    if (key === null) continue;
+    const label = by === "location" ? (names.get(key) ?? "Unknown") : key;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const m = (r as any)?.metrics;
+    const s = sums.get(label) ?? { micros: 0, impressions: 0, clicks: 0, conversions: 0 };
+    s.micros += num(m?.costMicros) ?? 0;
+    s.impressions += num(m?.impressions) ?? 0;
+    s.clicks += num(m?.clicks) ?? 0;
+    s.conversions += num(m?.conversions) ?? 0;
+    sums.set(label, s);
+  }
+  return [...sums]
+    .map(([label, s]) => ({ label, group: null, metrics: { spend: microsToCurrency(s.micros) ?? 0, impressions: s.impressions, clicks: s.clicks, conversions: round(s.conversions) } }))
+    .filter((r) => r.metrics.impressions || r.metrics.clicks || r.metrics.spend || r.metrics.conversions)
+    .sort((a, b) => b.metrics.impressions - a.metrics.impressions);
 }
 
 /** Same field names as Meta Insights' entities; `adset…` holds Google's ad group. */

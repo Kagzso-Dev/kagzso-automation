@@ -7,10 +7,13 @@ import { automation, gAdsLog } from "./fakePrismaGoogleAds.js";
 // /api/automation/google-ads (ENABLE_AUTOMATION + ENABLE_GOOGLE_ADS, migration 0045): Search campaigns.
 //   - either flag off: EVERY endpoint answers 404, signed in or not; nothing reaches Google or the database
 //   - ADMIN only (no token 401, EDITOR 403); the other Automation routes are unaffected
-//   - "Create ad" = one atomic googleAds:mutate (checked with validateOnly first): budget → Search campaign (PAUSED,
+//   - "Create campaign" = one atomic googleAds:mutate (checked with validateOnly first): budget → Search campaign (PAUSED,
 //     Maximize clicks, end date, EU declaration) → locations / languages / negatives → ad group (PAUSED) → responsive
 //     search ad (PAUSED) → keywords. A refusal means nothing was made.
-//   - publish needs confirmSpend; ad + ad group + campaign ENABLED in one atomic request; only builds made here
+//   - "Add ad group" = the same for one ad group in an existing Search campaign (PAUSED); refused for ended, no-end-date
+//     and non-Search campaigns
+//   - publish turns on ad + ad group in one atomic request, NEVER the campaign; needs confirmSpend when the campaign is
+//     already running; only builds made here
 //   - Pause / Resume logged in automation_campaign_actions as platform "google"
 //   - readiness: refresh token, developer token (test-only), account (manager / not enabled), billing, access
 //   - Settings → Google Ads credentials only with ENABLE_AUTOMATION_CREDENTIAL_SETTINGS; secrets never returned
@@ -46,6 +49,21 @@ let calls: Call[] = [];
 let override: ((c: Call) => Response | undefined) | null = null;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 let customer: Record<string, unknown>;
+/** The campaigns on the account, as Google answers them. */
+let campaigns: any[];
+const CAMPAIGN = (over: Record<string, unknown> = {}) => ({
+  campaign: {
+    id: "222",
+    name: "Search · Kagzso",
+    status: "PAUSED",
+    advertisingChannelType: "SEARCH",
+    biddingStrategyType: "TARGET_SPEND",
+    networkSettings: { targetGoogleSearch: true, targetSearchNetwork: false, targetContentNetwork: false },
+    endDateTime: "2036-01-31 23:59:59",
+    ...over,
+  },
+  campaignBudget: { amountMicros: "500000000" },
+});
 let oauth: "ok" | "invalid_grant" = "ok";
 const googleFailure = (status: number, kind: string, value: string, message: string, extra: Record<string, unknown> = {}) =>
   json(
@@ -92,8 +110,10 @@ function googleAnswer(c: Call): Response {
         ],
       });
     if (q.includes("FROM campaign") && q.includes("segments.date")) return json({ results: [{ campaign: { id: "222" }, metrics: { costMicros: "125500000", impressions: "900", clicks: "30", conversions: 2 } }] });
-    if (q.includes("FROM campaign"))
-      return json({ results: [{ campaign: { id: "222", name: "Search · Kagzso", status: "PAUSED", advertisingChannelType: "SEARCH", biddingStrategyType: "TARGET_SPEND", endDateTime: "2027-01-31 23:59:59" }, campaignBudget: { amountMicros: "500000000" } }] });
+    if (q.includes("FROM campaign")) {
+      const one = /WHERE campaign\.id = (\d+)$/.exec(q)?.[1];
+      return json({ results: campaigns.filter((c) => !one || c.campaign.id === one) });
+    }
   }
   if (p === "/v26/customers/1234567890/googleAds:mutate") {
     if (c.json?.validateOnly) return json({});
@@ -190,6 +210,7 @@ beforeEach(async () => {
   calls = [];
   override = null;
   oauth = "ok";
+  campaigns = [CAMPAIGN()];
   customer = { id: "1234567890", descriptiveName: "Kagzso", currencyCode: "INR", timeZone: "Asia/Calcutta", status: "ENABLED", manager: false, testAccount: false };
   (await import("../src/services/automation/googleAds.js")).resetGoogleAdsState();
   (await import("../src/domain/googleAdsCredentials.js")).forgetCachedGoogleAdsCredentials();
@@ -381,23 +402,62 @@ describe("POST /build — one atomic request, everything PAUSED", () => {
 });
 
 describe("publish", () => {
-  it("needs confirmSpend; turns on ad + ad group + campaign in ONE request; only builds made here; once", async () => {
+  it("paused campaign: turns on ad + ad group in ONE request and never the campaign; only builds made here; once", async () => {
     const built = await call("POST", `${A}/build`, "ADMIN", BUILD());
     const id = built.data.buildId;
     expect((await call("POST", `${A}/builds/00000000-0000-4000-8000-000000000000/publish`, "ADMIN", { confirmSpend: true })).status).toBe(404);
     calls = [];
-    expect((await call("POST", `${A}/builds/${id}/publish`, "ADMIN", {})).status).toBe(400);
-    expect(mutates()).toHaveLength(0);
-    const r = await call("POST", `${A}/builds/${id}/publish`, "ADMIN", { confirmSpend: true });
+    const r = await call("POST", `${A}/builds/${id}/publish`, "ADMIN", {});
     expect(r.status, JSON.stringify(r.data)).toBe(200);
+    expect(r.data).toMatchObject({ status: "ENABLED", campaignRunning: false });
     expect(mutates()).toHaveLength(1);
     expect(mutates()[0]!.json.mutateOperations).toEqual([
       { adGroupAdOperation: { update: { resourceName: "customers/1234567890/adGroupAds/333~444", status: "ENABLED" }, updateMask: "status" } },
       { adGroupOperation: { update: { resourceName: "customers/1234567890/adGroups/333", status: "ENABLED" }, updateMask: "status" } },
-      { campaignOperation: { update: { resourceName: "customers/1234567890/campaigns/222", status: "ENABLED" }, updateMask: "status" } },
     ]);
     expect(gAdsLog.rows[0]).toMatchObject({ status: "published", publishedByEmail: "admin@test" });
     expect((await call("POST", `${A}/builds/${id}/publish`, "ADMIN", { confirmSpend: true })).status).toBe(409);
+  });
+
+  it.each([{}, { confirmSpend: false }, { confirmSpend: true }])("never enables a paused campaign, whatever is sent (%o)", async (body) => {
+    const built = await call("POST", `${A}/build`, "ADMIN", BUILD());
+    calls = [];
+    expect((await call("POST", `${A}/builds/${built.data.buildId}/publish`, "ADMIN", body)).status).toBe(200);
+    const sent = mutates().flatMap((m) => m.json.mutateOperations as Record<string, unknown>[]);
+    expect(sent.flatMap((op) => Object.keys(op))).toEqual(["adGroupAdOperation", "adGroupOperation"]);
+    expect(JSON.stringify(sent)).not.toContain("/campaigns/");
+    expect(automation.actions).toHaveLength(0); // and it isn't a Resume either
+  });
+
+  it("running campaign: refused with the warning until it is confirmed; nothing is sent to Google before that", async () => {
+    const built = await call("POST", `${A}/build`, "ADMIN", BUILD());
+    campaigns = [CAMPAIGN({ status: "ENABLED" })]; // resumed after the page loaded
+    calls = [];
+    for (const body of [{}, { confirmSpend: false }]) {
+      const no = await call("POST", `${A}/builds/${built.data.buildId}/publish`, "ADMIN", body);
+      expect(no.status).toBe(409);
+      expect(no.data).toMatchObject({ code: "campaign_running", details: { campaignRunning: true } });
+      expect(no.data.error).toMatch(/already running.*can start spending immediately/);
+    }
+    expect(mutates()).toHaveLength(0);
+    expect(gAdsLog.rows[0]).toMatchObject({ status: "created_paused" }); // not counted as a failed publish
+    const yes = await call("POST", `${A}/builds/${built.data.buildId}/publish`, "ADMIN", { confirmSpend: true });
+    expect(yes.status).toBe(200);
+    expect(yes.data.campaignRunning).toBe(true);
+    expect(JSON.stringify(mutates()[0]!.json)).not.toContain("campaignOperation");
+  });
+
+  it("a campaign that is gone, or another account: refused, without account numbers", async () => {
+    const built = await call("POST", `${A}/build`, "ADMIN", BUILD());
+    for (const list of [[], [CAMPAIGN({ status: "REMOVED" })]]) {
+      campaigns = list;
+      expect((await call("POST", `${A}/builds/${built.data.buildId}/publish`, "ADMIN", {})).status).toBe(409);
+    }
+    gAdsLog.rows[0]!.customerId = "5555555555";
+    const other = await call("POST", `${A}/builds/${built.data.buildId}/publish`, "ADMIN", {});
+    expect(other.status).toBe(409);
+    expect(other.data.error).not.toMatch(/\d{3}/);
+    expect(mutates()).toHaveLength(2); // only the build
   });
 
   it("a refused publish turns nothing on and is logged publish_failed", async () => {
@@ -413,11 +473,36 @@ describe("publish", () => {
 describe("campaigns, pause / resume, locations, list", () => {
   it("lists campaigns with last-30-day spend; Resume is one status update, logged as google", async () => {
     const r = await call("GET", `${A}/campaigns`);
-    expect(r.data.campaigns[0]).toMatchObject({ id: "222", status: "PAUSED", channel: "SEARCH", dailyBudget: 500, spend: 125.5, clicks: 30, conversions: 2, canResume: true, endDate: "2027-01-31" });
+    expect(r.data.campaigns[0]).toMatchObject({ id: "222", status: "PAUSED", objective: "Website traffic", network: "Google Search", dailyBudget: 500, spend: 125.5, impressions: 900, clicks: 30, conversions: 2, canResume: true, canPause: false, endDate: "2036-01-31", addAdGroupBlocked: null });
+    expect(r.data.account).toEqual({ name: "Kagzso", currency: "INR", status: "ENABLED" }); // no account number
     const res = await call("POST", `${A}/campaigns/222/resume`, "ADMIN", { name: "Search · Kagzso" });
     expect(res.status).toBe(200);
     expect(mutates()[0]!.json.mutateOperations).toEqual([{ campaignOperation: { update: { resourceName: "customers/1234567890/campaigns/222", status: "ENABLED" }, updateMask: "status" } }]);
     expect(automation.actions[0]).toMatchObject({ platform: "google", campaignId: "222", action: "resume", status: "ok" });
+  });
+
+  it("ended, no end date and other campaign types: ENDED without Pause / Resume, and why an ad group can't be added", async () => {
+    campaigns = [
+      CAMPAIGN({ id: "1", status: "ENABLED", endDateTime: "2025-01-31 23:59:59" }),
+      CAMPAIGN({ id: "2", endDateTime: undefined }),
+      CAMPAIGN({ id: "3", endDateTime: "2037-12-30 23:59:59", biddingStrategyType: "MANUAL_CPC" }),
+      CAMPAIGN({ id: "4", advertisingChannelType: "PERFORMANCE_MAX", biddingStrategyType: "MAXIMIZE_CONVERSIONS" }),
+    ];
+    const rows = (await call("GET", `${A}/campaigns`)).data.campaigns;
+    expect(rows.map((c: any) => [c.id, c.state, c.endDate, c.objective, c.network, c.canPause, c.canResume, c.addAdGroupBlocked])).toEqual([
+      ["1", "ended", "2025-01-31", "Website traffic", "Google Search", false, false, "This campaign has ended."],
+      ["2", "paused", null, "Website traffic", "Google Search", false, true, "This campaign has no end date. Set one in Google Ads first."],
+      ["3", "paused", null, "Other", "Google Search", false, true, "This campaign has no end date. Set one in Google Ads first."],
+      ["4", "paused", "2036-01-31", "Conversions", "Performance Max", false, true, "Only Search campaigns can get an ad group here."],
+    ]);
+  });
+
+  it("a query Google refuses is one plain sentence: no GAQL, no account number", async () => {
+    override = (c) => (c.json?.query?.includes("FROM campaign") ? googleFailure(400, "queryError", "UNRECOGNIZED_FIELD", "Unrecognized field in the query: 'campaign.nope' for customer 123-456-7890.") : undefined);
+    const r = await call("GET", `${A}/campaigns`);
+    expect(r.status).toBe(400);
+    expect(r.data.error).toMatch(/^Google Ads couldn't answer this request\. Try again/);
+    expect(JSON.stringify(r.data)).not.toMatch(/campaign\.nope|123-456-7890/);
   });
 
   it("suggests locations", async () => {
@@ -429,7 +514,60 @@ describe("campaigns, pause / resume, locations, list", () => {
   it("lists ads made here with Google's policy review", async () => {
     await call("POST", `${A}/build`, "ADMIN", BUILD());
     const r = await call("GET", A);
-    expect(r.data.items[0]).toMatchObject({ adId: "444", status: "created_paused", live: { reviewState: "rejected", feedback: ["Destination not working (prohibited)"] } });
+    expect(r.data.items[0]).toMatchObject({ adId: "444", status: "created_paused", live: { reviewState: "rejected", campaignStatus: "ENABLED", feedback: ["Destination not working (prohibited)"] } });
+  });
+});
+
+describe("POST /campaigns/:id/ad-groups — \"Add ad group\"", () => {
+  const GROUP = (over: Record<string, unknown> = {}) => {
+    const { campaign: _campaign, ...group } = BUILD();
+    return { ...group, ...over };
+  };
+
+  it("one atomic request, checked first: ad group and ad PAUSED, keywords and its own negatives; no campaign or budget", async () => {
+    const r = await call("POST", `${A}/campaigns/222/ad-groups`, "ADMIN", GROUP());
+    expect(r.status, JSON.stringify(r.data)).toBe(201);
+    expect(r.data).toMatchObject({ campaignId: "222", adGroupId: "333", adId: "444", status: "PAUSED", endDate: "2036-01-31" });
+    const [check, create] = mutates();
+    expect(mutates()).toHaveLength(2);
+    expect(check!.json.validateOnly).toBe(true);
+    expect(create!.json.mutateOperations).toEqual(check!.json.mutateOperations);
+    const ops: any[] = create!.json.mutateOperations;
+    expect(ops.map((o) => Object.keys(o)[0])).toEqual(["adGroupOperation", "adGroupAdOperation", "adGroupCriterionOperation", "adGroupCriterionOperation", "adGroupCriterionOperation"]);
+    expect(ops[0].adGroupOperation.create).toMatchObject({ campaign: "customers/1234567890/campaigns/222", status: "PAUSED", name: "Outreach automation" });
+    expect(ops[1].adGroupAdOperation.create.status).toBe("PAUSED");
+    expect(ops[4].adGroupCriterionOperation.create).toEqual({ adGroup: "customers/1234567890/adGroups/-3", negative: true, keyword: { text: "free", matchType: "BROAD" } });
+    expect(gAdsLog.rows[0]).toMatchObject({ status: "created_paused", campaignId: "222", campaignName: "Search · Kagzso", adGroupId: "333", dailyBudget: 500, currency: "INR" });
+  });
+
+  it("still paused in a running campaign; publishing it then needs the confirmation", async () => {
+    campaigns = [CAMPAIGN({ status: "ENABLED" })];
+    const r = await call("POST", `${A}/campaigns/222/ad-groups`, "ADMIN", GROUP());
+    expect(r.status).toBe(201);
+    expect(mutates()[1]!.json.mutateOperations[0].adGroupOperation.create.status).toBe("PAUSED");
+    expect((await call("POST", `${A}/builds/${r.data.buildId}/publish`, "ADMIN", {})).data.code).toBe("campaign_running");
+  });
+
+  it.each([
+    ["ended", { endDateTime: "2025-01-31 23:59:59" }, /has ended/],
+    ["without an end date", { endDateTime: undefined }, /no end date/],
+    ["not a Search campaign", { advertisingChannelType: "DISPLAY" }, /Only Search campaigns/],
+  ])("%s: refused before anything is created", async (_name, over, text) => {
+    campaigns = [CAMPAIGN(over)];
+    const r = await call("POST", `${A}/campaigns/222/ad-groups`, "ADMIN", GROUP());
+    expect(r.status).toBe(409);
+    expect(r.data.error).toMatch(text);
+    expect(mutates()).toHaveLength(0);
+    expect(gAdsLog.rows).toHaveLength(0);
+  });
+
+  it("an unknown campaign, a bad body, an editor, the switch off", async () => {
+    expect((await call("POST", `${A}/campaigns/999/ad-groups`, "ADMIN", GROUP())).status).toBe(404);
+    expect((await call("POST", `${A}/campaigns/222/ad-groups`, "ADMIN", GROUP({ keywords: [] }))).status).toBe(400);
+    expect((await call("POST", `${A}/campaigns/222/ad-groups`, "EDITOR", GROUP())).status).toBe(403);
+    flags(true, false);
+    expect((await call("POST", `${A}/campaigns/222/ad-groups`, "ADMIN", GROUP())).status).toBe(404);
+    expect(mutates()).toHaveLength(0);
   });
 });
 

@@ -5,11 +5,12 @@
 // googleAdsInsights.ts). Nothing is created, changed, paused, resumed or deleted — on Google or here.
 // Secrets: reused from the Google Ads connection, never returned or logged.
 //
-//   GET /api/automation/google-ads/insights/config   the section is on (+ limits for the date picker)
+//   GET /api/automation/google-ads/insights/config   the page is on (+ limits for the date picker)
 //   GET /api/automation/google-ads/insights          ?level=account|campaign|adgroup|ad
 //                                                    &range=7d|30d|90d|custom[&since&until][&campaignId][&refresh=1]
 //       level=account (default)                      account, KPI totals, daily points   (shape of Meta's /overview)
 //       level=campaign|adgroup|ad                    one row each with its numbers       (shape of Meta's /entities)
+//   GET /api/automation/google-ads/insights/breakdowns   ?by=device|location|keyword + range [&campaignId][&refresh=1]
 
 import { Router, type RequestHandler } from "express";
 import { rateLimit } from "express-rate-limit";
@@ -17,7 +18,7 @@ import { ZodError } from "zod";
 import { isAutomationEnabled } from "../../config/automation.js";
 import { isGoogleAdsEnabled } from "../../config/googleAds.js";
 import { GOOGLE_INSIGHTS_CACHE_MS, GOOGLE_INSIGHTS_MAX_RANGE_DAYS, isGoogleAdsInsightsEnabled } from "../../config/googleAdsInsights.js";
-import { insightsQuery, LEVELS, RANGES } from "../../domain/automation/googleAdsInsightsRules.js";
+import { breakdownQuery, BREAKDOWNS, insightsQuery, LEVELS, RANGES } from "../../domain/automation/googleAdsInsightsRules.js";
 import { refreshGoogleAdsCredentials } from "../../domain/googleAdsCredentials.js";
 import { logger } from "../../logger.js";
 import * as insights from "../../services/automation/googleAdsInsights.js";
@@ -54,22 +55,30 @@ googleAdsInsightsRouter.get(
       cacheMinutes: Math.round(GOOGLE_INSIGHTS_CACHE_MS / 60_000),
       ranges: RANGES,
       levels: LEVELS,
+      breakdowns: BREAKDOWNS,
     });
   }),
 );
 
-googleAdsInsightsRouter.get(
-  "/",
+/** Never a bare 500: an answer from Google that couldn't be read still gets a message the page can show. */
+const answer = (load: (query: unknown) => Promise<unknown>) =>
   wrap(async (req, res) => {
-    const q = insightsQuery.parse(req.query);
     try {
-      const { level } = q;
-      res.json(level === "account" ? await insights.overview(q) : await insights.entities({ ...q, level }));
+      res.json(await load(req.query));
     } catch (err) {
       if (err instanceof AppError || err instanceof ZodError) throw err;
-      // Never a bare 500: an answer from Google that couldn't be read still gets a message the page can show.
       logger.error({ err }, "google ads insights failed");
       throw new AppError(502, "The numbers from Google Ads couldn't be read — try again shortly.", "upstream_error");
     }
+  });
+
+googleAdsInsightsRouter.get(
+  "/",
+  answer(async (query) => {
+    const q = insightsQuery.parse(query);
+    const { level } = q;
+    return level === "account" ? insights.overview(q) : insights.entities({ ...q, level });
   }),
 );
+
+googleAdsInsightsRouter.get("/breakdowns", answer(async (query) => insights.breakdown(breakdownQuery.parse(query))));

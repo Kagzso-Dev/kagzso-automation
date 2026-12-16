@@ -7,6 +7,7 @@
 //   account     customer (name, currency, time zone, status)
 //   overview    FROM customer | campaign   totals for the range + one row per day
 //   entities    FROM campaign | ad_group | ad_group_ad   the list + its numbers
+//   breakdown   FROM customer | campaign (device), geographic_view (+ geo_target_constant for names), keyword_view
 //
 // Cache (the same rules as services/automation/metaInsights.ts): every answer is kept in memory for
 // GOOGLE_INSIGHTS_CACHE_MS; "refresh" skips it at most once a minute per query; if Google is busy / failing, the last
@@ -15,25 +16,33 @@
 import {
   GOOGLE_INSIGHTS_CACHE_MAX_ENTRIES,
   GOOGLE_INSIGHTS_CACHE_MS,
+  GOOGLE_INSIGHTS_MAX_ROWS,
   GOOGLE_INSIGHTS_REFRESH_MIN_MS,
 } from "../../config/googleAdsInsights.js";
 import { googleAdsSettings } from "../../config/googleAds.js";
 import {
+  breakdownGaql,
+  breakdownRows,
   dailyGaql,
   dailyPoints,
   dateWindow,
   entityListGaql,
   entityMetricsGaql,
   isEmpty,
+  locationNamesGaql,
   mergeEntities,
   metricsOf,
   rangeLabel,
   todayIn,
   totalsGaql,
+  type BreakdownKey,
+  type BreakdownQuery,
+  type BreakdownRow,
   type DailyPoint,
   type Entity,
   type EntityLevel,
   type InsightsQuery,
+  type RangeQuery,
   type Metrics,
 } from "../../domain/automation/googleAdsInsightsRules.js";
 import { AppError } from "../../http/errors.js";
@@ -115,7 +124,7 @@ async function loadAccount(): Promise<InsightsAccount> {
   return { id: a.id, name: a.name, currency: a.currency, timezone: a.timeZone, status: a.status, testAccount: a.testAccount };
 }
 
-async function context(q: InsightsQuery) {
+async function context(q: RangeQuery & { refresh?: "0" | "1" }) {
   const refresh = q.refresh === "1";
   const { cachedAt: _a, stale: _s, staleReason: _r, ...account } = await cached("account", refresh, loadAccount);
   return { refresh, account, window: dateWindow(q, todayIn(account.timezone)) };
@@ -145,6 +154,27 @@ export async function overview(q: InsightsQuery): Promise<Overview & Freshness> 
       totals,
       daily: totals ? dailyPoints(daily, window) : [],
     };
+  });
+}
+
+/* ------------------------------------------------------------------ device / location / keyword */
+
+export interface Breakdown {
+  by: BreakdownKey;
+  rows: BreakdownRow[];
+  truncated: boolean;
+}
+
+export async function breakdown(q: BreakdownQuery): Promise<Breakdown & Freshness> {
+  const { refresh, window } = await context(q);
+  return cached(`breakdown:${q.by}:${q.campaignId ?? ""}:${window.since}:${window.until}`, refresh, async () => {
+    const found = await search(breakdownGaql(q.by, window, q.campaignId));
+    const names = new Map<string, string>();
+    if (q.by === "location") {
+      const lookup = locationNamesGaql(found.map((r) => String(r?.segments?.geoTargetRegion ?? "")));
+      for (const r of lookup ? await search(lookup) : []) if (r?.geoTargetConstant?.name) names.set(r.geoTargetConstant.resourceName, r.geoTargetConstant.name);
+    }
+    return { by: q.by, rows: breakdownRows(q.by, found, names), truncated: found.length > GOOGLE_INSIGHTS_MAX_ROWS };
   });
 }
 

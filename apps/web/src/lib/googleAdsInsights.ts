@@ -1,12 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
-import { GOOGLE_ADS_API, money as googleMoney, type GoogleReviewState } from "./googleAds";
+import { GOOGLE_ADS_API, GOOGLE_ADS_PATH, money as googleMoney, type GoogleReviewState } from "./googleAds";
 
 // Google Ads → Insights (ENABLE_AUTOMATION + ENABLE_GOOGLE_ADS + ENABLE_GOOGLE_ADS_INSIGHTS, admins only). READ-ONLY.
 // The switch is read from GET /api/automation/google-ads/insights/config: 404 (off) or 403 (not an admin) = off —
-// then the Google Ads page looks exactly as before.
+// then the Google Ads page shows no "Insights" card and the address goes to the Dashboard.
 
 export const GOOGLE_INSIGHTS_API = `${GOOGLE_ADS_API}/insights`;
+export const GOOGLE_INSIGHTS_PATH = `${GOOGLE_ADS_PATH}/insights`;
 
 export interface GoogleInsightsConfig {
   enabled: true;
@@ -14,15 +15,17 @@ export interface GoogleInsightsConfig {
   cacheMinutes: number;
 }
 
-/** The section's settings, or null while loading / when the switch is off. */
-export function useGoogleInsights(): GoogleInsightsConfig | null {
+/** On only for admins with all three switches on. `allowed` false = never asks the API. */
+export function useGoogleInsights(allowed: boolean): { loading: boolean; enabled: boolean; config: GoogleInsightsConfig | null } {
   const q = useQuery({
     queryKey: ["automation", "google-ads-insights", "config"],
     queryFn: () => api<GoogleInsightsConfig>(`${GOOGLE_INSIGHTS_API}/config`),
+    enabled: allowed,
     retry: false,
     staleTime: 5 * 60_000,
   });
-  return q.data?.enabled ? q.data : null;
+  const config = allowed && q.data?.enabled ? q.data : null;
+  return { loading: allowed && q.isLoading, enabled: !!config, config };
 }
 
 export type RangeKey = "7d" | "30d" | "90d" | "custom";
@@ -82,6 +85,13 @@ export interface EntityList extends Freshness {
   entities: Entity[];
   truncated: boolean;
   metricsError: string | null;
+}
+
+export type BreakdownKey = "device" | "location" | "keyword";
+export interface Breakdown extends Freshness {
+  by: BreakdownKey;
+  rows: { label: string; group: null; metrics: Pick<Metrics, "spend" | "impressions" | "clicks" | "conversions"> }[];
+  truncated: boolean;
 }
 
 export const money = (v: number | null | undefined, currency: string | null) => (v === null || v === undefined ? "—" : googleMoney(v, currency));

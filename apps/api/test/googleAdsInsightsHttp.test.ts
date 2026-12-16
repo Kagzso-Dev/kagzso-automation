@@ -8,6 +8,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 //   - account level = Meta's overview shape (totals + a point per day); campaign / adgroup / ad = Meta's entities shape
 //   - not enabled / test-only token or project / missing keys / manager / expired sign-in: a clear message, never a 500
 //   - no delivery: totals null, daily empty; cached 10 min; the last answer is shown while Google is busy
+//   - breakdowns (device / location / keyword) = Meta's breakdown shape; locations get their names from Google
 //   - only googleAds:search is ever called; secrets never in a body or a log line
 // Google is a fake behind fetch.
 
@@ -43,6 +44,11 @@ function googleAnswer(url: string, query: string): Response {
   if (!url.endsWith("/v26/customers/1234567890/googleAds:search")) return json({ error: { message: "unexpected" } }, 500);
   if (query.includes("customer.currency_code")) return json({ results: [{ customer }] });
   if (query.startsWith("SELECT segments.date")) return json({ results: delivery ? [{ segments: { date: "2026-12-02" }, metrics: M }] : [] });
+  if (query.startsWith("SELECT segments.device"))
+    return json({ results: delivery ? [{ segments: { device: "DESKTOP" }, metrics: { impressions: "100", clicks: "5", costMicros: "25500000", conversions: 1 } }, { segments: { device: "MOBILE" }, metrics: { impressions: "800", clicks: "25", costMicros: "100000000", conversions: 1 } }] : [] });
+  if (query.includes("FROM geographic_view")) return json({ results: delivery ? [{ segments: { geoTargetRegion: "geoTargetConstants/20462" }, metrics: M }] : [] });
+  if (query.includes("FROM geo_target_constant")) return json({ results: [{ geoTargetConstant: { resourceName: "geoTargetConstants/20462", name: "Tamil Nadu" } }] });
+  if (query.includes("FROM keyword_view")) return json({ results: delivery ? [{ adGroupCriterion: { keyword: { text: "email automation", matchType: "PHRASE" } }, metrics: M }] : [] });
   const row = query.includes("FROM ad_group_ad")
     ? { adGroupAd: { ad: { id: "444", responsiveSearchAd: { headlines: [{ text: "AI calls" }] } }, status: "PAUSED" }, adGroup: { id: "333", name: "Group" }, campaign: { id: "222", name: "Search", status: "PAUSED" } }
     : query.includes("FROM ad_group ")
@@ -113,7 +119,7 @@ beforeEach(async () => {
 describe("switches and access", () => {
   it.each(SWITCHES)("%s off: 404 for everyone, nothing reaches Google", async (name) => {
     process.env[name] = "false";
-    for (const path of [P, `${P}/config`]) for (const who of ["ADMIN", null] as const) expect((await call(path, who)).status).toBe(404);
+    for (const path of [P, `${P}/config`, `${P}/breakdowns?by=device`]) for (const who of ["ADMIN", null] as const) expect((await call(path, who)).status).toBe(404);
     expect(urls).toEqual([]);
   });
   it("unset is off; the Google Ads page itself still answers", async () => {
@@ -124,7 +130,8 @@ describe("switches and access", () => {
   it("401 without a sign-in, 403 for an editor, 404 for anything but GET", async () => {
     expect((await call(P, null)).status).toBe(401);
     expect((await call(P, "EDITOR")).status).toBe(403);
-    for (const m of ["POST", "PUT", "PATCH", "DELETE"]) expect((await call(P, "ADMIN", m)).status).toBe(404);
+    expect((await call(`${P}/breakdowns?by=device`, "EDITOR")).status).toBe(403);
+    for (const m of ["POST", "PUT", "PATCH", "DELETE"]) for (const path of [P, `${P}/breakdowns?by=device`]) expect((await call(path, "ADMIN", m)).status).toBe(404);
     expect(urls).toEqual([]);
   });
   it("config", async () => {
@@ -176,6 +183,41 @@ describe("numbers", () => {
   });
 });
 
+describe("breakdowns", () => {
+  it("device: most seen first", async () => {
+    const { status, data } = await call(`${P}/breakdowns?${RANGE}&by=device`);
+    expect(status).toBe(200);
+    expect(data).toMatchObject({ by: "device", truncated: false, stale: false });
+    expect(data.rows).toEqual([
+      { label: "Mobile", group: null, metrics: { spend: 100, impressions: 800, clicks: 25, conversions: 1 } },
+      { label: "Computers", group: null, metrics: { spend: 25.5, impressions: 100, clicks: 5, conversions: 1 } },
+    ]);
+  });
+  it("location: Google's id is replaced by its name; keyword: text and match type; one campaign only", async () => {
+    const place = await call(`${P}/breakdowns?${RANGE}&by=location&campaignId=222`);
+    expect(place.data.rows).toEqual([{ label: "Tamil Nadu", group: null, metrics: { spend: 125.5, impressions: 900, clicks: 30, conversions: 2 } }]);
+    expect((await call(`${P}/breakdowns?${RANGE}&by=keyword&campaignId=222`)).data.rows[0].label).toBe("email automation (phrase)");
+    expect(queries.filter((q) => q.includes("campaign.id = 222"))).toHaveLength(2);
+  });
+  it("no delivery: no rows, and no names are looked up; cached like the rest", async () => {
+    delivery = false;
+    expect((await call(`${P}/breakdowns?${RANGE}&by=location`)).data.rows).toEqual([]);
+    expect(queries.some((q) => q.includes("geo_target_constant.name"))).toBe(false);
+    const n = queries.length;
+    await call(`${P}/breakdowns?${RANGE}&by=location`);
+    expect(queries.length).toBe(n);
+  });
+  it("a bad request never reaches Google; a refused query is a plain message", async () => {
+    for (const q of ["", "by=age", "by=device&campaignId=1%20OR%201", "by=device&range=custom"]) expect((await call(`${P}/breakdowns?${q}`)).status).toBe(400);
+    expect(urls).toEqual([]);
+    override = (q) => (q.includes("geographic_view") ? failure(400, "queryError", "PROHIBITED_SEGMENT_IN_SELECT_OR_WHERE_CLAUSE") : undefined);
+    const r = await call(`${P}/breakdowns?${RANGE}&by=location`);
+    expect(r.status).toBe(400);
+    expect(r.data.error).toMatch(/^Google Ads couldn't answer this request/);
+    expect((await call(`${P}/breakdowns?${RANGE}&by=device`)).status).toBe(200); // the others still work
+  });
+});
+
 describe("problems: a clear message, never a 500", () => {
   const refuse = (r: () => Response) => (override = (q) => (q ? r() : undefined));
   it.each([
@@ -212,7 +254,7 @@ describe("problems: a clear message, never a 500", () => {
     const r = await call(`${P}?${RANGE}&level=campaign`);
     expect(r.status).toBe(200);
     expect(r.data.entities[0]).toMatchObject({ id: "222", metrics: null });
-    expect(r.data.metricsError).toMatch(/Google Ads rejected the request/);
+    expect(r.data.metricsError).toMatch(/Google Ads couldn't answer this request/);
   });
 });
 
@@ -248,6 +290,7 @@ describe("cache", () => {
 
 it("read-only and no secrets: only sign-in and googleAds:search with SELECTs", async () => {
   for (const level of ["account", "campaign", "adgroup", "ad"]) await call(`${P}?${RANGE}&level=${level}`);
+  for (const by of ["device", "location", "keyword"]) await call(`${P}/breakdowns?${RANGE}&by=${by}`);
   expect(new Set(urls)).toEqual(new Set(["https://oauth2.googleapis.com/token", "https://googleads.googleapis.com/v26/customers/1234567890/googleAds:search"]));
   expect(queries.every((q) => q.startsWith("SELECT "))).toBe(true);
   const text = [...bodies, ...logLines].join("\n");

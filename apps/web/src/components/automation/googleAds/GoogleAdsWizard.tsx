@@ -10,18 +10,26 @@ import {
   totalPossibleSpend,
   type GoogleAdsConfig,
   type GoogleBuildResult,
+  type GoogleCampaign,
   type GoogleReadiness,
 } from "../../../lib/googleAds";
 import { ErrorNote, Modal, Spinner } from "../../ui";
+import { usePublishAd } from "./GoogleAdsHistory";
 
-// "Create ad" on the Google Ads page (ENABLE_GOOGLE_ADS, admins). Five steps:
-//   1 Campaign & budget · 2 Locations & languages · 3 Keywords · 4 Ad · 5 Review & publish
-// Makes ONE Search campaign (Google Search only), Maximize clicks (optional max CPC), a required end date, one ad group,
-// one responsive search ad and its keywords — ALL PAUSED, in one atomic Google request (nothing is half-made).
-// "Create and publish" also turns on the ad, ad group and campaign — only with "I understand this will start
-// spending" ticked. The Review step shows the total possible spend and warns above a high daily amount.
+// "Create campaign" and "Add ad group" on the Google Ads page (ENABLE_GOOGLE_ADS, admins).
+//   Create campaign   1 Campaign & budget · 2 Locations & languages · 3 Keywords · 4 Ad · 5 Review & publish
+//     Makes ONE Search campaign (Google Search only), Maximize clicks (optional max CPC), a required end date, one ad
+//     group, one responsive search ad and its keywords.
+//   Add ad group      1 Keywords · 2 Ad · 3 Review & publish
+//     The same ad group in the campaign that was picked; budget, dates, locations and languages are the campaign's.
+// ALL PAUSED, in one atomic Google request (nothing is half-made). Publishing asks first and turns on the ad and its ad
+// group, never the campaign; in a running campaign the question says that it can spend immediately. The Review step
+// shows the total possible spend and warns above a high daily amount.
 
-const STEPS = ["Campaign & budget", "Locations & languages", "Keywords", "Ad", "Review & publish"] as const;
+const STEP_LABEL = { campaign: "Campaign & budget", targeting: "Locations & languages", keywords: "Keywords", ad: "Ad", review: "Review & publish" } as const;
+type Step = keyof typeof STEP_LABEL;
+const NEW_CAMPAIGN: Step[] = ["campaign", "targeting", "keywords", "ad", "review"];
+const NEW_AD_GROUP: Step[] = ["keywords", "ad", "review"];
 type Place = { resourceName: string; name: string; type: string | null };
 
 const isHttps = (s: string) => {
@@ -34,9 +42,22 @@ const isHttps = (s: string) => {
 };
 const BAD_KEYWORD = /[!@%^*()={};~`<>?\\|,]/;
 
-export function GoogleAdsWizard({ config, currency, onClose }: { config: GoogleAdsConfig; currency: string | null; onClose: () => void }) {
+export function GoogleAdsWizard({
+  config,
+  campaign,
+  currency,
+  onClose,
+}: {
+  config: GoogleAdsConfig;
+  /** "Add ad group" to this campaign; null = "Create campaign". */
+  campaign: GoogleCampaign | null;
+  currency: string | null;
+  onClose: () => void;
+}) {
   const qc = useQueryClient();
+  const steps = campaign ? NEW_AD_GROUP : NEW_CAMPAIGN;
   const [step, setStep] = useState(0);
+  const at = steps[step]!;
   // 1 campaign & budget
   const [campaignName, setCampaignName] = useState("");
   const [budget, setBudget] = useState("");
@@ -58,8 +79,6 @@ export function GoogleAdsWizard({ config, currency, onClose }: { config: GoogleA
   const [finalUrl, setFinalUrl] = useState("https://");
   const [path1, setPath1] = useState("");
   const [path2, setPath2] = useState("");
-  // 5 review
-  const [confirmSpend, setConfirmSpend] = useState(false);
 
   const readiness = useQuery({
     queryKey: ["automation", "google-ads", "readiness"],
@@ -130,7 +149,8 @@ export function GoogleAdsWizard({ config, currency, onClose }: { config: GoogleA
                     : path2 && !path1
                       ? "Fill display path 1 before path 2."
                       : null;
-  const problems = [step1, step2, step3, step4];
+  const problem: Record<Step, string | null> = { campaign: step1, targeting: step2, keywords: step3, ad: step4, review: null };
+  const problems = steps.map((s) => problem[s]);
   const blockedByReadiness = readiness.data ? !readiness.data.ready : false;
   const allValid = problems.every((p) => p === null) && !blockedByReadiness && !readiness.isLoading;
   const accountCurrency = currency ?? readiness.data?.account?.currency ?? null;
@@ -139,8 +159,15 @@ export function GoogleAdsWizard({ config, currency, onClose }: { config: GoogleA
 
   /* ------------------------------------------------------------ create + publish */
 
-  const body = () => ({
+  const adGroupBody = () => ({
     adName: adName.trim(),
+    adGroupName: adGroupName.trim(),
+    keywords: keywords.map((text) => ({ text, matchType })),
+    negativeKeywords: negatives.map((text) => ({ text, matchType: "BROAD" })),
+    ad: { headlines, descriptions, finalUrl: finalUrl.trim(), path1: path1 || null, path2: path2 || null },
+  });
+  const campaignBody = () => ({
+    ...adGroupBody(),
     campaign: {
       name: campaignName.trim(),
       dailyBudget: dailyNum,
@@ -150,44 +177,39 @@ export function GoogleAdsWizard({ config, currency, onClose }: { config: GoogleA
       locations: places.map((p) => p.resourceName),
       languages,
     },
-    adGroupName: adGroupName.trim(),
-    keywords: keywords.map((text) => ({ text, matchType })),
-    negativeKeywords: negatives.map((text) => ({ text, matchType: "BROAD" })),
-    ad: { headlines, descriptions, finalUrl: finalUrl.trim(), path1: path1 || null, path2: path2 || null },
   });
 
   const [created, setCreated] = useState<GoogleBuildResult | null>(null);
-  const [published, setPublished] = useState(false);
+  const [published, setPublished] = useState<{ campaignRunning: boolean } | null>(null);
   const refreshLists = () => void qc.invalidateQueries({ queryKey: ["automation", "google-ads"] });
   const build = useMutation({
-    mutationFn: () => api<GoogleBuildResult>(`${GOOGLE_ADS_API}/build`, { method: "POST", json: body(), notify: "Campaign created (paused)" }),
+    mutationFn: () =>
+      campaign
+        ? api<GoogleBuildResult>(`${GOOGLE_ADS_API}/campaigns/${encodeURIComponent(campaign.id)}/ad-groups`, { method: "POST", json: adGroupBody(), notify: "Ad group created (paused)" })
+        : api<GoogleBuildResult>(`${GOOGLE_ADS_API}/build`, { method: "POST", json: campaignBody(), notify: "Campaign created (paused)" }),
     onSuccess: (res) => {
       setCreated(res);
       refreshLists();
     },
     onError: refreshLists,
   });
-  const publish = useMutation({
-    mutationFn: (buildId: string) => api(`${GOOGLE_ADS_API}/builds/${buildId}/publish`, { method: "POST", json: { confirmSpend: true }, notify: "Ad published" }),
-    onSuccess: () => {
-      setPublished(true);
-      refreshLists();
-    },
-  });
+  const publish = usePublishAd();
+  // A new campaign is always made paused; one that was picked may be running (the server checks again).
+  const campaignRunning = campaign?.state === "active";
   const createAndPublish = async () => {
     const res = created ?? (await build.mutateAsync().catch(() => null));
-    if (res) publish.mutate(res.buildId);
+    if (res) setPublished(await publish.publish({ buildId: res.buildId, adName: adName.trim(), campaignRunning }));
   };
   const busy = build.isPending || publish.isPending;
   const canNext = problems[step] === null;
   const langLabel = (v: string) => config.languages.find((l) => l.value === v)?.label ?? v;
 
   return (
-    <Modal open onClose={onClose} title="Create Google Search ad" wide>
+    <Modal open onClose={onClose} title={campaign ? `Add ad group to “${campaign.name}”` : "Create Google Search campaign"} wide>
       <ol className="mb-4 flex flex-wrap gap-x-4 gap-y-1 text-xs" aria-label="Steps">
-        {STEPS.map((s, i) => (
+        {steps.map((s, i) => (
           <li key={s} aria-current={i === step ? "step" : undefined} className={i === step ? "font-semibold text-ink" : i < step ? "text-slate-550" : "text-slate-400"}>
-            {i + 1}. {s}
+            {i + 1}. {STEP_LABEL[s]}
           </li>
         ))}
       </ol>
@@ -195,7 +217,7 @@ export function GoogleAdsWizard({ config, currency, onClose }: { config: GoogleA
       <Readout readiness={readiness.data} loading={readiness.isLoading} error={readiness.error} />
 
       <div className="text-sm">
-        {step === 0 && (
+        {at === "campaign" && (
           <div className="grid gap-x-4 sm:grid-cols-2">
             <div className="sm:col-span-2">
               <label className="label" htmlFor="g-campaign-name">
@@ -242,7 +264,7 @@ export function GoogleAdsWizard({ config, currency, onClose }: { config: GoogleA
           </div>
         )}
 
-        {step === 1 && (
+        {at === "targeting" && (
           <div>
             <LocationPicker values={places} onChange={setPlaces} />
             <fieldset>
@@ -260,7 +282,7 @@ export function GoogleAdsWizard({ config, currency, onClose }: { config: GoogleA
           </div>
         )}
 
-        {step === 2 && (
+        {at === "keywords" && (
           <div>
             <label className="label" htmlFor="g-keywords">
               Keywords <span className="font-normal text-slate-500">(one per line · {keywords.length} / {k.max})</span>
@@ -277,13 +299,13 @@ export function GoogleAdsWizard({ config, currency, onClose }: { config: GoogleA
               ))}
             </select>
             <label className="label" htmlFor="g-negatives">
-              Negative keywords (optional, one per line)
+              Negative keywords (optional, one per line{campaign ? ", for this ad group" : ""})
             </label>
             <textarea id="g-negatives" className="input min-h-[4rem] font-mono text-xs" value={negativeText} onChange={(e) => setNegativeText(e.target.value)} placeholder={"free\njobs"} />
           </div>
         )}
 
-        {step === 3 && (
+        {at === "ad" && (
           <div>
             <div className="grid gap-x-4 sm:grid-cols-2">
               <div>
@@ -336,25 +358,39 @@ export function GoogleAdsWizard({ config, currency, onClose }: { config: GoogleA
           </div>
         )}
 
-        {step === 4 && (
+        {at === "review" && (
           <div className="space-y-3">
             <dl className="grid grid-cols-[10rem_1fr] gap-x-3 gap-y-1.5 rounded-xl border border-line bg-surface-muted p-4">
               <dt className="text-slate-550">Campaign</dt>
-              <dd className="text-ink">{campaignName} (Search, Google Search only, paused)</dd>
-              <dt className="text-slate-550">Daily budget</dt>
-              <dd className="text-ink">
-                {dailyNum > 0 ? money(dailyNum, accountCurrency) : "—"} · Maximize clicks{maxCpc ? `, max CPC ${money(Number(maxCpc), accountCurrency)}` : ""}
-              </dd>
-              <dt className="text-slate-550">Schedule</dt>
-              <dd className="text-ink">
-                {startDate || `${today} (today)`} → {endDate || "—"}
-              </dd>
-              <dt className="text-slate-550">Total possible spend</dt>
-              <dd className="font-semibold text-ink">{total ? `${money(total.total, accountCurrency)} (${money(dailyNum, accountCurrency)} × ${total.days} ${total.days === 1 ? "day" : "days"})` : "—"}</dd>
-              <dt className="text-slate-550">Locations</dt>
-              <dd className="text-ink">{places.map((p) => p.name).join(", ")}</dd>
-              <dt className="text-slate-550">Languages</dt>
-              <dd className="text-ink">{languages.map(langLabel).join(", ")}</dd>
+              {campaign ? (
+                <>
+                  <dd className="text-ink">
+                    {campaign.name} ({campaignRunning ? "running" : "paused"}, ends {campaign.endDate})
+                  </dd>
+                  <dt className="text-slate-550">Daily budget</dt>
+                  <dd className="text-ink">{campaign.dailyBudget === null ? "—" : money(campaign.dailyBudget, accountCurrency)} · the campaign's, shared by all its ad groups</dd>
+                  <dt className="text-slate-550">Ad group</dt>
+                  <dd className="text-ink">{adGroupName} (paused)</dd>
+                </>
+              ) : (
+                <>
+                  <dd className="text-ink">{campaignName} (Search, Google Search only, paused)</dd>
+                  <dt className="text-slate-550">Daily budget</dt>
+                  <dd className="text-ink">
+                    {dailyNum > 0 ? money(dailyNum, accountCurrency) : "—"} · Maximize clicks{maxCpc ? `, max CPC ${money(Number(maxCpc), accountCurrency)}` : ""}
+                  </dd>
+                  <dt className="text-slate-550">Schedule</dt>
+                  <dd className="text-ink">
+                    {startDate || `${today} (today)`} → {endDate || "—"}
+                  </dd>
+                  <dt className="text-slate-550">Total possible spend</dt>
+                  <dd className="font-semibold text-ink">{total ? `${money(total.total, accountCurrency)} (${money(dailyNum, accountCurrency)} × ${total.days} ${total.days === 1 ? "day" : "days"})` : "—"}</dd>
+                  <dt className="text-slate-550">Locations</dt>
+                  <dd className="text-ink">{places.map((p) => p.name).join(", ")}</dd>
+                  <dt className="text-slate-550">Languages</dt>
+                  <dd className="text-ink">{languages.map(langLabel).join(", ")}</dd>
+                </>
+              )}
               <dt className="text-slate-550">Keywords</dt>
               <dd className="text-ink">
                 {keywords.length} ({matchType.toLowerCase()} match){negatives.length ? ` · ${negatives.length} negative` : ""}
@@ -379,26 +415,33 @@ export function GoogleAdsWizard({ config, currency, onClose }: { config: GoogleA
               </ul>
             )}
 
+            {campaignRunning && !published && (
+              <p className="rounded-lg border border-warn bg-warn-soft px-3 py-2 text-ink" role="alert">
+                <strong>This campaign is already running.</strong> Once published, the new ad group can start spending immediately. “Create paused” spends nothing.
+              </p>
+            )}
+
             {created ? (
               <div className="rounded-lg border border-line px-3 py-2" role="status">
-                <div className="font-semibold text-ink">{published ? "Published" : "Created — paused, nothing is spending"}</div>
+                <div className="font-semibold text-ink">
+                  {!published ? "Created — paused, nothing is spending" : published.campaignRunning ? "Published — the campaign is running" : "Published — the campaign is still paused"}
+                </div>
                 <div className="font-mono text-xs text-slate-550">
                   campaign {created.campaignId} · ad group {created.adGroupId} · ad {created.adId}
                 </div>
-                {published && <div className="mt-1 text-slate-550">Google reviews the ad before it serves; see the Ads section.</div>}
+                {published && (
+                  <div className="mt-1 text-slate-550">
+                    {published.campaignRunning ? "" : "Nothing spends until you press Resume on the campaign. "}Google reviews the ad before it serves; see the Ads section.
+                  </div>
+                )}
               </div>
             ) : (
-              <p className="text-slate-550">“Create paused” makes the campaign, ad group, ad and keywords, all paused: nothing spends. You can publish later from the Ads section.</p>
+              <p className="text-slate-550">
+                “Create paused” makes the {campaign ? "" : "campaign, "}ad group, ad and keywords, all paused: nothing spends. You can publish later from the Ads section.
+              </p>
             )}
 
-            {!published && (
-              <label className="flex items-start gap-2 rounded-lg border border-line px-3 py-2">
-                <input type="checkbox" className="mt-0.5" checked={confirmSpend} onChange={(e) => setConfirmSpend(e.target.checked)} />
-                <span>
-                  <strong>I understand this will start spending.</strong> Publishing turns on the ad, its ad group and the campaign.
-                </span>
-              </label>
-            )}
+            {!published && !campaignRunning && <p className="text-slate-550">Publishing turns on the ad and its ad group. The campaign stays paused: nothing spends until you press Resume on it.</p>}
 
             {build.error ? <ErrorNote error={build.error} /> : null}
             {publish.error ? <ErrorNote error={publish.error} /> : null}
@@ -406,7 +449,7 @@ export function GoogleAdsWizard({ config, currency, onClose }: { config: GoogleA
         )}
       </div>
 
-      {step < 4 && problems[step] && <p className="mt-3 text-sm text-slate-550">{problems[step]}</p>}
+      {problems[step] && <p className="mt-3 text-sm text-slate-550">{problems[step]}</p>}
 
       <div className="mt-5 flex flex-wrap justify-end gap-2">
         {published ? (
@@ -418,7 +461,7 @@ export function GoogleAdsWizard({ config, currency, onClose }: { config: GoogleA
             <button type="button" className="btn-ghost" onClick={step === 0 ? onClose : () => setStep(step - 1)} disabled={busy}>
               {step === 0 ? "Cancel" : "Back"}
             </button>
-            {step < 4 ? (
+            {at !== "review" ? (
               <button type="button" className="btn-primary" onClick={() => setStep(step + 1)} disabled={!canNext}>
                 Next
               </button>
@@ -426,11 +469,11 @@ export function GoogleAdsWizard({ config, currency, onClose }: { config: GoogleA
               <>
                 {!created && (
                   <button type="button" className="btn-ghost" onClick={() => build.mutate()} disabled={!allValid || busy}>
-                    {build.isPending && !confirmSpend ? "Creating…" : "Create paused"}
+                    {build.isPending ? "Creating…" : "Create paused"}
                   </button>
                 )}
-                <button type="button" className="btn-primary" onClick={() => void createAndPublish()} disabled={(!created && !allValid) || !confirmSpend || busy}>
-                  {busy && confirmSpend ? "Publishing…" : created ? "Publish" : "Create and publish"}
+                <button type="button" className="btn-primary" onClick={() => void createAndPublish()} disabled={(!created && !allValid) || busy}>
+                  {publish.isPending ? "Publishing…" : created ? "Publish" : "Create and publish"}
                 </button>
               </>
             )}

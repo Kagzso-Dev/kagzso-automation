@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { api } from "./api";
+import { api, ApiError } from "./api";
 
 // The "Google Ads" page (Search campaigns; ENABLE_AUTOMATION + ENABLE_GOOGLE_ADS, admins only). The switch is read from
 // GET /api/automation/google-ads/config: 404 (flag off) or 403 (not an admin) = off — then there is no menu item and
@@ -51,8 +51,9 @@ export interface GoogleCampaign {
   name: string;
   status: string;
   state: "active" | "paused" | "ended" | "other";
-  channel: string | null;
-  bidding: string | null;
+  /** Read from the bidding type; "Other" when that doesn't say. */
+  objective: string;
+  network: string | null;
   dailyBudget: number | null;
   currency: string | null;
   endDate: string | null;
@@ -62,6 +63,15 @@ export interface GoogleCampaign {
   conversions: number | null;
   canPause: boolean;
   canResume: boolean;
+  /** Why "Add ad group" is off for this campaign; null = it can be used. */
+  addAdGroupBlocked: string | null;
+}
+
+export interface GoogleCampaignList {
+  campaigns: GoogleCampaign[];
+  metricsError: string | null;
+  currency: string | null;
+  account: { name: string | null; currency: string | null; status: string | null };
 }
 
 export interface GoogleBuildResult {
@@ -74,6 +84,9 @@ export interface GoogleBuildResult {
   startDate: string;
   endDate: string;
 }
+
+/** The server refused to publish because the campaign is running and nobody confirmed that it can spend at once. */
+export const isCampaignRunning = (e: unknown) => e instanceof ApiError && (e.details as { campaignRunning?: unknown } | undefined)?.campaignRunning === true;
 
 export type GoogleAdLogStatus = "in_progress" | "created_paused" | "failed" | "published" | "publish_failed";
 export type GoogleReviewState = "in_review" | "active" | "limited" | "rejected" | "paused" | "archived" | "unknown";
@@ -98,7 +111,7 @@ export interface GoogleAdsListItem {
   createdAt: string;
   publishedAt: string | null;
   publishedByEmail: string | null;
-  live: { adStatus: string | null; approvalStatus: string | null; reviewStatus: string | null; reviewState: GoogleReviewState; feedback: string[] } | null;
+  live: { adStatus: string | null; approvalStatus: string | null; reviewStatus: string | null; campaignStatus: string | null; reviewState: GoogleReviewState; feedback: string[] } | null;
 }
 
 export interface GoogleAdsList {

@@ -15,12 +15,29 @@
 //   create         POST /{v}/customers/{cid}/googleAds:mutate            ONE atomic request (validateOnly first):
 //                  budget → campaign (PAUSED, Search, Maximize clicks, end date) → locations / languages / negative
 //                  keywords → ad group (PAUSED) → responsive search ad (PAUSED) → keywords
-//   publish        POST …googleAds:mutate                                ad + ad group + campaign ENABLED, atomically
+//   add ad group   POST …googleAds:mutate                                the same for one ad group in a campaign that
+//                  exists (validateOnly first): ad group + ad PAUSED, keywords. The campaign is not touched
+//   publish        POST …googleAds:mutate                                ad + ad group ENABLED, atomically; NEVER the
+//                  campaign (only Resume turns a campaign on)
 //   pause/resume   POST …googleAds:mutate                                campaign status (update mask "status")
 //   review         POST …googleAds:search                                ad_group_ad.policy_summary
 
 import { googleAdsSecrets, googleAdsSettings, isGoogleAdsCredentialSettingsEnabled } from "../../config/googleAds.js";
-import { endDateTime, fromMicros, startDateTime, toMicros, type GoogleBuildInput } from "../../domain/automation/googleAdsRules.js";
+import {
+  adGroupBlock,
+  campaignStateOf,
+  endDateOf,
+  endDateTime,
+  fromMicros,
+  networkOf,
+  objectiveOf,
+  startDateTime,
+  toMicros,
+  type GoogleAdGroupInput,
+  type GoogleBuildInput,
+  type GoogleCampaignState,
+} from "../../domain/automation/googleAdsRules.js";
+import { todayIn } from "../../domain/automation/googleAdsInsightsRules.js";
 import { AppError } from "../../http/errors.js";
 import { logger } from "../../logger.js";
 import { redactSecrets } from "./upstream.js";
@@ -50,6 +67,8 @@ export function redactGoogle(text: string): string {
   for (const s of extra) out = out.split(s).join("[redacted]");
   return out.replace(/ya29\.[A-Za-z0-9._-]+/g, "[redacted]").replace(/1\/\/[A-Za-z0-9._-]{20,}/g, "[redacted]");
 }
+/** Google puts account numbers (1234567890 or 123-456-7890) into some messages: not for the page or the log table. */
+const hideAccountIds = (s: string) => s.replace(/\b\d{3}-?\d{3}-?\d{4}\b/g, "[account]");
 const clip = (s: string, n = 300) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
 async function timed(url: string, init: RequestInit): Promise<Response> {
@@ -109,7 +128,7 @@ export async function accessToken(): Promise<string> {
 
 /** Google's error body → an AppError with what to do. Exported for tests. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function toGoogleError(status: number, body: any, customerId?: string): AppError {
+export function toGoogleError(status: number, body: any): AppError {
   const err = body?.error ?? {};
   const details: unknown[] = Array.isArray(err.details) ? err.details : [];
   const failure = details.find((d) => Array.isArray((d as { errors?: unknown })?.errors)) as { errors: any[]; requestId?: string } | undefined;
@@ -119,7 +138,7 @@ export function toGoogleError(status: number, body: any, customerId?: string): A
     ? first.location.fieldPathElements.map((e: { fieldName?: string }) => e?.fieldName).filter(Boolean).join(".")
     : "";
   const raw = String(first?.message ?? err.message ?? "").trim();
-  const detail = raw ? clip(redactGoogle(raw)) + (fieldPath ? ` (field: ${fieldPath})` : "") : "";
+  const detail = raw ? clip(hideAccountIds(redactGoogle(raw))) + (fieldPath ? ` (field: ${fieldPath})` : "") : "";
   logger.warn({ platform: "google", status, errorKind: kind, errorValue: value, requestId: failure?.requestId }, "google ads error");
 
   if (status === 429 || kind === "quotaError") return new AppError(429, "Google Ads rate limit reached — try again in a minute.", "rate_limited", { retryAfterSec: 60 });
@@ -142,11 +161,11 @@ export function toGoogleError(status: number, body: any, customerId?: string): A
     if (value === "USER_PERMISSION_DENIED")
       return new AppError(
         502,
-        `The Google user behind the refresh token has no access to account ${customerId ?? ""}. If access goes through a manager account, set GOOGLE_ADS_LOGIN_CUSTOMER_ID to it.`.replace("  ", " "),
+        "The connected Google user has no access to this Google Ads account. If access goes through a manager account, set GOOGLE_ADS_LOGIN_CUSTOMER_ID to it.",
         "permission_denied",
       );
     if (value === "CUSTOMER_NOT_ENABLED") return new AppError(409, "The Google Ads account isn't enabled (not set up, or cancelled). Fix it in Google Ads first.", "account_not_enabled");
-    return new AppError(502, `Google Ads refused: the developer token or user isn't allowed to do this${value ? ` (${value})` : ""}.${detail ? ` ${detail}` : ""}`, "permission_denied");
+    return new AppError(502, `Google Ads refused: the developer token or user isn't allowed to do this${value ? ` (${value})` : ""}.`, "permission_denied");
   }
   if (kind === "policyFindingError" || kind === "policyViolationError")
     return new AppError(400, `Google's ad policies flagged this ad${detail ? `: ${detail}` : "."} Change the text, keywords or final URL and try again.`, "policy");
@@ -172,12 +191,25 @@ async function gads(path: string, init: { method?: "GET" | "POST"; json?: unknow
   if (init.json !== undefined) headers["Content-Type"] = "application/json";
   const res = await timed(`${API}/${c.apiVersion}/${path}`, { method: init.method ?? "GET", headers, body: init.json === undefined ? undefined : JSON.stringify(init.json) });
   const body = await readJson(res);
-  if (!res.ok) throw toGoogleError(res.status, body, c.customerId);
+  if (!res.ok) throw toGoogleError(res.status, body);
   return body;
 }
 
-/** GAQL search, all pages (up to 10). */
+/**
+ * GAQL search, all pages (up to 10). When Google refuses a query, the person reading the page can't fix it, so they get
+ * one plain sentence; Google's error kind and request id are in the log (toGoogleError).
+ */
 export async function search(query: string): Promise<any[]> {
+  try {
+    return await searchPages(query);
+  } catch (err) {
+    if (err instanceof AppError && err.code === "upstream_rejected")
+      throw new AppError(400, "Google Ads couldn't answer this request. Try again; if it keeps happening, the app's Google Ads connection needs an update.", "upstream_rejected");
+    throw err;
+  }
+}
+
+async function searchPages(query: string): Promise<any[]> {
   const c = creds();
   const out: any[] = [];
   let pageToken: string | undefined;
@@ -239,11 +271,14 @@ export interface GoogleCampaign {
   id: string;
   name: string;
   status: string;
-  state: "active" | "paused" | "ended" | "other";
-  channel: string | null;
-  bidding: string | null;
+  state: GoogleCampaignState;
+  /** From the bidding type ("Other" when it can't be told). */
+  objective: string;
+  /** "Google Search", "Google Search + Search partners", "Performance Max"… null = unknown. */
+  network: string | null;
   dailyBudget: number | null;
   currency: string | null;
+  /** YYYY-MM-DD in the account's time zone; null = runs forever. */
   endDate: string | null;
   spend: number | null;
   impressions: number | null;
@@ -251,35 +286,54 @@ export interface GoogleCampaign {
   conversions: number | null;
   canPause: boolean;
   canResume: boolean;
+  /** Why "Add ad group" is off for this campaign; null = it can be used. */
+  addAdGroupBlocked: string | null;
 }
 
-export async function listCampaigns(): Promise<{ campaigns: GoogleCampaign[]; metricsError: string | null; currency: string | null }> {
-  const [account, rows] = await Promise.all([
-    getAccount(),
-    search(
-      "SELECT campaign.id, campaign.name, campaign.status, campaign.advertising_channel_type, campaign.bidding_strategy_type, campaign.end_date_time, campaign_budget.amount_micros FROM campaign WHERE campaign.status != 'REMOVED' ORDER BY campaign.id DESC LIMIT 200",
-    ),
-  ]);
-  const campaigns: GoogleCampaign[] = rows.map((r) => {
-    const status = str(r?.campaign?.status) ?? "";
-    return {
-      id: str(r?.campaign?.id) ?? "",
-      name: str(r?.campaign?.name) ?? "(no name)",
-      status,
-      state: status === "ENABLED" ? "active" : status === "PAUSED" ? "paused" : status === "REMOVED" ? "ended" : "other",
-      channel: str(r?.campaign?.advertisingChannelType),
-      bidding: str(r?.campaign?.biddingStrategyType),
-      dailyBudget: fromMicros(r?.campaignBudget?.amountMicros),
-      currency: account.currency,
-      endDate: str(r?.campaign?.endDateTime)?.slice(0, 10) ?? null,
-      spend: null,
-      impressions: null,
-      clicks: null,
-      conversions: null,
-      canPause: status === "ENABLED",
-      canResume: status === "PAUSED",
-    };
-  });
+const CAMPAIGN_SELECT =
+  "SELECT campaign.id, campaign.name, campaign.status, campaign.advertising_channel_type, campaign.bidding_strategy_type, campaign.network_settings.target_google_search, campaign.network_settings.target_search_network, campaign.network_settings.target_content_network, campaign.end_date_time, campaign_budget.amount_micros FROM campaign";
+
+function campaignOf(r: any, account: GoogleAccount): GoogleCampaign {
+  const status = str(r?.campaign?.status) ?? "";
+  const channel = str(r?.campaign?.advertisingChannelType);
+  const endDate = endDateOf(r?.campaign?.endDateTime);
+  const state = campaignStateOf(status, endDate, todayIn(account.timeZone));
+  return {
+    id: str(r?.campaign?.id) ?? "",
+    name: str(r?.campaign?.name) ?? "(no name)",
+    status,
+    state,
+    objective: objectiveOf(str(r?.campaign?.biddingStrategyType)),
+    network: networkOf(channel, r?.campaign?.networkSettings),
+    dailyBudget: fromMicros(r?.campaignBudget?.amountMicros),
+    currency: account.currency,
+    endDate,
+    spend: null,
+    impressions: null,
+    clicks: null,
+    conversions: null,
+    canPause: state === "active",
+    canResume: state === "paused",
+    addAdGroupBlocked: adGroupBlock({ channel, state, endDate }),
+  };
+}
+
+/** One campaign as Google has it right now (null = not in this account). */
+export async function getCampaign(campaignId: string, account: GoogleAccount): Promise<GoogleCampaign | null> {
+  const rows = await search(`${CAMPAIGN_SELECT} WHERE campaign.id = ${campaignId}`);
+  return rows[0] ? campaignOf(rows[0], account) : null;
+}
+
+export interface CampaignList {
+  campaigns: GoogleCampaign[];
+  metricsError: string | null;
+  currency: string | null;
+  account: { name: string | null; currency: string | null; status: string | null };
+}
+
+export async function listCampaigns(): Promise<CampaignList> {
+  const [account, rows] = await Promise.all([getAccount(), search(`${CAMPAIGN_SELECT} WHERE campaign.status != 'REMOVED' ORDER BY campaign.id DESC LIMIT 200`)]);
+  const campaigns = rows.map((r) => campaignOf(r, account));
   let metricsError: string | null = null;
   try {
     const m = await search(
@@ -297,7 +351,7 @@ export async function listCampaigns(): Promise<{ campaigns: GoogleCampaign[]; me
     if (err instanceof AppError && err.code === "rate_limited") throw err;
     metricsError = err instanceof AppError ? err.message : "Spend and results couldn't be loaded.";
   }
-  return { campaigns, metricsError, currency: account.currency };
+  return { campaigns, metricsError, currency: account.currency, account: { name: account.name, currency: account.currency, status: account.status } };
 }
 
 export async function setCampaignStatus(campaignId: string, status: "PAUSED" | "ENABLED"): Promise<void> {
@@ -323,12 +377,48 @@ export async function suggestLocations(query: string): Promise<Array<{ resourceN
 
 /* ------------------------------------------------------------------ create (one atomic request) */
 
+const NEW_AD_GROUP = "adGroups/-3";
+
+/** One ad group with its responsive search ad and keywords: ad group and ad PAUSED. */
+function adGroupOperations(input: GoogleAdGroupInput, cu: string, campaign: string): unknown[] {
+  const adGroup = `${cu}/${NEW_AD_GROUP}`;
+  return [
+    { adGroupOperation: { create: { resourceName: adGroup, campaign, name: input.adGroupName, status: "PAUSED", type: "SEARCH_STANDARD" } } },
+    {
+      adGroupAdOperation: {
+        create: {
+          adGroup,
+          status: "PAUSED",
+          ad: {
+            finalUrls: [input.ad.finalUrl],
+            responsiveSearchAd: {
+              headlines: input.ad.headlines.map((text) => ({ text })),
+              descriptions: input.ad.descriptions.map((text) => ({ text })),
+              ...(input.ad.path1 ? { path1: input.ad.path1 } : {}),
+              ...(input.ad.path2 ? { path2: input.ad.path2 } : {}),
+            },
+          },
+        },
+      },
+    },
+    ...input.keywords.map((k) => ({ adGroupCriterionOperation: { create: { adGroup, status: "ENABLED", keyword: { text: k.text, matchType: k.matchType } } } })),
+  ];
+}
+
+/** "Add ad group": the operations for a campaign that exists. Negative keywords count for this ad group only. */
+export function buildAdGroupOperations(input: GoogleAdGroupInput, customerId: string, campaignId: string): unknown[] {
+  const cu = `customers/${customerId}`;
+  return [
+    ...adGroupOperations(input, cu, `${cu}/campaigns/${campaignId}`),
+    ...input.negativeKeywords.map((k) => ({ adGroupCriterionOperation: { create: { adGroup: `${cu}/${NEW_AD_GROUP}`, negative: true, keyword: { text: k.text, matchType: k.matchType } } } })),
+  ];
+}
+
 /** Every operation of a new Search campaign, with temporary ids (-1 budget, -2 campaign, -3 ad group). */
 export function buildOperations(input: GoogleBuildInput, customerId: string, startDate: string) {
   const cu = `customers/${customerId}`;
   const budget = `${cu}/campaignBudgets/-1`;
   const campaign = `${cu}/campaigns/-2`;
-  const adGroup = `${cu}/adGroups/-3`;
   const c = input.campaign;
   const ops: unknown[] = [
     { campaignBudgetOperation: { create: { resourceName: budget, name: `${c.name} · budget · ${Date.now()}`, amountMicros: toMicros(c.dailyBudget), deliveryMethod: "STANDARD", explicitlyShared: false } } },
@@ -351,25 +441,7 @@ export function buildOperations(input: GoogleBuildInput, customerId: string, sta
     ...c.locations.map((geo) => ({ campaignCriterionOperation: { create: { campaign, location: { geoTargetConstant: geo } } } })),
     ...c.languages.map((lang) => ({ campaignCriterionOperation: { create: { campaign, language: { languageConstant: lang } } } })),
     ...input.negativeKeywords.map((k) => ({ campaignCriterionOperation: { create: { campaign, negative: true, keyword: { text: k.text, matchType: k.matchType } } } })),
-    { adGroupOperation: { create: { resourceName: adGroup, campaign, name: input.adGroupName, status: "PAUSED", type: "SEARCH_STANDARD" } } },
-    {
-      adGroupAdOperation: {
-        create: {
-          adGroup,
-          status: "PAUSED",
-          ad: {
-            finalUrls: [input.ad.finalUrl],
-            responsiveSearchAd: {
-              headlines: input.ad.headlines.map((text) => ({ text })),
-              descriptions: input.ad.descriptions.map((text) => ({ text })),
-              ...(input.ad.path1 ? { path1: input.ad.path1 } : {}),
-              ...(input.ad.path2 ? { path2: input.ad.path2 } : {}),
-            },
-          },
-        },
-      },
-    },
-    ...input.keywords.map((k) => ({ adGroupCriterionOperation: { create: { adGroup, status: "ENABLED", keyword: { text: k.text, matchType: k.matchType } } } })),
+    ...adGroupOperations(input, cu, campaign),
   ];
   return ops;
 }
@@ -381,10 +453,19 @@ export interface CreatedIds {
   adId: string | null;
 }
 
+type OnStep = (s: "check" | "create") => void;
+
+export async function createSearchCampaign(input: GoogleBuildInput, startDate: string, step: OnStep): Promise<CreatedIds> {
+  return checkThenCreate(buildOperations(input, creds().customerId, startDate), step);
+}
+
+/** "Add ad group" to a campaign that exists (the caller has checked it). Budget id: none is made. */
+export async function createAdGroup(input: GoogleAdGroupInput, campaignId: string, step: OnStep): Promise<CreatedIds> {
+  return { ...(await checkThenCreate(buildAdGroupOperations(input, creds().customerId, campaignId), step)), campaignId };
+}
+
 /** Checks (validateOnly), then creates everything in one atomic request: all of it exists afterwards, or none. */
-export async function createSearchCampaign(input: GoogleBuildInput, startDate: string, step: (s: "check" | "create") => void): Promise<CreatedIds> {
-  const c = creds();
-  const ops = buildOperations(input, c.customerId, startDate);
+async function checkThenCreate(ops: unknown[], step: OnStep): Promise<CreatedIds> {
   step("check");
   await mutate(ops, true);
   step("create");
@@ -399,13 +480,12 @@ export async function createSearchCampaign(input: GoogleBuildInput, startDate: s
   };
 }
 
-/** Turns on the ad, its ad group and its campaign — one atomic request: all three, or nothing. */
-export async function publish(ids: { campaignId: string; adGroupId: string; adId: string }): Promise<void> {
+/** Turns on the ad and its ad group — one atomic request: both, or nothing. NEVER the campaign: only Resume does that. */
+export async function publish(ids: { adGroupId: string; adId: string }): Promise<void> {
   const cu = `customers/${creds().customerId}`;
   await mutate([
     { adGroupAdOperation: { update: { resourceName: `${cu}/adGroupAds/${ids.adGroupId}~${ids.adId}`, status: "ENABLED" }, updateMask: "status" } },
     { adGroupOperation: { update: { resourceName: `${cu}/adGroups/${ids.adGroupId}`, status: "ENABLED" }, updateMask: "status" } },
-    { campaignOperation: { update: { resourceName: `${cu}/campaigns/${ids.campaignId}`, status: "ENABLED" }, updateMask: "status" } },
   ]);
 }
 
@@ -509,7 +589,7 @@ export async function readiness(force = false): Promise<GoogleReadiness> {
             message: "This is a manager account, which can't hold campaigns. Set GOOGLE_ADS_CUSTOMER_ID to the advertising account and GOOGLE_ADS_LOGIN_CUSTOMER_ID to this manager.",
           }
         : a.status === "ENABLED"
-          ? { id: "account", label: "Google Ads account", state: "ok", message: `${a.name ?? a.id} (${a.currency ?? "?"}, ${a.timeZone ?? "time zone ?"})${a.testAccount ? " · test account" : ""}` }
+          ? { id: "account", label: "Google Ads account", state: "ok", message: `${a.name ?? "Unnamed account"} (${a.currency ?? "?"}, ${a.timeZone ?? "time zone ?"})${a.testAccount ? " · test account" : ""}` }
           : { id: "account", label: "Google Ads account", state: "fail", message: `The account isn't enabled (status ${a.status ?? "unknown"}). Fix it in Google Ads first.` },
     );
   }
@@ -534,7 +614,7 @@ export async function readiness(force = false): Promise<GoogleReadiness> {
       direct
         ? { id: "access", label: "Access", state: "ok", message: "The Google user has direct access to the account" }
         : s.loginCustomerId
-          ? { id: "access", label: "Access", state: "ok", message: `Through manager account ${s.loginCustomerId}` }
+          ? { id: "access", label: "Access", state: "ok", message: "Through the manager account" }
           : { id: "access", label: "Access", state: "warn", message: "The Google user isn't listed on this account directly. If requests fail, set GOOGLE_ADS_LOGIN_CUSTOMER_ID to the manager account." },
     );
   } else {
