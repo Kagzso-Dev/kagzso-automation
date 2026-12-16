@@ -8,6 +8,7 @@ and whenever the saved settings can't be read - every call uses the .env provide
   that are enabled and have a key are used; a key is the one saved on the page (encrypted, see
   provider_secrets) or, for the provider .env already uses, the .env key. No usable provider = the
   .env LLM. LLM_PAGE_ONLY (off by default): only keys and models set on the page, and never the .env LLM while live.
+  LLM_SINGLE_PROVIDER (off by default): one LLM on at a time, no fallback provider.
 * STT (Sarvam Saaras) and TTS (Sarvam Bulbul) are chosen independently of the LLM. Enabled = use
   these model / key / speaker settings instead of .env; the .env speech setup stays the fallback.
   Groq has no speech-to-text integration here, so none is offered.
@@ -177,10 +178,18 @@ def llm_order(rows: Dict[str, AiProviderSetting]) -> List[str]:
     return sorted(LLM_IDS, key=prio)
 
 
-def usable_llm(rows: Dict[str, AiProviderSetting], cfg: Settings) -> List[str]:
+def ready_llm(rows: Dict[str, AiProviderSetting], cfg: Settings) -> List[str]:
+    """Every LLM that is on and could answer, in the admin's order."""
+    need_model = cfg.LLM_PAGE_ONLY or cfg.LLM_SINGLE_PROVIDER
     return [pid for pid in llm_order(rows) if rows.get(pid) is not None and rows[pid].enabled
             and key_for(rows[pid], pid, cfg)[0]
-            and (not cfg.LLM_PAGE_ONLY or rows[pid].model or default_model(pid, cfg))]
+            and (not need_model or rows[pid].model or default_model(pid, cfg))]
+
+
+def usable_llm(rows: Dict[str, AiProviderSetting], cfg: Settings) -> List[str]:
+    """The LLMs live calls use, in order. LLM_SINGLE_PROVIDER: the first only, even if more were left on."""
+    ready = ready_llm(rows, cfg)
+    return ready[:1] if cfg.LLM_SINGLE_PROVIDER else ready
 
 
 NO_PAGE_LLM = "No language model on the AI Providers page is enabled with a saved key and a model"
@@ -248,6 +257,10 @@ async def settings_view(db: AsyncSession, cfg: Settings = default_settings) -> D
                                               else "'Use for live calls' can't be switched on until one is."))
     elif not usable:
         warnings.append(f"No LLM provider is enabled with a key: live calls use the server's .env LLM ({env_llm}).")
+    unused = [pid for pid in ready_llm(rows, cfg) if pid not in usable]
+    if unused:  # more than one was on when LLM_SINGLE_PROVIDER was switched on
+        warnings.append(f"Only one language model is used at a time: {CATALOG[usable[0]].label}. Also on but not used: "
+                        f"{', '.join(CATALOG[pid].label for pid in unused)}. Switch off the ones you don't want.")
     secrets_problem = secrets.ready(cfg)
     if secrets_problem:
         warnings.append(f"API keys can't be saved: {secrets_problem}. Add it to this voice backend's .env and restart it.")
@@ -259,6 +272,7 @@ async def settings_view(db: AsyncSession, cfg: Settings = default_settings) -> D
         "language": cfg.call_language, "live": live,
         "secrets_ready": secrets_problem is None,
         "env_llm": env_llm, "env_llm_chain": env_llm_chain(cfg), "llm_page_only": cfg.LLM_PAGE_ONLY,
+        "llm_single": cfg.LLM_SINGLE_PROVIDER,
         "llm_order": llm_order(rows), "usable_llm": usable,
         "providers": [_view(pid, rows.get(pid), cfg) for pid in CATALOG],
         "stt_providers": ["sarvam_stt"],  # Groq speech-to-text is not integrated in this project
@@ -315,6 +329,22 @@ def _validate_key(key: str) -> str:
     return key
 
 
+def _switch_to(pid: str, row: AiProviderSetting, others: List[str], rows: Dict[str, AiProviderSetting],
+               confirmed: bool, cfg: Settings) -> None:
+    """LLM_SINGLE_PROVIDER: pid was switched on, so the others go off (their keys and models stay saved)."""
+    label, names = CATALOG[pid].label, ", ".join(CATALOG[o].label for o in others)
+    if not (key_for(row, pid, cfg)[0] and (row.model or default_model(pid, cfg))):
+        raise ProviderSettingsError(
+            400, f"Save a key and a model for {label} first. Only one language model can be on at a time, so "
+                 f"switching it on now would switch off {names}.", "not_ready")
+    if not confirmed:
+        raise ProviderSettingsError(
+            409, f"Only one language model can be on at a time. Switching on {label} switches off {names} (saved keys "
+                 f"and models are kept). New live calls then have no backup if {label} fails.", "switches_off_others")
+    for other in others:
+        rows[other].enabled, rows[other].updated_at = False, utcnow()
+
+
 async def update_provider(db: AsyncSession, pid: str, change: Dict[str, Any], actor: Optional[str],
                           cfg: Settings = default_settings) -> Dict[str, Any]:
     spec = CATALOG.get(pid)
@@ -356,6 +386,11 @@ async def update_provider(db: AsyncSession, pid: str, change: Dict[str, Any], ac
 
     if change.get("enabled") is not None and bool(change["enabled"]) != bool(row.enabled):
         row.enabled, fields = bool(change["enabled"]), fields + ["enabled"]
+        if cfg.LLM_SINGLE_PROVIDER and spec.kind == "llm" and row.enabled:
+            others = [o for o in llm_order(rows) if o != pid and rows.get(o) is not None and rows[o].enabled]
+            if others:
+                _switch_to(pid, row, others, rows, bool(change.get("confirm")), cfg)
+                detail["switched_off"] = others
 
     if spec.kind == "llm":
         sel = await db.get(AiProviderSelection, 1)

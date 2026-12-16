@@ -566,6 +566,9 @@ class Settings(BaseSettings):
     # keys are never used; with no usable row a new call is refused instead. "Use for live calls" off = .env, as
     # always. Temperature, timeouts and token limits stay in .env (the page has no such fields). false = as before.
     LLM_PAGE_ONLY: bool = False
+    # true = the AI Providers page has one language model on at a time: switching one on switches the others off
+    # (after a confirmation), and live calls use that one only, with no fallback provider. false = as before.
+    LLM_SINGLE_PROVIDER: bool = False
 
     # --- What the LLM is sent ---
     # The customer's phone number is telephony data only: never put into the prompt sent to any LLM

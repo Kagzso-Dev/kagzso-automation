@@ -40,6 +40,8 @@ export interface AiProviderSettingsView {
   env_llm_chain?: string[];
   /** LLM_PAGE_ONLY on that voice backend: .env's language model is never used while `live` is on. */
   llm_page_only?: boolean;
+  /** LLM_SINGLE_PROVIDER on that voice backend: one language model on at a time, no fallback provider. */
+  llm_single?: boolean;
   llm_order: AiLlmProviderId[];
   usable_llm: AiLlmProviderId[];
   providers: AiProviderView[];

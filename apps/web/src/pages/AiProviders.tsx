@@ -158,14 +158,15 @@ function LanguageProviders({ language }: { language: AiCallLanguage }) {
       </section>
 
       <section className="space-y-3">
-        <h2 className="settings-heading">Language model (in fallback order)</h2>
+        <h2 className="settings-heading">Language model ({view.llm_single ? "one at a time" : "in fallback order"})</h2>
         <p className="text-sm text-slate-550">
-          The first enabled provider with a key answers. If it fails before saying anything (bad key, rate limit, timeout),
-          the next one answers the same words — never after it has started speaking.
+          {view.llm_single
+            ? "Only one provider can be on. Switching one on switches the others off; their saved keys and models are kept. There is no backup provider if it fails during a call."
+            : "The first enabled provider with a key answers. If it fails before saying anything (bad key, rate limit, timeout), the next one answers the same words — never after it has started speaking."}
         </p>
         {llm.map((p, i) => (
           <ProviderCard key={p.id} language={language} provider={p} view={view}
-            order={{ index: i, count: llm.length, move, busy: selection.isPending }} />
+            order={view.llm_single ? undefined : { index: i, count: llm.length, move, busy: selection.isPending }} />
         ))}
       </section>
 
@@ -266,8 +267,9 @@ function ProviderCard({
       confirmText: "Disable",
       tone: "danger",
     }))) return;
-    // The backend still asks once more (409) when this would leave no usable language model.
-    await send({ enabled: on }, `Disable ${p.label}?`);
+    // The backend still asks once more (409) when this would leave no usable language model, or when
+    // switching this one on switches the others off (LLM_SINGLE_PROVIDER).
+    await send({ enabled: on }, on ? `Switch to ${p.label}?` : `Disable ${p.label}?`);
   };
 
   const runTest = async () => {

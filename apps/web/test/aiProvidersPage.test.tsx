@@ -180,3 +180,56 @@ describe("LLM_PAGE_ONLY with no usable language model", () => {
     expect((await screen.findByText(warning)).className).toContain("bg-warn-soft");
   });
 });
+
+describe("LLM_SINGLE_PROVIDER: one language model at a time", () => {
+  const one = () => view({ llm_single: true, usable_llm: ["groq_llm"] }, [
+    provider("groq_llm", { enabled: true, key_configured: true, key_source: "saved", status: "configured", priority: 1 }),
+    provider("sarvam_llm", { key_configured: true, key_source: "saved", priority: 2 }),
+    provider("anthropic_llm", { priority: 3 }), provider("sarvam_stt"), provider("sarvam_tts"),
+  ]);
+  const message = "Only one language model can be on at a time. Switching on Sarvam AI switches off Groq.";
+
+  it("asks before switching; Cancel changes nothing, Continue confirms", async () => {
+    current = one();
+    await page();
+    putAnswers = [json({ error: message, code: "switches_off_others" }, 409)];
+    toggle("Sarvam AI");
+    expect((await dialog()).textContent).toMatch(/Switch to Sarvam AI\?.*switches off Groq/);
+    await answer("Cancel");
+    expect(puts.map((p) => p.body)).toEqual([{ enabled: true }]);
+
+    puts.length = 0;
+    putAnswers = [json({ error: message, code: "switches_off_others" }, 409)];
+    toggle("Sarvam AI");
+    await dialog();
+    await answer("Continue");
+    await waitFor(() => expect(puts.map((p) => p.body)).toEqual([{ enabled: true }, { enabled: true, confirm: true }]));
+  });
+
+  it("shows why one without a key can't be switched on", async () => {
+    current = one();
+    await page();
+    putAnswers = [json({ error: "Save a key and a model for Anthropic Claude first.", code: "not_ready" }, 400)];
+    toggle("Anthropic Claude");
+    expect(await screen.findByText("Save a key and a model for Anthropic Claude first.")).toBeTruthy();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("has no fallback order; with the setting off the order is there as before", async () => {
+    current = one();
+    await page();
+    expect(screen.getByText("Language model (one at a time)")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Move Groq down" })).toBeNull();
+    cleanup();
+    current = view();
+    await page();
+    expect(screen.getByText("Language model (in fallback order)")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Move Groq down" })).toBeTruthy();
+  });
+
+  it("says another one takes over when it was left on from before", () => {
+    const v = { ...view({ llm_single: true, usable_llm: ["groq_llm"] }) };
+    expect(disableConsequence(v.providers[0]!, v)).toMatch(/next provider/);
+    expect(disableConsequence(one().providers[0]!, one())).toMatch(/only usable language model/);
+  });
+});

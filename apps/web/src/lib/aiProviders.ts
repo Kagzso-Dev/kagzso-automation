@@ -30,7 +30,9 @@ export function usedByLiveCalls(p: AiProviderView, view: AiProviderSettingsView)
 /** What switching off a provider that live calls use means, for the confirmation. */
 export function disableConsequence(p: AiProviderView, view: AiProviderSettingsView): string {
   if (p.kind !== "llm") return `New live calls go back to the server's .env ${p.kind === "stt" ? "speech-to-text" : "voice"} settings.`;
-  const rest = view.usable_llm.filter((id) => id !== p.id);
+  const rest = view.llm_single // usable_llm is then the one in use; another may still be on from before
+    ? view.providers.filter((o) => o.kind === "llm" && o.id !== p.id && o.enabled && o.key_configured)
+    : view.usable_llm.filter((id) => id !== p.id);
   if (view.usable_llm[0] !== p.id) return "It is a fallback for live calls; the other providers in the order stay as they are.";
   return rest.length
     ? "It answers live calls now. New calls will be answered by the next provider in the fallback order."
