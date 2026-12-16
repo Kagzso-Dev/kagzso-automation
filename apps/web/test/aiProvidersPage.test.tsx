@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AiProviderSettingsView, AiProviderView } from "@dispatch/shared";
-import { AiProvidersPage } from "../src/pages/AiProviders";
+import { AiProvidersPage, keySourceText } from "../src/pages/AiProviders";
 import { ConfirmProvider } from "../src/components/confirm";
 import { disableConsequence, usedByLiveCalls } from "../src/lib/aiProviders";
 
@@ -152,5 +152,31 @@ describe("usedByLiveCalls", () => {
     expect(usedByLiveCalls(tts, v)).toBe(true);
     expect(usedByLiveCalls({ ...tts, model_allowed: false }, v)).toBe(false); // calls ignore an unverified model
     expect(disableConsequence(tts, v)).toMatch(/\.env voice settings/);
+  });
+});
+
+describe("the text under each key", () => {
+  it("says where the key is and whether calls use it", () => {
+    const env = provider("sarvam_llm", { enabled: true, key_configured: true, key_source: "environment" });
+    expect(keySourceText(env, view())).toBe("No key saved here. Live calls use the key in the server's .env.");
+    expect(keySourceText(env, view({ live: false }))).toMatch(/^No key saved here\. If you use this provider/);
+    expect(keySourceText(provider("groq_llm", { key_source: "saved" }), view())).toBe("Key saved on this page (encrypted)");
+    expect(keySourceText(provider("openai_llm"), view({ llm_page_only: true }))).toMatch(/Save one to use/);
+    expect(keySourceText(provider("openai_llm"), view())).toBe("No key");
+  });
+
+  it("names every .env model while the switch is off", async () => {
+    current = view({ live: false, env_llm_chain: ["sarvam:sarvam-105b-conversations", "sarvam:sarvam-105b"] });
+    await page();
+    expect(await screen.findByText(/sarvam:sarvam-105b-conversations, then sarvam:sarvam-105b/)).toBeTruthy();
+  });
+});
+
+describe("LLM_PAGE_ONLY with no usable language model", () => {
+  it("shows the warning on that language's tab", async () => {
+    const warning = "No language model on the AI Providers page is enabled with a saved key and a model: new AI calls are refused until one is.";
+    current = view({ llm_page_only: true, usable_llm: [], warnings: [warning] });
+    await page();
+    expect((await screen.findByText(warning)).className).toContain("bg-warn-soft");
   });
 });

@@ -4,9 +4,9 @@ import { z } from "zod";
 // Per language: each language's voice backend keeps its own provider settings and encrypted keys.
 // Dispatch only proxies (admins only); no API key is ever returned - only key_configured / key_source.
 
-export const AI_PROVIDER_IDS = ["groq_llm", "sarvam_llm", "anthropic_llm", "gemini_llm", "sarvam_stt", "sarvam_tts"] as const;
+export const AI_PROVIDER_IDS = ["groq_llm", "sarvam_llm", "anthropic_llm", "gemini_llm", "openai_llm", "sarvam_stt", "sarvam_tts"] as const;
 export type AiProviderId = (typeof AI_PROVIDER_IDS)[number];
-export const AI_LLM_PROVIDER_IDS = ["groq_llm", "sarvam_llm", "anthropic_llm", "gemini_llm"] as const;
+export const AI_LLM_PROVIDER_IDS = ["groq_llm", "sarvam_llm", "anthropic_llm", "gemini_llm", "openai_llm"] as const;
 export type AiLlmProviderId = (typeof AI_LLM_PROVIDER_IDS)[number];
 
 export type AiProviderStatus = "configured" | "missing_key" | "disabled" | "error";
@@ -36,6 +36,10 @@ export interface AiProviderSettingsView {
   live: boolean;
   secrets_ready: boolean;
   env_llm: string;
+  /** The .env models in the order they are tried while `live` is off (absent on an older voice backend). */
+  env_llm_chain?: string[];
+  /** LLM_PAGE_ONLY on that voice backend: .env's language model is never used while `live` is on. */
+  llm_page_only?: boolean;
   llm_order: AiLlmProviderId[];
   usable_llm: AiLlmProviderId[];
   providers: AiProviderView[];

@@ -1707,6 +1707,12 @@ class OpenAICompatibleProvider(LLMProvider):
     def _delta_text(self, delta: Mapping[str, Any]) -> Optional[str]:
         return delta.get("content")
 
+    def _final_body(self, body: dict, model: str) -> dict:
+        return body
+
+    def _check_chunk(self, chunk: Mapping[str, Any]) -> None:
+        return None
+
     async def _stream(self, system_text: str, messages: List[Message], model: Optional[str] = None) -> AsyncIterator[str]:
         model = model or self.model
         key = self.cfg.LLM_API_KEY.get_secret_value()
@@ -1721,6 +1727,7 @@ class OpenAICompatibleProvider(LLMProvider):
             self.TOKEN_PARAM: request_max_tokens(self.cfg),
             **self._extra_body(),
         }
+        body = self._final_body(body, model)
         headers = self._headers(key)
         try:
             async with self._client.stream("POST", f"{base}/chat/completions", headers=headers, json=body) as resp:
@@ -1730,6 +1737,7 @@ class OpenAICompatibleProvider(LLMProvider):
                     if data == "[DONE]":
                         break
                     chunk = json.loads(data)
+                    self._check_chunk(chunk)
                     for choice in chunk.get("choices") or []:
                         text = self._delta_text(choice.get("delta") or {})
                         if text:
@@ -1741,9 +1749,49 @@ class OpenAICompatibleProvider(LLMProvider):
 
 
 class OpenAIProvider(OpenAICompatibleProvider):
+    """OpenAI Chat Completions (POST /v1/chat/completions, stream=true).
+
+    GPT-6 models reason before they answer, so their request differs (OpenAI docs, December 2026):
+    * reasoning_effort follows LLM_THINKING_LEVEL. "minimal" / "none" / empty is "none" on the models that accept it
+      and "low" on the others, which reject "none" with HTTP 400.
+    * max_completion_tokens includes the reasoning tokens: when the model reasons it gets room for both, or a short
+      reply cap would be used up before any word is spoken.
+    * no temperature: GPT-6 Astra rejects it and the docs don't state it for the others.
+    * store=false: the conversation is not kept in OpenAI's API logs.
+    Any other model id gets the request it always got."""
+
     name = "openai"
     DEFAULT_BASE_URL = "https://api.openai.com/v1"
     TOKEN_PARAM = "max_completion_tokens"
+    NO_REASONING_MODELS = ("gpt-6-luna", "gpt-6.1-terra")  # reasoning_effort "none" is accepted
+    REASONING_MIN_TOKENS = 4096
+
+    def _effort(self, model: str) -> str:
+        level = self.cfg.LLM_THINKING_LEVEL.strip().lower()
+        if level in ("low", "medium", "high"):
+            return level
+        return "none" if model.startswith(self.NO_REASONING_MODELS) else "low"
+
+    def _final_body(self, body: dict, model: str) -> dict:
+        if not model.startswith("gpt-6"):
+            return body
+        effort = self._effort(model)
+        system, *rest = body["messages"]
+        out = {**body, "messages": [{**system, "role": "developer"}, *rest], "reasoning_effort": effort, "store": False}
+        del out["temperature"]
+        if effort != "none":
+            out[self.TOKEN_PARAM] = max(out[self.TOKEN_PARAM], self.REASONING_MIN_TOKENS)
+        return out
+
+    def _check_chunk(self, chunk: Mapping[str, Any]) -> None:
+        """A failure after the 200: the type / code only, never OpenAI's text."""
+        err = chunk.get("error")
+        if err:
+            what = (err.get("code") or err.get("type")) if isinstance(err, Mapping) else None
+            raise LLMError("provider", f"openai stream error: {what or 'unknown'}")
+        for choice in chunk.get("choices") or []:
+            if (choice.get("delta") or {}).get("refusal") or choice.get("finish_reason") == "content_filter":
+                raise LLMError("blocked", "OpenAI declined the request")
 
 
 class GroqProvider(OpenAICompatibleProvider):
@@ -1980,6 +2028,17 @@ class ChainLLMProvider(LLMProvider):
 
     async def aclose(self) -> None:
         return None  # the providers' connection pools are shared (provider_registry owns them)
+
+
+class NoLLMProvider(LLMProvider):
+    """LLM_PAGE_ONLY with "Use for live calls" on and no usable row: never the .env LLM. Every reply fails as
+    not_configured, so the call says its failure line and closes. New calls are refused before dialling."""
+
+    name = "none"
+
+    async def _stream(self, system_text: str, messages: List[Message], model: Optional[str] = None) -> AsyncIterator[str]:
+        raise LLMError("not_configured", "no AI provider on the AI Providers page is usable")
+        yield ""  # an async generator, like every provider
 
 
 PROVIDERS = {

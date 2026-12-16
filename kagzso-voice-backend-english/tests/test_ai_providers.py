@@ -186,7 +186,7 @@ def _labels(providers) -> List[str]:
 
 
 def _build(monkeypatch, **seed):
-    monkeypatch.setattr(settings, "LLM_PROVIDER", "openai")  # not on the page: no .env bootstrap key for any entry
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "openai_compatible")  # not on the page: no .env bootstrap key for any entry
     monkeypatch.setattr(settings, "SARVAM_API_KEY", SecretStr(""))
 
     async def go(db):
@@ -251,7 +251,7 @@ def test_production_ignores_an_unverified_speech_model_already_saved(monkeypatch
 
 
 def test_each_call_keeps_its_snapshot(monkeypatch):
-    monkeypatch.setattr(settings, "LLM_PROVIDER", "openai")
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "openai_compatible")
     monkeypatch.setattr(settings, "SARVAM_API_KEY", SecretStr(""))
 
     async def go(db):
@@ -468,11 +468,11 @@ def test_a_new_anthropic_entry_starts_with_haiku(client, auth, sync_engine):
 
 
 def test_only_anthropic_changes_for_new_entries(client, auth, monkeypatch):
-    monkeypatch.setattr(settings, "LLM_PROVIDER", "openai")  # no .env model for any entry on the page
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "openai_compatible")  # no .env model for any entry on the page
     view = client.get(BASE, headers=auth).json()
     models = {p["id"]: p["model"] for p in view["providers"] if p["kind"] == "llm"}
     assert models == {"groq_llm": None, "sarvam_llm": "sarvam-105b-conversations", "anthropic_llm": "claude-haiku-5-5",
-                      "gemini_llm": "gemini-3.6-flash"}
+                      "gemini_llm": "gemini-3.6-flash", "openai_llm": "gpt-6-luna"}
 
 
 def test_saved_anthropic_settings_are_never_touched(client, auth, sync_engine, monkeypatch):
@@ -484,7 +484,7 @@ def test_saved_anthropic_settings_are_never_touched(client, auth, sync_engine, m
     before = _stored(sync_engine, "anthropic_llm")
     view = client.get(BASE, headers=auth).json()
     assert _anthropic_view(view)["model"] == "claude-sonnet-5-5" and _anthropic_view(view)["key_source"] == "saved"
-    select_(client, auth, {"llm_order": ["anthropic_llm", "groq_llm", "sarvam_llm", "gemini_llm"]})  # reorder; creates the other rows
+    select_(client, auth, {"llm_order": ["anthropic_llm", "groq_llm", "sarvam_llm", "gemini_llm", "openai_llm"]})  # reorder; creates the other rows
     put(client, auth, "groq_llm", {"enabled": False})
     assert _stored(sync_engine, "anthropic_llm")[:2] == before[:2]  # model and encrypted key byte for byte
     assert _stored(sync_engine, "groq_llm")[0] is None and _stored(sync_engine, "sarvam_llm")[0] is None
@@ -506,12 +506,12 @@ def _gemini_view(view):
 
 
 def test_gemini_is_listed_last_and_off(client, auth, monkeypatch):
-    monkeypatch.setattr(settings, "LLM_PROVIDER", "openai")
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "openai_compatible")
     view = client.get(BASE, headers=auth).json()
     gemini = _gemini_view(view)
     assert gemini["label"] == "Google Gemini" and gemini["enabled"] is False and gemini["status"] == "disabled"
     assert gemini["model"] == "gemini-3.6-flash" and gemini["priority"] == 4 and gemini["key_configured"] is False
-    assert view["llm_order"] == ["groq_llm", "sarvam_llm", "anthropic_llm", "gemini_llm"]
+    assert view["llm_order"] == ["groq_llm", "sarvam_llm", "anthropic_llm", "gemini_llm", "openai_llm"]
 
 
 def test_a_saved_order_keeps_its_places_with_gemini_added_last(monkeypatch):
@@ -521,7 +521,7 @@ def test_a_saved_order_keeps_its_places_with_gemini_added_last(monkeypatch):
                     anthropic_llm={"enabled": False, "priority": 2})
         return registry.llm_order(await registry._rows(db))
 
-    assert run(_with_db(go)) == ["sarvam_llm", "anthropic_llm", "groq_llm", "gemini_llm"]
+    assert run(_with_db(go)) == ["sarvam_llm", "anthropic_llm", "groq_llm", "gemini_llm", "openai_llm"]
 
 
 def test_the_order_must_list_gemini_too(client, auth):
@@ -576,7 +576,7 @@ async def test_gemini_thinking_level_suits_the_model(model, level, sent):
 
 
 def test_reordering_creates_a_new_anthropic_entry_with_haiku(client, auth, sync_engine):
-    assert select_(client, auth, {"llm_order": ["sarvam_llm", "anthropic_llm", "groq_llm", "gemini_llm"]}).status_code == 200
+    assert select_(client, auth, {"llm_order": ["sarvam_llm", "anthropic_llm", "groq_llm", "gemini_llm", "openai_llm"]}).status_code == 200
     assert _stored(sync_engine, "anthropic_llm")[0] == "claude-haiku-5-5"
 
 

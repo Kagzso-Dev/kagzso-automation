@@ -561,6 +561,11 @@ class Settings(BaseSettings):
     # rebuilds. Failover stays before speech only. 0 = off (every reply tries the saved order).
     LLM_CHAIN_COOLDOWN_SECONDS: float = 0.0
     LLM_CHAIN_BREAKER_TIMEOUTS: int = 2
+    # With "Use for live calls" on, the AI Providers page is the only source of the LLM for this language: its enabled
+    # rows, each with a key and model set on the page, in its order. The .env LLM, its fallbacks, its model and its
+    # keys are never used; with no usable row a new call is refused instead. "Use for live calls" off = .env, as
+    # always. Temperature, timeouts and token limits stay in .env (the page has no such fields). false = as before.
+    LLM_PAGE_ONLY: bool = False
 
     # --- What the LLM is sent ---
     # The customer's phone number is telephony data only: never put into the prompt sent to any LLM

@@ -4,10 +4,10 @@ Each language runs its own voice backend with its own database, so each language
 settings. Nothing changes for calls until an admin switches "Use for live calls" on: until then -
 and whenever the saved settings can't be read - every call uses the .env providers exactly as before.
 
-* LLM: Groq, Sarvam, Anthropic and Google Gemini in the admin's fallback order (ChainLLMProvider). Only providers
+* LLM: Groq, Sarvam, Anthropic, Google Gemini and OpenAI in the admin's fallback order (ChainLLMProvider). Only providers
   that are enabled and have a key are used; a key is the one saved on the page (encrypted, see
   provider_secrets) or, for the provider .env already uses, the .env key. No usable provider = the
-  .env LLM.
+  .env LLM. LLM_PAGE_ONLY (off by default): only keys and models set on the page, and never the .env LLM while live.
 * STT (Sarvam Saaras) and TTS (Sarvam Bulbul) are chosen independently of the LLM. Enabled = use
   these model / key / speaker settings instead of .env; the .env speech setup stays the fallback.
   Groq has no speech-to-text integration here, so none is offered.
@@ -38,7 +38,7 @@ from app.core.voices import VOICE_IDS, voice_gender
 from app.db.database import session_factory
 from app.db.models import AiProviderAudit, AiProviderSelection, AiProviderSetting, utcnow
 from app.services import provider_secrets as secrets
-from app.services.llm_service import PROVIDERS, ChainLLMProvider, LLMError, LLMProvider
+from app.services.llm_service import PROVIDERS, ChainLLMProvider, LLMError, LLMProvider, NoLLMProvider
 from app.services.sarvam_stt import SarvamSTT, STTError
 from app.services.sarvam_tts import SarvamTTS
 from app.services.tts import TTSError, TTSProvider, TTSStream
@@ -64,13 +64,14 @@ CATALOG: Dict[str, ProviderSpec] = {s.id: s for s in (
                  ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"), 3),
     ProviderSpec("gemini_llm", "llm", "Google Gemini", "gemini",
                  ("gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash"), 4),
+    ProviderSpec("openai_llm", "llm", "OpenAI (GPT)", "openai", ("gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol"), 5),
     ProviderSpec("sarvam_stt", "stt", "Sarvam speech-to-text", "sarvam", ("saaras:v3", "saaras:v4")),
     ProviderSpec("sarvam_tts", "tts", "Sarvam text-to-speech", "sarvam", ("bulbul:v3", "bulbul:v4-flash")),
 )}
 LLM_IDS = tuple(pid for pid, s in CATALOG.items() if s.kind == "llm")
 # The model of an LLM entry saved without one (entries saved before ANTHROPIC_DEFAULT_MODEL keep this).
 DEFAULT_LLM_MODELS = {"sarvam_llm": "sarvam-105b-conversations", "anthropic_llm": "claude-opus-5-5",
-                      "gemini_llm": "gemini-3.6-flash"}
+                      "gemini_llm": "gemini-3.6-flash", "openai_llm": "gpt-6-luna"}
 PROVEN_SPEECH_MODELS = frozenset({"saaras:v3", "bulbul:v3"})
 STT_MODES = ("transcribe", "codemix", "verbatim", "translit")  # saaras:v3 only; "translate" would change the language
 
@@ -120,6 +121,8 @@ def key_for(row: Optional[AiProviderSetting], pid: str, cfg: Settings) -> Tuple[
             return None, "unreadable"
         redact_secret(key)
         return key, "saved"
+    if cfg.LLM_PAGE_ONLY and CATALOG[pid].kind == "llm":
+        return None, "none"
     key = env_key(pid, cfg)
     return (key, "environment") if key else (None, "none")
 
@@ -130,7 +133,7 @@ def default_model(pid: str, cfg: Settings) -> Optional[str]:
         return cfg.SARVAM_STT_MODEL
     if spec.kind == "tts":
         return cfg.SARVAM_TTS_MODEL
-    if cfg.LLM_PROVIDER.strip().lower() == spec.provider and cfg.LLM_MODEL:
+    if cfg.LLM_PROVIDER.strip().lower() == spec.provider and cfg.LLM_MODEL and not cfg.LLM_PAGE_ONLY:
         return cfg.LLM_MODEL  # e.g. the Groq / Sarvam model .env already uses
     return DEFAULT_LLM_MODELS.get(pid)
 
@@ -176,7 +179,31 @@ def llm_order(rows: Dict[str, AiProviderSetting]) -> List[str]:
 
 def usable_llm(rows: Dict[str, AiProviderSetting], cfg: Settings) -> List[str]:
     return [pid for pid in llm_order(rows) if rows.get(pid) is not None and rows[pid].enabled
-            and key_for(rows[pid], pid, cfg)[0]]
+            and key_for(rows[pid], pid, cfg)[0]
+            and (not cfg.LLM_PAGE_ONLY or rows[pid].model or default_model(pid, cfg))]
+
+
+NO_PAGE_LLM = "No language model on the AI Providers page is enabled with a saved key and a model"
+
+
+def env_llm_chain(cfg: Settings) -> List[str]:
+    """The .env models calls use while "Use for live calls" is off, in the order they are tried (no key)."""
+    name, main, turn = cfg.LLM_PROVIDER, cfg.LLM_MODEL, cfg.LLM_TURN_MODEL.strip()
+    models = [turn, main] if turn and turn != main else [main, cfg.LLM_FALLBACK_MODEL]
+    chain = list(dict.fromkeys(f"{name}:{m}" for m in models if m))
+    if cfg.LLM_FALLBACK2_PROVIDER and cfg.LLM_FALLBACK2_MODEL:
+        chain.append(f"{cfg.LLM_FALLBACK2_PROVIDER}:{cfg.LLM_FALLBACK2_MODEL}")
+    return chain
+
+
+async def page_only_problem(db: AsyncSession, cfg: Settings = default_settings) -> Optional[str]:
+    """LLM_PAGE_ONLY: why a call can't be placed now, or None."""
+    if not cfg.LLM_PAGE_ONLY:
+        return None
+    sel = await db.get(AiProviderSelection, 1)
+    if sel is None or not sel.live or usable_llm(await _rows(db), cfg):
+        return None
+    return NO_PAGE_LLM
 
 
 def _status(row: Optional[AiProviderSetting], has_key: bool) -> str:
@@ -216,7 +243,10 @@ async def settings_view(db: AsyncSession, cfg: Settings = default_settings) -> D
     usable = usable_llm(rows, cfg)
     warnings: List[str] = []
     env_llm = f"{cfg.LLM_PROVIDER}:{cfg.LLM_MODEL}" if cfg.LLM_MODEL else cfg.LLM_PROVIDER
-    if not usable:
+    if not usable and cfg.LLM_PAGE_ONLY:
+        warnings.append(f"{NO_PAGE_LLM}: " + ("new AI calls are refused until one is." if live
+                                              else "'Use for live calls' can't be switched on until one is."))
+    elif not usable:
         warnings.append(f"No LLM provider is enabled with a key: live calls use the server's .env LLM ({env_llm}).")
     secrets_problem = secrets.ready(cfg)
     if secrets_problem:
@@ -228,7 +258,7 @@ async def settings_view(db: AsyncSession, cfg: Settings = default_settings) -> D
     return {
         "language": cfg.call_language, "live": live,
         "secrets_ready": secrets_problem is None,
-        "env_llm": env_llm,
+        "env_llm": env_llm, "env_llm_chain": env_llm_chain(cfg), "llm_page_only": cfg.LLM_PAGE_ONLY,
         "llm_order": llm_order(rows), "usable_llm": usable,
         "providers": [_view(pid, rows.get(pid), cfg) for pid in CATALOG],
         "stt_providers": ["sarvam_stt"],  # Groq speech-to-text is not integrated in this project
@@ -330,7 +360,12 @@ async def update_provider(db: AsyncSession, pid: str, change: Dict[str, Any], ac
     if spec.kind == "llm":
         sel = await db.get(AiProviderSelection, 1)
         after = dict(rows, **{pid: row})
-        if sel is not None and sel.live and usable_before and not usable_llm(after, cfg) and not change.get("confirm"):
+        leaves_none = sel is not None and sel.live and usable_before and not usable_llm(after, cfg)
+        if leaves_none and cfg.LLM_PAGE_ONLY:  # not confirmable: there is no .env LLM behind it
+            raise ProviderSettingsError(
+                400, "This is the only usable language model for live calls. Enable another one, or switch off "
+                     "'Use for live calls' first.", "last_llm")
+        if leaves_none and not change.get("confirm"):
             raise ProviderSettingsError(
                 409, "This leaves no usable LLM provider: live calls would use the server's .env LLM. Confirm to continue.",
                 "would_leave_no_llm")
@@ -369,6 +404,8 @@ async def update_selection(db: AsyncSession, change: Dict[str, Any], actor: Opti
             detail["llm_order"] = list(order)
     live = change.get("live")
     if live is not None and bool(live) != bool(sel.live):
+        if live and cfg.LLM_PAGE_ONLY and not usable_llm(rows, cfg):
+            raise ProviderSettingsError(400, f"{NO_PAGE_LLM}.", "no_usable_llm")
         if live and not usable_llm(rows, cfg) and not change.get("confirm"):
             raise ProviderSettingsError(
                 409, "No LLM provider is enabled with a key: live calls would keep using the server's .env LLM. "
@@ -826,6 +863,10 @@ async def build_call_providers(db: AsyncSession, cfg: Settings = default_setting
             links.append((CATALOG[pid].provider, build_llm(pid, model, key, cfg)))
     if links:
         llm = ChainLLMProvider(cfg, links)
+    elif cfg.LLM_PAGE_ONLY:
+        log.error("Language %s: %s - the .env LLM is not used (LLM_PAGE_ONLY)", cfg.call_language, NO_PAGE_LLM)
+        llm = NoLLMProvider(cfg.model_copy(update={"LLM_MODEL": "", "LLM_FALLBACK_MODEL": "", "LLM_TURN_MODEL": "",
+                                                   "LLM_FALLBACK2_PROVIDER": ""}), client=getattr(base.llm, "_client", None))
     else:
         log.warning("No LLM provider enabled with a key in the AI provider settings - using the .env LLM")
 
@@ -858,6 +899,7 @@ async def build_call_providers(db: AsyncSession, cfg: Settings = default_setting
 
 _STATE = {"version": 0}
 _CACHE: Dict[str, Any] = {}
+_LAST_READ: Dict[str, Any] = {}  # LLM_PAGE_ONLY: the last settings read, kept for a call that starts while they can't be
 CACHE_SECONDS = 30.0  # another process (a second worker) picks up a change within this time
 
 
@@ -877,7 +919,11 @@ async def providers_for_call(cfg: Settings = default_settings):
     try:
         async with session_factory()() as db:
             built = await build_call_providers(db, cfg)
+        _LAST_READ["built"] = built
     except Exception as exc:  # no table yet (migration not run), DB down, unreadable settings: today's behaviour
+        if cfg.LLM_PAGE_ONLY and _LAST_READ.get("built") is not None:
+            log.warning("AI provider settings can't be read (%s) - using the last ones read", type(exc).__name__)
+            return _LAST_READ["built"]
         log.warning("AI provider settings not used (%s) - using the .env providers", type(exc).__name__)
         built = None
     _CACHE["entry"] = (_STATE["version"], now, built)

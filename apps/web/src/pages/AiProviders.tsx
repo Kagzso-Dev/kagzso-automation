@@ -77,12 +77,21 @@ const STATUS: Record<AiProviderView["status"], { label: string; tone: BadgeTone 
   error: { label: "Error", tone: "crit" },
 };
 
-const KEY_SOURCE: Record<AiProviderView["key_source"], string> = {
-  saved: "Key saved (encrypted)",
-  environment: "Using the key from the server's .env",
-  none: "No key",
-  unreadable: "Saved key can't be read on this server",
-};
+/** Where this provider's key comes from, and whether calls use it now. */
+export function keySourceText(p: AiProviderView, view: AiProviderSettingsView): string {
+  switch (p.key_source) {
+    case "saved":
+      return "Key saved on this page (encrypted)";
+    case "environment":
+      return usedByLiveCalls(p, view)
+        ? "No key saved here. Live calls use the key in the server's .env."
+        : "No key saved here. If you use this provider, the key in the server's .env is used until you save one.";
+    case "unreadable":
+      return "Saved key can't be read on this server. Paste it again.";
+    default:
+      return view.llm_page_only && p.kind === "llm" ? "No key saved here. Save one to use this provider." : "No key";
+  }
+}
 
 const errorMessage = (e: unknown) => (e instanceof Error ? e.message : "Something went wrong");
 
@@ -130,7 +139,7 @@ function LanguageProviders({ language }: { language: AiCallLanguage }) {
             <p className="text-sm text-slate-550">
               {view.live
                 ? "On: new calls use the enabled providers below."
-                : `Off: calls use the server's .env settings (LLM ${view.env_llm}).`}
+                : `Off: calls use the server's .env settings (LLM ${view.env_llm_chain?.join(", then ") || view.env_llm}). The list below is not used.`}
             </p>
           </div>
           <Switch on={view.live} label="Use for live calls" disabled={selection.isPending} onChange={toggleLive} />
@@ -244,7 +253,9 @@ function ProviderCard({
   };
 
   const removeKey = async () => {
-    if (!(await confirm({ title: `Remove the saved ${p.label} key?`, body: "Calls can't use this provider until a new key is saved.", confirmText: "Remove key", tone: "danger" }))) return;
+    if (!(await confirm({ title: `Remove the saved ${p.label} key?`, body: view.llm_page_only && p.kind === "llm"
+      ? "Calls can't use this provider until a new key is saved."
+      : "If the server's .env has a key for this provider, that key is used instead. Otherwise calls can't use it until a new key is saved.", confirmText: "Remove key", tone: "danger" }))) return;
     if (await send({ remove_key: true }, "This leaves no usable LLM provider")) setNote("Key removed.");
   };
 
@@ -326,7 +337,7 @@ function ProviderCard({
           <input className="input" type="password" autoComplete="new-password" value={apiKey} disabled={busy}
             onChange={(e) => setApiKey(e.target.value)}
             placeholder={p.key_configured ? "•••••••• (leave empty to keep)" : "Paste the API key"} />
-          <span className="text-xs text-slate-550">{KEY_SOURCE[p.key_source]}</span>
+          <span className="text-xs text-slate-550">{keySourceText(p, view)}</span>
         </label>
       </div>
 

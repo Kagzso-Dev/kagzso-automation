@@ -26,7 +26,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Prot
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import Settings, settings as default_settings
+from app.core.config import LANGUAGE_NAMES, Settings, settings as default_settings
 from app.core.logging import call_context, get_logger
 from app.core import voices as voice_list
 from app.core.voices import offered_voice
@@ -931,6 +931,10 @@ async def start_outbound_call(db: AsyncSession, req: OutboundCallRequest, cfg: S
     tcfg = telephony_credentials.effective_cfg(cfg)
     if not tcfg.telephony_configured() or not cfg.PUBLIC_BASE_URL:
         raise CallError(503, f"{cfg.telephony_provider.title()} is not configured on the server (credentials / PUBLIC_BASE_URL)")
+    if problem := await provider_registry.page_only_problem(db, cfg):  # LLM_PAGE_ONLY (off = never)
+        log.warning("Call refused before dialling (LLM_PAGE_ONLY, language %s): %s",
+                    LANGUAGE_NAMES.get(cfg.call_language, cfg.call_language), problem)
+        raise CallError(503, f"{problem} - the call was not placed", "no_ai_provider")
 
     flow_vars: Dict[str, Optional[str]] = {}
     flow_event: Optional[Tuple[str, dict]] = None
