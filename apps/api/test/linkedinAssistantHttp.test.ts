@@ -105,6 +105,21 @@ async function importCsv(templateId: string) {
 }
 const contactBy = (slug: string) => assistant.tables.linkedInAssistantContact.find((c) => c.profileUrl.endsWith(slug))!;
 
+describe("importing names", () => {
+  it("the column picked in the preview is used; an unknown column is refused", async () => {
+    const send = (csv: string, columns: unknown) => {
+      const fd = file("people.csv", csv);
+      fd.append("columns", JSON.stringify(columns));
+      return call("POST", `${B}/contacts/import`, "ADMIN", fd);
+    };
+    const csv = "Who,Link\nபிரியா குமார்,https://linkedin.com/in/priya\n";
+    expect((await send(csv, { name: "Nope", profile_url: "Link" })).status).toBe(400);
+    expect(assistant.tables.linkedInAssistantContact).toEqual([]);
+    expect((await send(csv, { name: "Who", last_name: null, profile_url: "Link" })).data).toMatchObject({ added: 1 });
+    expect(contactBy("priya")).toMatchObject({ firstName: "பிரியா", lastName: "குமார்" });
+  });
+});
+
 describe("flag off", () => {
   const paths: [string, string][] = [
     ["GET", "/config"],

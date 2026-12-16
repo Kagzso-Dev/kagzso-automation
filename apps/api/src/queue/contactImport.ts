@@ -2,6 +2,7 @@
 // email (design §13). Only the first IMPORT_MAX_ROWS data rows of a file are imported; the rest
 // are counted (skippedOverLimit) for the Contacts page summary, never dropped silently.
 
+import { nameUpdate, skipReasons, type SkippedRow } from "@dispatch/shared";
 import { logger } from "../logger.js";
 import { prisma } from "../prisma.js";
 import { checkEmailDomain, loadDomainPolicy } from "../domain/sendingDomainPolicy.js";
@@ -39,6 +40,8 @@ export interface ContactImportResult extends ImportLimit {
   domainMode?: "BLOCKLIST";
   /** Only when a Stop all (ENABLE_HARD_STOP) stopped this import: the rows after the batch being written were not imported. */
   hardStop?: { reason: string; notImported: number };
+  /** The rows without a usable email, with the reason (the first 200). */
+  skippedRows?: SkippedRow[];
 }
 
 export async function processContactImport(
@@ -47,8 +50,8 @@ export async function processContactImport(
 ): Promise<ContactImportResult> {
   const job = payload as unknown as ContactImportJob;
   // A big file was read by the API already (only its first rows are here); a small one is read now.
-  const { contacts, noEmail, limit } =
-    job.parsed ?? (await parseContactFile(Buffer.from(job.fileBase64 ?? "", "base64"), job.format, maxRows));
+  const { contacts, noEmail, limit, skipped: skippedRows = [] } =
+    job.parsed ?? (await parseContactFile(Buffer.from(job.fileBase64 ?? "", "base64"), job.format, maxRows, job.columns));
   // Approved list (default) or, in BLOCKLIST mode, the blocked list — read when the job runs (sendingDomainPolicy).
   const domainPolicy = await loadDomainPolicy();
 
@@ -90,8 +93,6 @@ export async function processContactImport(
       continue;
     }
     const data = {
-      firstName: row.firstName || undefined,
-      lastName: row.lastName || undefined,
       phone: row.phone || undefined,
       businessName: row.businessName || undefined,
       customFields: row.customFields,
@@ -102,7 +103,7 @@ export async function processContactImport(
     }
     const repeated = seen.has(email);
     seen.add(email);
-    const existing = repeated ? null : await prisma.contact.findUnique({ where: { email }, select: { id: true, archivedAt: true } });
+    const existing = await prisma.contact.findUnique({ where: { email }, select: { id: true, archivedAt: true, firstName: true, lastName: true } });
     if (existing?.archivedAt) {
       archivedEmails.add(email);
       alreadyArchived++;
@@ -110,8 +111,8 @@ export async function processContactImport(
     }
     const contact = await prisma.contact.upsert({
       where: { email },
-      create: { email, ...data },
-      update: data, // import = upsert on email (design §13)
+      create: { email, ...data, ...nameUpdate(null, row) },
+      update: { ...data, ...nameUpdate(existing, row) }, // a blank name never replaces a saved one; import = upsert on email (design §13)
     });
     if (repeated) duplicates++;
     else if (existing) updated++;
@@ -136,7 +137,9 @@ export async function processContactImport(
     total: contacts.length,
     ...(domainPolicy.mode === "BLOCKLIST" ? { domainMode: "BLOCKLIST" as const } : {}),
     ...(stoppedBy ? { hardStop: stoppedBy } : {}),
+    ...(skippedRows.length ? { skippedRows: skippedRows.slice(0, 200) } : {}),
   };
-  logger.info({ format: job.format, ...result }, "contact import complete");
+  const { skippedRows: _rows, ...counts } = result; // the log gets the reasons, never the names
+  logger.info({ format: job.format, ...counts, skipReasons: skipReasons(skippedRows) }, "contact import complete");
   return result;
 }

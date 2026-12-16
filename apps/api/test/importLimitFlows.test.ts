@@ -139,6 +139,7 @@ describe("Contacts → Import file (csv-import job)", () => {
       rejectedDomain: 1,
       failed: 2,
       total: 9,
+      skippedRows: [{ row: 4, name: "NoEmail", reason: "No email address" }],
     });
     // Every selected row is accounted for.
     expect(res.created + res.updated + res.duplicates + res.failed).toBe(res.selectedRows);
@@ -204,6 +205,9 @@ describe("over HTTP", () => {
         skippedOverLimit: skipped,
         created: imported,
         updated: 0,
+        unchanged: 0,
+        profileNameOnly: 0,
+        skippedRows: [],
         duplicates: 0,
         alreadyArchived: 0, // migration 0048: no archived contact in this file
         failed: 0,
@@ -263,7 +267,8 @@ describe("over HTTP", () => {
       expect(res.status).toBe(200);
       expect(await res.json()).toMatchObject({ totalRows: rows, maxRows: LIMIT, selectedRows: LIMIT, skippedOverLimit: rows - LIMIT, created: LIMIT, failed: 0 });
       expect(T("whatsAppContact")).toHaveLength(LIMIT);
-      expect(uploadTemps().filter((f) => !before.includes(f))).toEqual([]);
+      // Other test files upload at the same time into the same temp folder: theirs go within a moment too.
+      await vi.waitFor(() => expect(uploadTemps().filter((f) => !before.includes(f))).toEqual([]), { timeout: 5000 });
     }, BIG);
 
     it("AI Call Customers: a 6 MB file → 1,000 rows to import and the file's row count", async () => {

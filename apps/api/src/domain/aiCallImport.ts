@@ -7,6 +7,7 @@ import { parse as parseCsv } from "csv-parse/sync";
 import ExcelJS from "exceljs";
 import { readFile } from "node:fs/promises";
 import { detectAiCallColumns, type AiCallColumnMapping } from "@dispatch/shared";
+import { cellText, sheetHeaders as sheetColumns } from "./importCells.js";
 import { applyImportLimit, streamedLimit } from "./importLimit.js";
 import { streamCsvRows, streamXlsxRows } from "./importStream.js";
 
@@ -38,22 +39,6 @@ export function aiCallFormatFromFilename(filename: string): AiCallImportFormat |
   if (ext === "csv") return "csv";
   if (ext === "xlsx") return "xlsx";
   return null;
-}
-
-/** ExcelJS cell values can be strings, numbers, dates, or rich objects. */
-function cellText(cell: ExcelJS.Cell): string {
-  const v = cell.value;
-  if (v == null) return "";
-  if (typeof v === "string" || typeof v === "boolean") return String(v);
-  // Long numbers (phones) must not turn into 9.87654321E9.
-  if (typeof v === "number") return Number.isInteger(v) ? v.toFixed(0) : String(v);
-  if (v instanceof Date) return v.toISOString();
-  if (typeof v === "object") {
-    if ("text" in v && v.text != null) return String(v.text);
-    if ("result" in v && v.result != null) return String(v.result);
-    if ("richText" in v && Array.isArray(v.richText)) return v.richText.map((r) => r.text).join("");
-  }
-  return "";
 }
 
 /** A row with at least one non-blank value. */
@@ -88,15 +73,6 @@ async function readXlsx(buf: Buffer, maxRows: number): Promise<AiCallSheet> {
     rows.push(sheetRecord(row, byCol, headers));
   });
   return finish(headers, rows, maxRows);
-}
-
-/** Header name by column number (row 1). */
-function sheetColumns(row: ExcelJS.Row | undefined): string[] {
-  const byCol: string[] = [];
-  row?.eachCell({ includeEmpty: false }, (cell, col) => {
-    byCol[col] = cellText(cell).trim();
-  });
-  return byCol;
 }
 
 /** One data row with every header ("" when empty). */

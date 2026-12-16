@@ -14,7 +14,7 @@
 // feature itself created for one message while it still waits in the queue (batch CANCELLED, its QUEUED message
 // CANCELLED with the reason). A message already being sent always finishes.
 
-import { startOfTodayIn } from "@dispatch/shared";
+import { nameFromFull, startOfTodayIn } from "@dispatch/shared";
 import type { InterestedLead, InterestedLeadSend, InterestedLeadSettings, InterestedLeadShadow, Prisma, WhatsAppTemplate } from "@prisma/client";
 import {
   DEFAULTS,
@@ -42,7 +42,6 @@ import {
   settingsProblems,
   shadowReadiness,
   SHADOW_DECISIONS,
-  splitName,
   templateFor,
   transcriptLines,
   verifyEvidence,
@@ -434,7 +433,7 @@ export async function alreadyReceived(waPhone: string | null, templateId: string
 }
 
 export async function recipientFor(lead: InterestedLead) {
-  const { firstName, lastName } = splitName(lead.customerName);
+  const { firstName, lastName } = nameFromFull(lead.customerName);
   const businessName = await deps()
     .businessFor(lead.callLogId, lead.phone, lead.language)
     .catch(() => null);

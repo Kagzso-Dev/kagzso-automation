@@ -16,8 +16,9 @@ import { SendWhatsApp } from "../components/SendWhatsApp";
 import { useWhatsAppConfig, WHATSAPP_NOT_CONFIGURED_HINT } from "../lib/whatsapp";
 import { AiCallModal } from "../components/AiCallModal";
 import { useAiCallsConfig } from "../lib/aiCalls";
-import { archiveReasonLabel, formatPhoneDisplay } from "@dispatch/shared";
+import { archiveReasonLabel, formatPhoneDisplay, type ImportColumns, type SkippedRow } from "@dispatch/shared";
 import { PhoneInput, phoneInputOk } from "../components/PhoneInput";
+import { importForm, ImportPreview, SkippedRowsList } from "../components/ImportPreview";
 import { ImportCountsSummary, ImportSummaryCard } from "../components/ImportSummary";
 import { fullNumber } from "../lib/numberFormat";
 
@@ -215,15 +216,18 @@ export function ContactsPage() {
   // The import runs as a queued job; ContactImportStatus follows it and shows the summary.
   const [importJob, setImportJob] = useState<{ jobId: string; filename: string } | null>(null);
   const importMut = useMutation({
-    mutationFn: async (file: File) => {
-      const fd = new FormData();
-      fd.append("file", file);
-      const { jobId } = await api<{ jobId: string }>("/api/contacts/import", { method: "POST", body: fd });
+    mutationFn: async ({ file, columns }: { file: File; columns: ImportColumns }) => {
+      const { jobId } = await api<{ jobId: string }>("/api/contacts/import", { method: "POST", body: importForm(file, columns) });
       return { jobId, filename: file.name };
     },
     onMutate: () => setImportJob(null),
-    onSuccess: (job) => setImportJob(job),
+    onSuccess: (job) => {
+      setPreviewFile(null);
+      setImportJob(job);
+    },
   });
+  // Every file opens in the preview first: columns, names and the rows that will be skipped.
+  const [previewFile, setPreviewFile] = useState<File | null>(null);
 
   return (
     <div>
@@ -250,7 +254,7 @@ export function ContactsPage() {
         helper={
           <>
             Import a <b>.csv</b> or <b>.xlsx</b> file with an <code>email</code> column (plus optional{" "}
-            <code>first name</code>, <code>last name</code>, <code>phone</code>, <code>business name</code>), or a{" "}
+            <code>name</code>, or <code>first name</code> and <code>last name</code>, <code>phone</code>, <code>business name</code>), or a{" "}
             <b>.pdf</b> to pull every email address out of its text. Rows whose domain is not on the approved sending list
             (Settings) are skipped.
           </>
@@ -263,7 +267,10 @@ export function ContactsPage() {
         hidden
         onChange={(e) => {
           const f = e.target.files?.[0];
-          if (f) importMut.mutate(f);
+          if (f) {
+            importMut.reset();
+            setPreviewFile(f);
+          }
           e.target.value = "";
         }}
       />
@@ -271,14 +278,17 @@ export function ContactsPage() {
       <SendScheduleCard channel="email" />
       <ContactStatsBar channel="email" listKey="contacts" />
 
-      {importMut.isPending && <div className="mb-3 text-sm text-slate-550">Uploading file…</div>}
+      <ImportPreview
+        kind="email"
+        file={previewFile}
+        title="Import contacts"
+        onClose={() => setPreviewFile(null)}
+        pending={importMut.isPending}
+        error={importMut.error}
+        onConfirm={(file, columns) => importMut.mutate({ file, columns })}
+      />
       {importJob && (
         <ContactImportStatus key={importJob.jobId} {...importJob} onDismiss={() => setImportJob(null)} />
-      )}
-      {importMut.error && (
-        <div className="mb-3">
-          <ErrorNote error={importMut.error} />
-        </div>
       )}
       {del.error && (
         <div className="mb-3">
@@ -527,6 +537,8 @@ interface ContactImportResult {
   domainMode?: "BLOCKLIST";
   /** Only set when a Stop all (ENABLE_HARD_STOP) ended this import: the rows after the batch being written. */
   hardStop?: { reason: string; notImported: number };
+  /** Rows without a usable email, with the reason (the first 200). */
+  skippedRows?: SkippedRow[];
 }
 
 interface ContactImportJobView {
@@ -613,6 +625,7 @@ export function ContactImportStatus({ jobId, filename, onDismiss }: { jobId: str
           Import finished: {n(r.created)} new, {n(r.updated)} updated.
         </p>
       )}
+      <SkippedRowsList rows={r.skippedRows} total={r.skipped} />
     </ImportSummaryCard>
   );
 }

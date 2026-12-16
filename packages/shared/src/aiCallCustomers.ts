@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { aiCallGreetingDelay, isContactGender, normalizeContactGender, normalizePhoneE164, type AiCallContactGender } from "./aiCalls.js";
+import { aiCallGreetingDelay, isContactGender, normalizeContactGender, normalizePhoneE164, shortenedBySpreadsheet, type AiCallContactGender } from "./aiCalls.js";
+import { BUSINESS_HEADINGS, cleanName, detectNameColumns, EMAIL_HEADINGS, findHeading, PHONE_HEADINGS } from "./contactFields.js";
 import { aiCallLanguage, DEFAULT_AI_CALL_LANGUAGE } from "./aiCallLanguages.js";
 
 /* ------------------------------------------------------------------ AI Call Customers (isolated) */
@@ -74,49 +75,36 @@ export const AI_CALL_CUSTOMER_FIELDS = [
   "whatsapp_opt_in",
 ] as const;
 export type AiCallCustomerField = (typeof AI_CALL_CUSTOMER_FIELDS)[number];
-export type AiCallCustomerColumnMapping = Record<AiCallCustomerField, string | null>;
-
-const CUSTOMER_HEADER_ALIASES: Record<AiCallCustomerField, string[]> = {
-  customer_name: [
-    "customer_name", "customer name", "customer", "name", "full name", "full_name", "fullname",
-    "contact name", "contact_name",
-  ],
-  gender: ["gender", "sex"],
-  phone: [
-    "phone", "phone number", "phone_number", "phone no", "mobile", "mobile number", "mobile_number",
-    "mobile no", "contact number", "number",
-  ],
-  business_name: [
-    "business_name", "business name", "business", "company", "company name", "company_name", "organisation",
-    "organization", "firm",
-  ],
-  follow_up_detail: [
-    "follow_up_detail", "follow up detail", "follow-up detail", "follow up", "follow-up", "followup",
-    "follow_up", "follow up details", "notes", "note", "remarks", "details",
-  ],
-  email: ["email", "e-mail", "email address", "email_address", "mail"],
-  whatsapp_opt_in: [
-    "whatsapp_opt_in", "whatsapp opt in", "whatsapp opt-in", "whatsapp optin", "whatsapp", "opt in", "opt-in",
-    "optin",
-  ],
+export type AiCallCustomerColumnMapping = Record<AiCallCustomerField, string | null> & {
+  /** A Last Name column, joined after `customer_name` (then the first name). */
+  last_name?: string | null;
 };
 
-const headerKey = (h: string) => h.trim().toLowerCase().replace(/\s+/g, " ");
+// Name, phone, business and email headings are the shared ones (contactFields.ts). A plain "WhatsApp" column is the
+// opt-in here, so it is not read as the phone.
+const CUSTOMER_HEADINGS: [Exclude<AiCallCustomerField, "customer_name">, readonly string[]][] = [
+  ["phone", PHONE_HEADINGS],
+  ["business_name", BUSINESS_HEADINGS],
+  ["gender", ["gender", "sex"]],
+  ["follow_up_detail", ["follow up detail", "follow up details", "follow up", "notes", "note", "remarks", "details"]],
+  ["email", EMAIL_HEADINGS],
+  ["whatsapp_opt_in", ["whatsapp opt in", "whatsapp", "opt in"]],
+];
 
 /** Auto-detect which column holds each field. Alias order is priority; a column is used once. */
 export function detectAiCallCustomerColumns(headers: string[]): AiCallCustomerColumnMapping {
   const mapping = Object.fromEntries(AI_CALL_CUSTOMER_FIELDS.map((f) => [f, null])) as AiCallCustomerColumnMapping;
   const used = new Set<string>();
-  for (const field of AI_CALL_CUSTOMER_FIELDS) {
-    for (const alias of CUSTOMER_HEADER_ALIASES[field]) {
-      const hit = headers.find((h) => !used.has(h) && headerKey(h) === alias);
-      if (hit) {
-        mapping[field] = hit;
-        used.add(hit);
-        break;
-      }
+  for (const [field, aliases] of CUSTOMER_HEADINGS) {
+    const hit = findHeading(headers, aliases, used);
+    if (hit) {
+      mapping[field] = hit;
+      used.add(hit);
     }
   }
+  const { name, last_name } = detectNameColumns(headers, used);
+  mapping.customer_name = name;
+  if (last_name) mapping.last_name = last_name;
   return mapping;
 }
 
@@ -161,7 +149,7 @@ export function checkAiCallCustomerRow(row: AiCallCustomerRowInput, defaultCount
   const rawPhone = String(row.phone ?? "").trim();
   const phone = rawPhone ? normalizePhoneE164(rawPhone, defaultCountryCode) : null;
   if (!rawPhone) errors.push("Missing phone");
-  else if (!phone) errors.push("Invalid phone");
+  else if (!phone) errors.push(shortenedBySpreadsheet(rawPhone) ? "Invalid phone (shortened by Excel: save the column as text)" : "Invalid phone");
 
   // Male, Female or Not specified: a missing or unrecognised gender is saved as Not specified, never guessed as Male
   // (never an error). Not specified = no sir / madam on an AI Agent's call.
@@ -175,7 +163,7 @@ export function checkAiCallCustomerRow(row: AiCallCustomerRowInput, defaultCount
   const email = rawEmail || null;
   if (email && !EMAIL_RE.test(email)) errors.push("Invalid email");
 
-  if (!String(row.customerName ?? "").trim()) warnings.push("No name — greeting without a name");
+  if (!cleanName(row.customerName)) warnings.push("No name — greeting without a name");
   return { phone, gender, email, errors, warnings };
 }
 

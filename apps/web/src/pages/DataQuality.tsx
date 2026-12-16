@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { ImportColumns } from "@dispatch/shared";
+import { importForm, ImportPreview } from "../components/ImportPreview";
 import { api } from "../lib/api";
 import {
   AI_PROVIDER_LABELS,
@@ -77,13 +79,12 @@ export function DataQualityPage() {
     void qc.invalidateQueries({ queryKey: ["data-quality-job"] });
   };
 
+  const [previewFile, setPreviewFile] = useState<File | null>(null);
   const uploadFile = useMutation({
-    mutationFn: (file: File) => {
-      const fd = new FormData();
-      fd.append("file", file);
-      return api<{ job: DqJob; truncated: boolean }>("/api/data-quality/jobs", { method: "POST", body: fd, notify: false });
-    },
+    mutationFn: ({ file, columns }: { file: File; columns: ImportColumns }) =>
+      api<{ job: DqJob; truncated: boolean }>("/api/data-quality/jobs", { method: "POST", body: importForm(file, columns), notify: false }),
     onSuccess: ({ job, truncated }) => {
+      setPreviewFile(null);
       toast.success("File checked", [
         `${job.valid} valid, ${job.invalid} invalid, ${job.duplicates} duplicate, ${job.excluded} excluded`,
         ...(truncated ? ["Only the first 5000 rows were read."] : []),
@@ -132,7 +133,7 @@ export function DataQualityPage() {
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0];
-                if (f) uploadFile.mutate(f);
+                if (f) setPreviewFile(f);
                 e.target.value = "";
               }}
             />
@@ -141,6 +142,16 @@ export function DataQualityPage() {
             </button>
           </>
         }
+      />
+
+      <ImportPreview
+        kind="data_quality"
+        file={previewFile}
+        title="Check a contact file"
+        onClose={() => setPreviewFile(null)}
+        confirmLabel="Check"
+        pending={uploadFile.isPending}
+        onConfirm={(file, columns) => uploadFile.mutate({ file, columns })}
       />
 
       {ai && !ai.available && (

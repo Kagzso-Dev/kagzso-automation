@@ -10,7 +10,8 @@
 import { parse as parseCsv } from "csv-parse/sync";
 import ExcelJS from "exceljs";
 import { IMPORT_MAX_ROWS } from "../../config/linkedinInbox.js";
-import { normalizeProfileUrl, type ConnectionStatus } from "./rules.js";
+import { detectImportColumns, headingKey, normalizeProfileUrl, PROFILE_URL_HEADINGS, readImportRows, resolveImportColumns, skippedRows, type ImportColumns, type SkippedRow } from "@dispatch/shared";
+import type { ConnectionStatus } from "./rules.js";
 
 export type LinkedInImportFormat = "csv" | "xlsx";
 export type LinkedInImportSource = "connections" | "csv" | "xlsx";
@@ -37,50 +38,24 @@ export interface LinkedInFileRead {
   duplicatesInFile: number;
   /** Rows past IMPORT_MAX_ROWS, not read. */
   skippedOverLimit: number;
+  /** The rows without a usable link and the repeated ones, with the reason. */
+  skipped: SkippedRow[];
 }
 
 export class LinkedInImportError extends Error {}
 
-type Field = keyof ParsedLinkedInContact | "status" | "fullName";
+type Field = "email" | "company" | "position" | "connectedOn" | "status";
 
-const HEADER_ALIASES: Record<string, Field> = {
-  url: "profileUrl",
-  "profile url": "profileUrl",
-  "profile link": "profileUrl",
-  profile: "profileUrl",
-  linkedin: "profileUrl",
-  "linkedin url": "profileUrl",
-  "linkedin profile": "profileUrl",
-  "linkedin profile url": "profileUrl",
-  "linkedin link": "profileUrl",
-  "person linkedin url": "profileUrl",
-  linkedin_url: "profileUrl",
-  linkedinurl: "profileUrl",
-  "first name": "firstName",
-  firstname: "firstName",
-  first_name: "firstName",
-  "last name": "lastName",
-  lastname: "lastName",
-  last_name: "lastName",
-  name: "fullName",
-  "full name": "fullName",
-  "email address": "email",
-  email: "email",
-  "e-mail": "email",
-  company: "company",
-  "company name": "company",
-  organization: "company",
-  organisation: "company",
-  position: "position",
-  title: "position",
-  "job title": "position",
-  headline: "position",
-  "connected on": "connectedOn",
-  "connection status": "status",
-  status: "status",
+// Profile link and name columns: the shared heading rules (@dispatch/shared contactFields.ts / contactImportRows.ts).
+const OTHER_HEADINGS: Record<Field, string[]> = {
+  email: ["email address", "email"], // "e-mail" reads the same
+  company: ["company", "company name", "organization", "organisation"],
+  position: ["position", "title", "job title", "headline"],
+  connectedOn: ["connected on"],
+  status: ["connection status", "status"],
 };
-
-const headerField = (h: string): Field | undefined => HEADER_ALIASES[h.replace(/^﻿/, "").trim().toLowerCase().replace(/\s+/g, " ")];
+const fieldsByKey = new Map((Object.entries(OTHER_HEADINGS) as [Field, string[]][]).flatMap(([f, list]) => list.map((h) => [headingKey(h), f] as const)));
+const urlKeys = new Set(PROFILE_URL_HEADINGS.map(headingKey));
 
 export function formatFromFilename(filename: string): LinkedInImportFormat | null {
   const ext = filename.toLowerCase().split(".").pop();
@@ -98,64 +73,63 @@ function statusFrom(raw: string): ConnectionStatus | undefined {
 
 /** Index of the header row among `rows` (the first one with a profile-link column), or -1. */
 function findHeaderRow(rows: string[][]): number {
-  for (let i = 0; i < Math.min(rows.length, 25); i++) if (rows[i].some((c) => headerField(c) === "profileUrl")) return i;
+  for (let i = 0; i < Math.min(rows.length, 25); i++) if (rows[i].some((c) => urlKeys.has(headingKey(c)))) return i;
   return -1;
 }
 
-/**
- * Turn a grid (header row somewhere in the first 25 rows, data under it) into contacts. Without a known link header,
- * the first column whose values look like linkedin.com profile links is used, with the first row as the header.
- */
-export function gridToContacts(grid: string[][], format: LinkedInImportFormat, maxRows = IMPORT_MAX_ROWS): LinkedInFileRead {
-  const rows = grid.map((r) => r.map((c) => (c == null ? "" : String(c))));
-  let headerAt = findHeaderRow(rows);
-  let fields: (Field | undefined)[];
-  if (headerAt >= 0) {
-    fields = rows[headerAt].map(headerField);
-  } else {
-    headerAt = 0;
-    const header = rows[0] ?? [];
-    fields = header.map(headerField);
-    const sample = rows.slice(1, 50);
-    const width = Math.max(0, ...rows.slice(0, 50).map((r) => r.length));
-    const urlCol = Array.from({ length: width }, (_, i) => i).find((i) => sample.some((r) => normalizeProfileUrl(r[i])));
-    if (urlCol === undefined) throw new LinkedInImportError("No LinkedIn profile URL column found. Add a column named \"URL\" or \"LinkedIn URL\".");
-    fields[urlCol] = "profileUrl";
-  }
-  const isConnections =
-    fields.includes("profileUrl") && fields.includes("firstName") && fields.includes("connectedOn") && rows[headerAt].some((h) => h.trim() === "Connected On");
+export interface LinkedInTable {
+  headers: string[];
+  /** Every data row (blank rows left out), keyed by header. */
+  rows: Record<string, string>[];
+  /** Detected columns; `profile_url` is null when no column looks like a LinkedIn link. */
+  columns: ImportColumns;
+}
 
-  const data = rows.slice(headerAt + 1).filter((r) => r.some((c) => c.trim() !== ""));
-  const taken = data.slice(0, maxRows);
-  const seen = new Set<string>();
+/**
+ * A grid (header row somewhere in the first 25 rows, data under it) as a table. Without a known link header, the first
+ * column whose values look like linkedin.com profile links is used, with the first row as the header.
+ */
+export function gridToTable(grid: string[][]): LinkedInTable {
+  const cells = grid.map((r) => r.map((c) => (c == null ? "" : String(c))));
+  const found = findHeaderRow(cells);
+  const headerAt = Math.max(0, found);
+  const width = Math.max(0, ...cells.slice(headerAt, headerAt + 50).map((r) => r.length));
+  // Two columns with the same heading (or none) must not overwrite each other.
+  const headers: string[] = [];
+  for (let i = 0; i < width; i++) {
+    const h = (cells[headerAt]?.[i] ?? "").replace(/^\uFEFF/, "").trim() || `Column ${i + 1}`;
+    headers.push(headers.includes(h) ? `${h} (${i + 1})` : h);
+  }
+  const rows = cells
+    .slice(headerAt + 1)
+    .filter((r) => r.some((c) => c.trim() !== ""))
+    .map((r) => Object.fromEntries(headers.map((h, i) => [h, (r[i] ?? "").trim()])));
+  const columns = detectImportColumns("linkedin_inbox", headers, rows);
+  if (found < 0) columns.profile_url = headers.find((h) => rows.slice(0, 49).some((r) => normalizeProfileUrl(r[h]))) ?? null;
+  return { headers, rows, columns };
+}
+
+/** The table's rows as contacts, with the columns picked in the preview, else detected. */
+export function tableToContacts(table: LinkedInTable, format: LinkedInImportFormat, maxRows = IMPORT_MAX_ROWS, picked?: Partial<ImportColumns> | null): LinkedInFileRead {
+  const { headers, rows } = table;
+  const columns = picked ? resolveImportColumns("linkedin_inbox", headers, rows, picked) : table.columns;
+  if (!columns.profile_url) throw new LinkedInImportError("No LinkedIn profile URL column found. Add a column named \"URL\" or \"LinkedIn URL\".");
+  const fields = headers.map((h) => ([columns.profile_url, columns.name, columns.last_name].includes(h) ? undefined : fieldsByKey.get(headingKey(h))));
+  const isConnections = headers.includes("Connected On") && !!columns.name;
+
+  const taken = rows.slice(0, maxRows);
+  const read = readImportRows("linkedin_inbox", taken, columns);
   const contacts: ParsedLinkedInContact[] = [];
-  let invalidUrl = 0;
-  let duplicatesInFile = 0;
-  for (const row of taken) {
+  read.forEach((r, n) => {
+    if (r.skip) return;
     const rec: Partial<Record<Field, string>> = {};
     fields.forEach((f, i) => {
-      const v = (row[i] ?? "").trim();
+      const v = taken[n]![headers[i]!];
       if (f && v && rec[f] === undefined) rec[f] = v;
     });
-    const url = normalizeProfileUrl(rec.profileUrl);
-    if (!url) {
-      invalidUrl++;
-      continue;
-    }
-    if (seen.has(url)) {
-      duplicatesInFile++;
-      continue;
-    }
-    seen.add(url);
-    let { firstName, lastName } = rec;
-    if (!firstName && !lastName && rec.fullName) {
-      const [first, ...rest] = rec.fullName.split(/\s+/);
-      firstName = first;
-      lastName = rest.join(" ") || undefined;
-    }
-    const c: ParsedLinkedInContact = { profileUrl: url };
-    if (firstName) c.firstName = firstName.slice(0, 120);
-    if (lastName) c.lastName = lastName.slice(0, 120);
+    const c: ParsedLinkedInContact = { profileUrl: r.profileUrl! };
+    if (r.firstName) c.firstName = r.firstName;
+    if (r.lastName) c.lastName = r.lastName;
     if (rec.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rec.email)) c.email = rec.email.slice(0, 255);
     if (rec.company) c.company = rec.company.slice(0, 255);
     if (rec.position) c.position = rec.position.slice(0, 255);
@@ -163,16 +137,21 @@ export function gridToContacts(grid: string[][], format: LinkedInImportFormat, m
     const status = isConnections ? "connected" : rec.status ? statusFrom(rec.status) : undefined;
     if (status) c.connectionStatus = status;
     contacts.push(c);
-  }
+  });
+  const duplicatesInFile = read.filter((r) => r.sameAs !== null).length;
   return {
     source: isConnections ? "connections" : format,
     contacts,
-    totalRows: data.length,
-    invalidUrl,
+    totalRows: rows.length,
+    invalidUrl: read.filter((r) => r.skip).length - duplicatesInFile,
     duplicatesInFile,
-    skippedOverLimit: data.length - taken.length,
+    skippedOverLimit: rows.length - taken.length,
+    skipped: skippedRows(read),
   };
 }
+
+export const gridToContacts = (grid: string[][], format: LinkedInImportFormat, maxRows = IMPORT_MAX_ROWS): LinkedInFileRead =>
+  tableToContacts(gridToTable(grid), format, maxRows);
 
 function cellText(cell: ExcelJS.Cell): string {
   const v = cell.value;
@@ -208,12 +187,12 @@ async function xlsxGrid(buf: Buffer): Promise<string[][]> {
   return grid;
 }
 
-/** Read an uploaded file (bytes) into contacts. */
-export async function parseLinkedInContactFile(buf: Buffer, format: LinkedInImportFormat, maxRows = IMPORT_MAX_ROWS): Promise<LinkedInFileRead> {
+/** An uploaded file (bytes) as a table: the import preview and the importer read it the same way. */
+export async function readLinkedInTable(buf: Buffer, format: LinkedInImportFormat): Promise<LinkedInTable> {
   let grid: string[][];
   if (format === "csv") {
     try {
-      grid = parseCsv(buf.toString("utf8").replace(/^﻿/, ""), {
+      grid = parseCsv(buf.toString("utf8").replace(/^\uFEFF/, ""), {
         relax_column_count: true,
         relax_quotes: true,
         skip_empty_lines: true,
@@ -226,5 +205,15 @@ export async function parseLinkedInContactFile(buf: Buffer, format: LinkedInImpo
     grid = await xlsxGrid(buf);
   }
   if (grid.length === 0) throw new LinkedInImportError("The file is empty.");
-  return gridToContacts(grid, format, maxRows);
+  return gridToTable(grid);
+}
+
+/** Read an uploaded file (bytes) into contacts. */
+export async function parseLinkedInContactFile(
+  buf: Buffer,
+  format: LinkedInImportFormat,
+  maxRows = IMPORT_MAX_ROWS,
+  picked?: Partial<ImportColumns> | null,
+): Promise<LinkedInFileRead> {
+  return tableToContacts(await readLinkedInTable(buf, format), format, maxRows, picked);
 }

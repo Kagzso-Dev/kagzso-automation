@@ -29,6 +29,7 @@ import { env } from "../../env.js";
 import { logger } from "../../logger.js";
 import { aiCallsConfig } from "../../config/aiCalls.js";
 import { aiCallFormatFromFilename, readAiCallSheet } from "../../domain/aiCallImport.js";
+import { columnProblem, pickedColumns } from "../importColumns.js";
 import { createDataQualityJob, detectDataQualityColumns, liveCallsRunning, overallScore } from "../../domain/dataQuality.js";
 import {
   checkColumns,
@@ -135,7 +136,12 @@ dataQualityRouter.post(
     }
     if (sheet.headers.length === 0) throw badRequest("The file has no header row");
     if (sheet.rows.length === 0) throw badRequest("The file has no data rows");
-    const mapping = detectDataQualityColumns(sheet.headers);
+    let mapping;
+    try {
+      mapping = detectDataQualityColumns(sheet.headers, sheet.rows, pickedColumns(req.body));
+    } catch (err) {
+      columnProblem(err);
+    }
     if (!mapping.phone) {
       throw badRequest(`No phone column found. Name one of the columns "Phone" or "Mobile". Columns in the file: ${sheet.headers.join(", ")}`);
     }

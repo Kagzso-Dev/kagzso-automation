@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import type { NextFunction, Request, Response } from "express";
 import multer from "multer";
 import { ImportFileError } from "../domain/importStream.js";
+import { ImportColumnError } from "@dispatch/shared";
 import { badRequest } from "./errors.js";
 
 export const IMPORT_MAX_FILE_BYTES = 500 * 1024 * 1024;
@@ -26,13 +27,13 @@ export function importUpload(maxBytes: number = IMPORT_MAX_FILE_BYTES) {
 
 /** A problem with the file itself (too big a pdf, …) → 400 with its message; anything else is rethrown. */
 export function importFileProblem(err: unknown): never {
-  if (err instanceof ImportFileError) throw badRequest(err.message);
+  if (err instanceof ImportFileError || err instanceof ImportColumnError) throw badRequest(err.message);
   throw err;
 }
 
 /** The file couldn't be read → 400: an ImportFileError's own message, or "Couldn't read the file: …". */
 export function unreadableFile(err: unknown): never {
-  if (err instanceof ImportFileError) throw badRequest(err.message);
+  if (err instanceof ImportFileError || err instanceof ImportColumnError) throw badRequest(err.message);
   throw badRequest(`Couldn't read the file: ${err instanceof Error ? err.message : String(err)}`);
 }
 

@@ -176,6 +176,8 @@ export interface ImportResult {
   invalidUrl: number;
   duplicatesInFile: number;
   skippedOverLimit: number;
+  /** Rows without a usable link and repeated ones, with the reason (the first 200). */
+  skippedRows?: { row: number; name: string; reason: string }[];
   created: number;
   updated: number;
   unchanged: number;

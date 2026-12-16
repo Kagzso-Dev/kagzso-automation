@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { BrandIcon } from "../components/automation/BrandIcons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "../lib/api";
-import { Pause, Play, Plus, Send, Trash2, Upload } from "lucide-react";
+import { api, apiResponse } from "../lib/api";
+import { Download, Pause, Play, Plus, Send, Trash2, Upload } from "lucide-react";
 import { FILTER_ROW, FILTER_SELECT, PageHeader, ROW_ACTIONS_CELL, SEARCH_INPUT, TABLE_ROW } from "../components/PageHeader";
 import { BulkActionBar } from "../components/BulkActionBar";
 import { Badge, EmptyState, ErrorNote, Modal, Skeleton, Table, type BadgeTone } from "../components/ui";
@@ -15,12 +15,13 @@ import { useConfirm } from "../components/confirm";
 import { useToast } from "../components/toast";
 import { SendWhatsApp, type WhatsAppRecipient } from "../components/SendWhatsApp";
 import { useWhatsAppConfig, WHATSAPP_NOT_CONFIGURED_HINT } from "../lib/whatsapp";
-import { archiveReasonLabel, formatPhoneDisplay } from "@dispatch/shared";
+import { archiveReasonLabel, formatPhoneDisplay, type ImportColumns, type SkippedRow } from "@dispatch/shared";
 import { PhoneInput, phoneInputOk } from "../components/PhoneInput";
 import { ImportCountsSummary, ImportSummaryCard } from "../components/ImportSummary";
 import { fullNumber } from "../lib/numberFormat";
 import { importFilterStepOn } from "../lib/importFilter";
 import { WhatsAppImportFilter } from "../components/ImportFilterFlows";
+import { importForm, ImportPreview, SkippedRowsList } from "../components/ImportPreview";
 import { ContactTagBadges, ContactTagFilter } from "../components/interestedLeads/ContactTags";
 import type { ContactTag } from "../lib/interestedLeads";
 
@@ -38,6 +39,11 @@ interface WhatsAppImportResult {
   alreadyArchived?: number;
   /** No usable phone number. */
   failed: number;
+  /** Of `updated`: nothing in the file was different. Absent from an older API. */
+  unchanged?: number;
+  /** Of `unchanged`: the name in our own export was only the WhatsApp profile name, so it was not saved. */
+  profileNameOnly?: number;
+  skippedRows?: SkippedRow[];
 }
 
 interface WContact {
@@ -285,25 +291,54 @@ export function WhatsAppContactsPage() {
   // The summary card below replaces the old "Contacts imported" toast: it also says what wasn't imported.
   const [importResult, setImportResult] = useState<{ filename: string; result: WhatsAppImportResult } | null>(null);
   const importMut = useMutation({
-    mutationFn: async (file: File) => {
-      const fd = new FormData();
-      fd.append("file", file);
+    mutationFn: async ({ file, columns }: { file: File; columns: ImportColumns }) => {
       const result = await api<WhatsAppImportResult>("/api/whatsapp/contacts/import", {
         method: "POST",
-        body: fd,
+        body: importForm(file, columns),
         notify: false,
       });
       return { filename: file.name, result };
     },
     onMutate: () => setImportResult(null),
     onSuccess: (r) => {
+      setPreviewFile(null);
       setImportResult(r);
       return qc.invalidateQueries({ queryKey: ["whatsapp-contacts"] });
     },
   });
-  // ENABLE_IMPORT_FILTER_STEP on: the file's rows open in the filter step first. Off: imported at once, as before.
-  const [filterFile, setFilterFile] = useState<File | null>(null);
-  const startImport = async (f: File) => ((await importFilterStepOn(qc)) ? setFilterFile(f) : importMut.mutate(f));
+  // Every file opens in a preview first (columns, names, skipped rows). ENABLE_IMPORT_FILTER_STEP on: the filter step is
+  // that preview; the column choice opens before it when no name or phone column was found, or on "Change columns".
+  const [previewFile, setPreviewFile] = useState<File | null>(null);
+  const [filterNext, setFilterNext] = useState(false);
+  const [filterFile, setFilterFile] = useState<{ file: File; columns: ImportColumns | null } | null>(null);
+  const [pickedColumns, setPickedColumns] = useState<ImportColumns | null>(null);
+  const startImport = async (f: File) => {
+    const filter = await importFilterStepOn(qc);
+    setFilterNext(filter);
+    setPickedColumns(null);
+    importMut.reset();
+    if (filter) setFilterFile({ file: f, columns: null });
+    else setPreviewFile(f);
+  };
+
+  const exportMut = useMutation({
+    mutationFn: async () => {
+      const res = await apiResponse("/api/whatsapp/contacts/export");
+      if (!res.ok) throw new Error("The contacts could not be exported. Try again.");
+      return { blob: await res.blob(), name: /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? "whatsapp-contacts.csv" };
+    },
+    onSuccess: ({ blob, name }) => {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    },
+    onError: (err) => toast.fromError(err, "Export failed"),
+  });
 
   const configured = config.data?.configured ?? false;
   const activeSelectedCount = items.filter(
@@ -337,12 +372,16 @@ export function WhatsAppContactsPage() {
         title="WhatsApp Contacts"
         logo={<BrandIcon brand="whatsapp" size={30} />}
         dangerAction={<SectionHardStopButton section="WHATSAPP" />}
-        secondaryActions={[{ label: "Import file", icon: Upload, onClick: () => fileRef.current?.click() }]}
+        secondaryActions={[
+          { label: "Import file", icon: Upload, onClick: () => fileRef.current?.click() },
+          { label: exportMut.isPending ? "Exporting…" : "Export", icon: Download, disabled: exportMut.isPending, onClick: () => exportMut.mutate() },
+        ]}
         primaryAction={{ label: "Add contact", icon: Plus, onClick: () => setShowAdd(true) }}
         helper={
           <>
             Import a <b>.csv</b> or <b>.xlsx</b> file with a <code>phone</code> column (plus optional{" "}
-            <code>first name</code>, <code>last name</code>, <code>business name</code>).
+            <code>name</code>, or <code>first name</code> and <code>last name</code>, and <code>business name</code>). You see a
+            preview before anything is saved.
           </>
         }
       />
@@ -361,12 +400,6 @@ export function WhatsAppContactsPage() {
       <SendScheduleCard channel="whatsapp" />
       <ContactStatsBar channel="whatsapp" listKey="whatsapp-contacts" />
 
-      {importMut.isPending && <div className="mb-3 text-sm text-slate-550">Uploading file…</div>}
-      {importMut.error && (
-        <div className="mb-3">
-          <ErrorNote error={importMut.error} />
-        </div>
-      )}
       {importResult && (
         <ImportSummaryCard title={`Import summary: ${importResult.filename}`} onDismiss={() => setImportResult(null)}>
           <ImportCountsSummary
@@ -377,7 +410,11 @@ export function WhatsAppContactsPage() {
                 : []
             }
             details={[
-              `Imported: ${fullNumber.format(importResult.result.created)} new, ${fullNumber.format(importResult.result.updated)} already saved (updated)`,
+              `Imported: ${fullNumber.format(importResult.result.created)} new, ${fullNumber.format(importResult.result.updated)} already saved ${
+                importResult.result.unchanged === undefined
+                  ? "(updated)"
+                  : `(${fullNumber.format(importResult.result.updated - importResult.result.unchanged)} changed, ${fullNumber.format(importResult.result.unchanged)} unchanged)`
+              }`,
               importResult.result.failed ? `${fullNumber.format(importResult.result.failed)} without a usable phone number` : null,
               importResult.result.duplicates
                 ? `${fullNumber.format(importResult.result.duplicates)} repeating a number from an earlier row (applied to that contact)`
@@ -385,10 +422,14 @@ export function WhatsAppContactsPage() {
               importResult.result.alreadyArchived
                 ? `${fullNumber.format(importResult.result.alreadyArchived)} already archived (skipped, not re-added; restore them from the Archived filter)`
                 : null,
+              importResult.result.profileNameOnly
+                ? `${fullNumber.format(importResult.result.profileNameOnly)} only had a WhatsApp profile name (not saved as the contact's name)`
+                : null,
             ]
               .filter(Boolean)
               .join(" · ")}
           />
+          <SkippedRowsList rows={importResult.result.skippedRows} total={importResult.result.failed} />
         </ImportSummaryCard>
       )}
       {del.error && (
@@ -626,9 +667,30 @@ export function WhatsAppContactsPage() {
 
       <AddContactModal open={showAdd} onClose={() => setShowAdd(false)} />
       <EditContactModal contact={editContact} onClose={() => setEditContact(null)} />
+      <ImportPreview
+        kind="whatsapp"
+        file={previewFile}
+        title="Import WhatsApp contacts"
+        onClose={() => setPreviewFile(null)}
+        initialColumns={pickedColumns}
+        confirmLabel={filterNext ? "Next: filter" : "Import"}
+        pending={importMut.isPending}
+        error={importMut.error}
+        onConfirm={(file, columns) => {
+          if (!filterNext) return importMut.mutate({ file, columns });
+          setPickedColumns(columns);
+          setPreviewFile(null);
+          setFilterFile({ file, columns });
+        }}
+      />
       <WhatsAppImportFilter
-        file={filterFile}
+        file={filterFile?.file ?? null}
+        columns={filterFile?.columns ?? null}
         onClose={() => setFilterFile(null)}
+        onChangeColumns={() => {
+          setPreviewFile(filterFile?.file ?? null);
+          setFilterFile(null);
+        }}
         onBack={() => {
           setFilterFile(null);
           fileRef.current?.click(); // back to choosing a file; nothing was imported

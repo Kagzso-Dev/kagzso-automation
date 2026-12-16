@@ -23,11 +23,12 @@ import { aiCallsConfig } from "../../config/aiCalls.js";
 import { isImportFilterStepEnabled } from "../../config/importFilterStep.js";
 import { whatsappConfig } from "../../config/whatsapp.js";
 import { aiCallFormatFromFilename, readAiCallSheetUpload } from "../../domain/aiCallImport.js";
-import { aiCallLanguage } from "@dispatch/shared";
+import { aiCallLanguage, resolveImportColumns } from "@dispatch/shared";
 import { detectExtraColumns } from "../../domain/dataQualityExport.js";
 import { AI_BATCH_SIZE, draftAiInfo, scoreDraftBatch } from "../../domain/importFilterAi.js";
 import { checkVoicecallDraft, checkWhatsAppDraft } from "../../domain/importFilterCheck.js";
 import { IMPORT_MAX_ROWS } from "../../domain/importLimit.js";
+import { columnProblem, pickedColumns } from "../importColumns.js";
 import { importUpload, removeUpload, unreadableFile } from "../importUpload.js";
 import { authRequired, requireRole } from "../middleware/auth.js";
 import { AppError, badRequest, notFound, wrap } from "../errors.js";
@@ -76,7 +77,8 @@ importFilterRouter.post(
     }
     if (sheet.headers.length === 0) throw badRequest("The file has no header row");
     if (sheet.rows.length === 0) throw badRequest("The file has no data rows");
-    const checks = await checkWhatsAppDraft(sheet.headers, sheet.rows, whatsappConfig.defaultCountryCode, aiCallsConfig.defaultCountryCode);
+    const picked = pickedColumns(req.body);
+    const checks = await checkWhatsAppDraft(sheet.headers, sheet.rows, whatsappConfig.defaultCountryCode, aiCallsConfig.defaultCountryCode, picked).catch(columnProblem);
     res.json({
       filename: file.originalname,
       headers: sheet.headers,
@@ -85,6 +87,7 @@ importFilterRouter.post(
       maxRows: sheet.maxRows,
       truncated: sheet.truncated,
       checks,
+      columns: resolveImportColumns("whatsapp", sheet.headers, sheet.rows, picked),
       extraColumns: detectExtraColumns(sheet.headers),
     });
   }),

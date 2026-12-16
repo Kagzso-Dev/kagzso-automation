@@ -1,4 +1,5 @@
-import { normalizePhoneE164 } from "./aiCalls.js";
+import { normalizePhoneE164, shortenedBySpreadsheet } from "./aiCalls.js";
+import { cleanText } from "./contactFields.js";
 
 /* ------------------------------------------------------------------ phone numbers (shared) */
 // One set of phone rules for every channel. Input may be "+971 50 123 4567",
@@ -45,8 +46,8 @@ export type ContactPhoneResult = { ok: true; phone: string } | { ok: false };
  * "+<country>…" / "00<country>…" number.
  */
 export function toContactPhone(raw: string): ContactPhoneResult {
-  const s = String(raw ?? "").trim();
-  if (!s) return { ok: false };
+  const s = cleanText(raw).replace(/^'+/, "").trim();
+  if (!s || shortenedBySpreadsheet(s)) return { ok: false };
   const international = s.startsWith("+") || /^\s*00/.test(s);
   if (international) {
     const e164 = normalizePhoneE164(s, "91");

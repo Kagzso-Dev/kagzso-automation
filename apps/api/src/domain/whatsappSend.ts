@@ -40,10 +40,14 @@ export const FIRST_NAME_FALLBACK = "there";
 export function buildWhatsAppVars(input: WhatsAppVarsInput): Record<string, string> {
   const first = input.firstName ?? "";
   const last = input.lastName ?? "";
+  const full = [first, last].filter(Boolean).join(" ");
   return {
     first_name: first.trim() ? first : FIRST_NAME_FALLBACK,
     last_name: last,
-    full_name: [first, last].filter(Boolean).join(" "),
+    full_name: full,
+    // {{name}} and {{customer_name}} are the full name too; like full_name, empty = that recipient is skipped.
+    name: full,
+    customer_name: full,
     business_name: input.businessName ?? "",
     phone: input.phone ?? "",
   };

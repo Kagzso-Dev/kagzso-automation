@@ -22,7 +22,7 @@ vi.mock("../src/queue/queues.js", async (orig) => ({
   enqueueDataQuality: async (job: unknown) => void enqueued.push(job),
 }));
 
-const { checkDraftRows, checkWhatsAppDraft, whatsappPhoneHeader, WHATSAPP_NO_NUMBER } = await import("../src/domain/importFilterCheck.js");
+const { checkDraftRows, checkWhatsAppDraft, WHATSAPP_NO_NUMBER } = await import("../src/domain/importFilterCheck.js");
 const { checkRows, loadLookups } = await import("../src/domain/dataQuality.js");
 
 const MODELS = ["contact", "whatsAppContact", "aiCallLog", "aiCallCustomer", "dataQualityJob", "dataQualityRecord", "dataQualityExportLog"];
@@ -119,13 +119,6 @@ describe("checkWhatsAppDraft: rows as the WhatsApp importer reads them", () => {
     Email: email,
   });
 
-  it("finds the importer's own phone column", () => {
-    expect(whatsappPhoneHeader(headers)).toBe("Phone");
-    expect(whatsappPhoneHeader(["WhatsApp Number", "Name"])).toBe("WhatsApp Number");
-    // Data Quality would read "Contact Number"; the WhatsApp importer doesn't.
-    expect(whatsappPhoneHeader(["Contact Number", "Name"])).toBeNull();
-  });
-
   it("marks what the importer would take, and numbers already saved", async () => {
     const checks = await checkWhatsAppDraft(
       headers,
@@ -137,11 +130,11 @@ describe("checkWhatsAppDraft: rows as the WhatsApp importer reads them", () => {
       ],
       "91",
     );
-    // The check reads the row as the Data Quality page does (its name column is "First Name"), so it matches that page.
-    expect(checks[0]).toMatchObject({ name: "Ravi", businessName: "Ravi Traders", email: "ravi@x.in", phoneType: "mobile", importable: true, alreadySaved: false });
+    // The name shown is the name that is saved: first and last joined.
+    expect(checks[0]).toMatchObject({ name: "Ravi Kumar", businessName: "Ravi Traders", email: "ravi@x.in", phoneType: "mobile", importable: true, alreadySaved: false });
     expect(checks[1]).toMatchObject({ phone: DQ_IN_WHATSAPP, importable: true, alreadySaved: true });
     expect(checks[1]!.flags).toContain("in_whatsapp");
-    expect(checks[2]).toMatchObject({ name: "Chennai", phoneType: "landline", importable: false, importProblem: WHATSAPP_NO_NUMBER, alreadySaved: false });
+    expect(checks[2]).toMatchObject({ name: "Chennai Office", phoneType: "landline", importable: false, importProblem: expect.stringContaining(WHATSAPP_NO_NUMBER), alreadySaved: false });
     expect(checks[3]).toMatchObject({ phoneType: "none", importable: false });
     expect(fake.T("whatsAppContact")).toHaveLength(1); // unchanged
     expectNothingWritten();
@@ -155,10 +148,14 @@ describe("checkWhatsAppDraft: rows as the WhatsApp importer reads them", () => {
     ]);
   });
 
-  it("a file without a column the importer reads as the phone: nothing is importable (Data Quality still reads it)", async () => {
-    const checks = await checkWhatsAppDraft(["Contact Number", "Name"], [{ "Contact Number": "9876500101", Name: "Ravi" }], "91");
-    // Data Quality reads "Contact Number" (so the check matches that page); the WhatsApp importer does not.
-    expect(checks[0]).toMatchObject({ importable: false, importProblem: WHATSAPP_NO_NUMBER, phoneType: "mobile", name: "Ravi" });
+  it("\"Contact Number\" and \"Name\" are read here and by the importer alike; no phone column = nothing importable", async () => {
+    const [ok] = await checkWhatsAppDraft(["Contact Number", "Name"], [{ "Contact Number": "9876500101", Name: "Ravi" }], "91");
+    expect(ok).toMatchObject({ importable: true, importProblem: null, phoneType: "mobile", name: "Ravi" });
+    const [none] = await checkWhatsAppDraft(["Ref", "Name"], [{ Ref: "9876500101", Name: "Ravi" }], "91");
+    expect(none).toMatchObject({ importable: false, importProblem: expect.stringContaining("No phone number"), name: "Ravi" });
+    // …unless the column is picked by hand.
+    const [picked] = await checkWhatsAppDraft(["Ref", "Who"], [{ Ref: "9876500101", Who: "Ravi" }], "91", "91", { phone: "Ref", name: "Who" });
+    expect(picked).toMatchObject({ importable: true, name: "Ravi", phone: "+919876500101" });
     expectNothingWritten();
   });
 });

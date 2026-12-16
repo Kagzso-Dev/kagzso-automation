@@ -367,6 +367,11 @@ export const triggerWebhookInput = z.object({
     .object({
       firstName: z.string().max(120).optional(),
       lastName: z.string().max(120).optional(),
+      // The full name under any of these, when firstName / lastName aren't sent.
+      name: z.string().max(240).optional(),
+      fullName: z.string().max(240).optional(),
+      customerName: z.string().max(240).optional(),
+      contactName: z.string().max(240).optional(),
       customFields: customFields.optional(),
     })
     .optional(),

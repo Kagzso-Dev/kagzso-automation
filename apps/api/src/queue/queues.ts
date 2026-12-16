@@ -1,3 +1,4 @@
+import type { ImportColumns } from "@dispatch/shared";
 import { env } from "../env.js";
 import { enqueue } from "./engine.js";
 import type { ContactFileRead } from "../domain/contactImport.js";
@@ -38,6 +39,8 @@ export interface ContactImportJob {
   filename: string;
   format: "csv" | "xlsx" | "pdf";
   listId?: string;
+  /** the columns picked in the import preview (fileBase64 only; `parsed` was read with them) */
+  columns?: Partial<ImportColumns>;
 }
 
 /** Orchestrates one drip batch — sends one contact per run, then re-schedules itself. */

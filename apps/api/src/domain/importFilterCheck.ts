@@ -5,10 +5,9 @@
 // no queue. The AI score comes afterwards, a few rows at a time (domain/importFilterAi.ts), and is not saved.
 // The rows stay in the browser until "Import N selected" sends them to the page's own importer.
 
-import { normalizePhoneE164, sanitizeCountryCode } from "@dispatch/shared";
+import { EMAIL_HEADINGS, findHeading, normalizePhoneE164, readImportRows, resolveImportColumns, sanitizeCountryCode, toWhatsAppDigits, type ImportColumns } from "@dispatch/shared";
 import {
   checkRows,
-  detectDataQualityColumns,
   loadLookups,
   overallScore,
   type DqExcludedReason,
@@ -17,7 +16,6 @@ import {
 } from "./dataQuality.js";
 import { phoneType, tierFor, type PhoneType, type Tier } from "./dataQualityExport.js";
 import { findUsed, type UsedInfo } from "./importFilterUsed.js";
-import { rowsToWhatsAppContacts } from "./whatsappImport.js";
 
 /** One row as the page's importer reads it. */
 export interface DraftRowInput {
@@ -78,14 +76,6 @@ export async function checkDraftRows(rows: DraftRowInput[], defaultCountryCode: 
 
 /* ------------------------------------------------------------------ WhatsApp Contacts */
 
-/** A valid Indian mobile: only used to ask the WhatsApp importer which column it reads as the phone. */
-const PROBE_PHONE = "+919876543210";
-
-/** The header the WhatsApp importer reads as the phone number (null = none), found with the importer itself. */
-export function whatsappPhoneHeader(headers: string[]): string | null {
-  return headers.find((h) => rowsToWhatsAppContacts([{ [h]: PROBE_PHONE }]).length === 1) ?? null;
-}
-
 export type WhatsAppDraftCheck = DraftCheck & {
   /** The WhatsApp importer would take this row (it has a number WhatsApp can use). */
   importable: boolean;
@@ -99,39 +89,37 @@ export type WhatsAppDraftCheck = DraftCheck & {
 export const WHATSAPP_NO_NUMBER = "No usable WhatsApp number: the importer skips this row";
 
 /**
- * Each row as the Data Quality page reads it (its own column names: name, phone, business, email), so the check,
- * the score, the tier and the AI score are the ones Data Quality shows for the same file; whether the row can be
- * imported comes from the WhatsApp importer itself (its own column names and phone rule). A column Data Quality
- * does not find falls back to the importer's reading. The email column is also used for "already sent" (email
- * logs, Send Queue). Read-only.
+ * Each row exactly as the WhatsApp importer reads it (the shared rules: the same name, number and business, with the
+ * columns picked in the preview, else detected), checked and scored with Data Quality's own rules. So the name shown
+ * here is the name that is saved. The email column is also used for "already sent" (email logs, Send Queue). Read-only.
  */
 export async function checkWhatsAppDraft(
   headers: string[],
   rows: Record<string, string>[],
   defaultCountryCode: string | undefined,
   callCountryCode = "91",
+  picked?: Partial<ImportColumns> | null,
 ): Promise<WhatsAppDraftCheck[]> {
   // The WhatsApp importer's own rule for the country code (an unusable setting counts as 91).
   const cc = sanitizeCountryCode(defaultCountryCode);
-  const phoneHeader = whatsappPhoneHeader(headers);
-  const dq = detectDataQualityColumns(headers);
-  const emailHeader = dq.email;
-  const cell = (row: Record<string, string>, h: string) => (row[h] ?? "").trim() || null;
-  const inputs = rows.map((row) => {
-    const [contact] = rowsToWhatsAppContacts([row], defaultCountryCode); // what would be imported
-    // The names and business even when the number is unusable (the importer reads them the same way).
-    const [fields] = rowsToWhatsAppContacts([{ ...row, [phoneHeader ?? "phone"]: PROBE_PHONE }]);
-    const raw = phoneHeader ? (row[phoneHeader] ?? "").trim() : "";
-    return {
-      input: {
-        name: dq.name ? cell(row, dq.name) : [fields?.firstName, fields?.lastName].filter(Boolean).join(" ") || null,
-        phone: dq.phone ? cell(row, dq.phone) : contact ? `+${contact.phone}` : raw || null,
-        business: dq.business ? cell(row, dq.business) : (fields?.businessName ?? null),
-        email: emailHeader ? cell(row, emailHeader) : null,
-      },
-      importable: !!contact,
-    };
-  });
+  const columns = resolveImportColumns("whatsapp", headers, rows, picked);
+  const read = readImportRows("whatsapp", rows, columns, defaultCountryCode);
+  const emailHeader = findHeading(headers, EMAIL_HEADINGS);
+  // The cell as written; when the importer took the number from another phone column, that number.
+  const phoneCell = (row: Record<string, string>, taken: string | null) => {
+    const raw = columns.phone ? (row[columns.phone] ?? "").trim() : "";
+    return taken && !toWhatsAppDigits(raw, defaultCountryCode) ? `+${taken}` : raw || null;
+  };
+  const inputs = read.map((r, i) => ({
+    input: {
+      name: r.name || null,
+      phone: phoneCell(rows[i]!, r.phone),
+      business: r.businessName,
+      email: emailHeader ? (rows[i]![emailHeader] ?? "").trim() || null : null,
+    },
+    importable: !!r.phone,
+    problem: r.skip,
+  }));
   // The Data Quality page's country code for its checks (an unusable setting counts as 91).
   const checks = await checkDraftRows(
     inputs.map((i) => i.input),
@@ -145,7 +133,7 @@ export async function checkWhatsAppDraft(
   return checks.map((c, i) => ({
     ...c,
     importable: inputs[i]!.importable,
-    importProblem: inputs[i]!.importable ? null : WHATSAPP_NO_NUMBER,
+    importProblem: inputs[i]!.importable ? null : `${WHATSAPP_NO_NUMBER}${inputs[i]!.problem ? ` (${inputs[i]!.problem})` : ""}`,
     alreadySaved: inputs[i]!.importable && !!used[i]!.inContacts,
     used: used[i]!,
   }));

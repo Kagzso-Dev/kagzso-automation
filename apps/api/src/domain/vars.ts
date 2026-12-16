@@ -24,5 +24,9 @@ export function buildVars(contact: Contact, payload?: Record<string, unknown>): 
       }
     }
   }
+  // Other ways a template may ask for the name. A custom field or event value with the same name keeps priority.
+  for (const k of NAME_ALIASES) if (!(k in vars)) vars[k] = vars.full_name!;
   return vars;
 }
+
+const NAME_ALIASES = ["name", "Name", "customer_name", "Customer_Name", "contact_name"];

@@ -1,17 +1,18 @@
 import { parse as parseCsv } from "csv-parse/sync";
-import { toContactPhone } from "@dispatch/shared";
+import { readImportRows, resolveImportColumns, skippedRows, toContactPhone, type ImportColumns, type SkippedRow } from "@dispatch/shared";
 import ExcelJS from "exceljs";
 // pdf-parse's package entry runs a debug block when required as the main module;
 // the lib path is the plain function with no side effects.
 import pdfParse from "pdf-parse/lib/pdf-parse.js";
 import { readFile } from "node:fs/promises";
+import { headersOf, sheetHeaders, sheetRecord } from "./importCells.js";
 import { applyImportLimit, hasData, IMPORT_MAX_ROWS, streamedLimit, type ImportLimit } from "./importLimit.js";
 import { ImportFileError, streamCsvRows, streamXlsxRows } from "./importStream.js";
 
 /** Files up to this size are read into memory, exactly as before; bigger ones are streamed (a pdf can't be). */
 export const CONTACT_FILE_IN_MEMORY_BYTES = 10 * 1024 * 1024;
 
-const CSV_OPTIONS = { columns: true, skip_empty_lines: true, trim: true } as const;
+const CSV_OPTIONS = { columns: true, bom: true, skip_empty_lines: true, trim: true, relax_column_count: true } as const;
 
 export interface ParsedContact {
   email: string;
@@ -25,31 +26,6 @@ export interface ParsedContact {
 export type ImportFormat = "csv" | "xlsx" | "pdf";
 
 const EMAIL_RE = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi;
-
-/** Column header → canonical field. Everything unmatched becomes a customField. */
-const HEADER_ALIASES: Record<string, keyof Omit<ParsedContact, "customFields">> = {
-  email: "email",
-  "email address": "email",
-  "e-mail": "email",
-  firstname: "firstName",
-  "first name": "firstName",
-  first: "firstName",
-  first_name: "firstName",
-  lastname: "lastName",
-  "last name": "lastName",
-  last: "lastName",
-  last_name: "lastName",
-  phone: "phone",
-  "phone number": "phone",
-  mobile: "phone",
-  telephone: "phone",
-  business: "businessName",
-  "business name": "businessName",
-  company: "businessName",
-  "company name": "businessName",
-  organisation: "businessName",
-  organization: "businessName",
-};
 
 export function formatFromFilename(filename: string): ImportFormat | null {
   const ext = filename.toLowerCase().split(".").pop();
@@ -75,26 +51,41 @@ export function extractEmails(text: string): string[] {
   return [...seen];
 }
 
-/** Turn header-keyed rows into ParsedContact records. Rows with no `@` are dropped. */
-export function rowsToContacts(rows: Record<string, unknown>[]): ParsedContact[] {
-  const out: ParsedContact[] = [];
-  for (const row of rows) {
-    const contact: ParsedContact = { email: "", customFields: {} };
-    for (const [rawKey, rawVal] of Object.entries(row)) {
-      const key = String(rawKey).trim().toLowerCase();
-      const val = rawVal == null ? "" : String(rawVal).trim();
-      if (!val) continue;
-      const field = HEADER_ALIASES[key];
-      if (field === "email") contact.email = val.toLowerCase();
-      else if (field === "phone") {
-        const phone = normalizePhone(val);
-        if (phone) contact.phone = phone;
-      } else if (field) contact[field] = val;
-      else contact.customFields[String(rawKey).trim()] = val;
+/**
+ * Header-keyed rows → contacts (the shared rules, @dispatch/shared contactImportRows.ts), with the columns picked in the
+ * preview, else detected. Every other column is kept as a custom field. Rows without an email are left out, with the reason.
+ */
+export function readContactRows(
+  rows: Record<string, unknown>[],
+  picked?: Partial<ImportColumns> | null,
+  headers: string[] = headersOf(rows),
+): { contacts: ParsedContact[]; skipped: SkippedRow[] } {
+  const columns = resolveImportColumns("email", headers, rows, picked);
+  const taken = new Set(Object.values(columns).filter(Boolean));
+  const read = readImportRows("email", rows, columns);
+  const contacts: ParsedContact[] = [];
+  read.forEach((r, i) => {
+    if (r.skip) return;
+    const customFields: Record<string, string> = {};
+    for (const [key, raw] of Object.entries(rows[i]!)) {
+      const val = raw == null ? "" : String(raw).trim();
+      if (val && !taken.has(key)) customFields[key.trim()] = val;
     }
-    if (contact.email.includes("@")) out.push(contact);
-  }
-  return out;
+    contacts.push({
+      email: r.email!,
+      ...(r.firstName ? { firstName: r.firstName } : {}),
+      ...(r.lastName ? { lastName: r.lastName } : {}),
+      ...(r.phone ? { phone: r.phone } : {}),
+      ...(r.businessName ? { businessName: r.businessName } : {}),
+      customFields,
+    });
+  });
+  return { contacts, skipped: skippedRows(read) };
+}
+
+/** The contacts only: rows with no `@` are left out. */
+export function rowsToContacts(rows: Record<string, unknown>[], picked?: Partial<ImportColumns> | null): ParsedContact[] {
+  return readContactRows(rows, picked).contacts;
 }
 
 async function readXlsxRows(buf: Buffer): Promise<Record<string, string>[]> {
@@ -116,45 +107,13 @@ async function readXlsxRows(buf: Buffer): Promise<Record<string, string>[]> {
   return rows;
 }
 
-/** Header name by column number (row 1). */
-function sheetHeaders(row: ExcelJS.Row | undefined): string[] {
-  const headers: string[] = [];
-  row?.eachCell({ includeEmpty: false }, (cell, col) => {
-    headers[col] = cellText(cell).trim();
-  });
-  return headers;
-}
-
-/** One data row keyed by header; null when nothing is under a header. */
-function sheetRecord(row: ExcelJS.Row, headers: string[]): Record<string, string> | null {
-  const obj: Record<string, string> = {};
-  row.eachCell({ includeEmpty: false }, (cell, col) => {
-    const header = headers[col];
-    if (header) obj[header] = cellText(cell);
-  });
-  return Object.keys(obj).length > 0 ? obj : null;
-}
-
-/** ExcelJS cell values can be strings, numbers, dates, or rich objects. */
-function cellText(cell: ExcelJS.Cell): string {
-  const v = cell.value;
-  if (v == null) return "";
-  if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") return String(v);
-  if (v instanceof Date) return v.toISOString();
-  if (typeof v === "object") {
-    if ("text" in v && v.text != null) return String(v.text);
-    if ("result" in v && v.result != null) return String(v.result);
-    if ("richText" in v && Array.isArray(v.richText)) return v.richText.map((r) => r.text).join("");
-    if ("hyperlink" in v && v.hyperlink) return String(v.hyperlink).replace(/^mailto:/i, "");
-  }
-  return "";
-}
-
 export interface ContactFileRead {
   /** Selected rows that have an email address, in file order. */
   contacts: ParsedContact[];
   /** Selected rows without an email address. Not imported. */
   noEmail: number;
+  /** Those rows, with the reason (absent on a job queued by an older version). */
+  skipped?: SkippedRow[];
   /** Rows in the file, and how many were taken (the first maxRows) or left for another file. */
   limit: ImportLimit;
 }
@@ -168,6 +127,7 @@ export async function parseContactFile(
   buf: Buffer,
   format: ImportFormat,
   maxRows: number = IMPORT_MAX_ROWS,
+  picked?: Partial<ImportColumns> | null,
 ): Promise<ContactFileRead> {
   if (format === "pdf") {
     const { text } = await pdfParse(buf);
@@ -179,8 +139,8 @@ export async function parseContactFile(
       ? (parseCsv(buf.toString("utf8"), CSV_OPTIONS) as Record<string, string>[])
       : await readXlsxRows(buf);
   const { rows, limit } = applyImportLimit(all.filter(hasData), maxRows);
-  const contacts = rowsToContacts(rows);
-  return { contacts, noEmail: rows.length - contacts.length, limit };
+  const { contacts, skipped } = readContactRows(rows, picked);
+  return { contacts, noEmail: skipped.length, skipped, limit };
 }
 
 /**
@@ -193,8 +153,9 @@ export async function parseContactUpload(
   size: number,
   format: ImportFormat,
   maxRows: number = IMPORT_MAX_ROWS,
+  picked?: Partial<ImportColumns> | null,
 ): Promise<ContactFileRead> {
-  if (size <= CONTACT_FILE_IN_MEMORY_BYTES) return parseContactFile(await readFile(path), format, maxRows);
+  if (size <= CONTACT_FILE_IN_MEMORY_BYTES) return parseContactFile(await readFile(path), format, maxRows, picked);
   if (format === "pdf") {
     throw new ImportFileError("A PDF can be up to 10 MB. Save the list as .csv or .xlsx (any size up to 500 MB), or split the PDF.");
   }
@@ -208,6 +169,6 @@ export async function parseContactUpload(
     rows = sheet.rows.map((r) => sheetRecord(r, headers)).filter((r): r is Record<string, string> => r !== null && hasData(r));
     counted = sheet.totalRows;
   }
-  const contacts = rowsToContacts(rows);
-  return { contacts, noEmail: rows.length - contacts.length, limit: streamedLimit(rows.length, counted, maxRows) };
+  const { contacts, skipped } = readContactRows(rows, picked);
+  return { contacts, noEmail: skipped.length, skipped, limit: streamedLimit(rows.length, counted, maxRows) };
 }

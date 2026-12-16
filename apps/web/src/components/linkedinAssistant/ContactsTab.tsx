@@ -1,5 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import type { ImportColumns } from "@dispatch/shared";
+import { importForm, ImportPreview } from "../ImportPreview";
 import { api } from "../../lib/api";
 import {
   LINKEDIN_ASSISTANT_API,
@@ -268,9 +270,8 @@ function ImportFile({ open, onClose, templates }: { open: boolean; onClose: () =
   const [file, setFile] = useState<File | null>(null);
   const [templateId, setTemplateId] = useState("");
   const run = useMutation({
-    mutationFn: () => {
-      const fd = new FormData();
-      fd.append("file", file!);
+    mutationFn: (columns: ImportColumns) => {
+      const fd = importForm(file!, columns);
       if (templateId) fd.append("templateId", templateId);
       return api<AddResult & { totalRows: number }>(`${LINKEDIN_ASSISTANT_API}/contacts/import`, { method: "POST", body: fd, notify: false });
     },
@@ -283,21 +284,37 @@ function ImportFile({ open, onClose, templates }: { open: boolean; onClose: () =
     onError: (err) => toast.fromError(err),
   });
   return (
-    <Modal open={open} onClose={onClose} title="Import contacts">
-      <div className="grid gap-3">
-        <p className="text-sm text-slate-600">LinkedIn's Connections.csv, or any CSV / XLSX with a LinkedIn profile URL column (name, company and position are read when present). People on the do-not-contact list are skipped.</p>
-        <Field label="File" htmlFor="la-import-file">
-          <input id="la-import-file" type="file" accept=".csv,.xlsx" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
-        </Field>
+    <>
+      <Modal open={open && !file} onClose={onClose} title="Import contacts">
+        <div className="grid gap-3">
+          <p className="text-sm text-slate-600">
+            LinkedIn's Connections.csv, or any CSV / XLSX with a LinkedIn profile URL column (name, company and position are read when present). People on the
+            do-not-contact list are skipped. You see a preview before anything is saved.
+          </p>
+          <Field label="File" htmlFor="la-import-file">
+            <input id="la-import-file" type="file" accept=".csv,.xlsx" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+          </Field>
+          <div className="flex gap-2">
+            <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
+          </div>
+        </div>
+      </Modal>
+      <ImportPreview
+        kind="linkedin_assistant"
+        file={open ? file : null}
+        title="Import contacts"
+        onClose={() => {
+          setFile(null);
+          onClose();
+        }}
+        pending={run.isPending}
+        onConfirm={(_file, columns) => run.mutate(columns)}
+      >
         <Field label="Template for these people" htmlFor="la-import-template">
           <TemplateSelect id="la-import-template" value={templateId} onChange={setTemplateId} templates={templates} />
         </Field>
-        <div className="flex gap-2">
-          <button type="button" className="btn-primary" disabled={!file || run.isPending} onClick={() => run.mutate()}>Import</button>
-          <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
-        </div>
-      </div>
-    </Modal>
+      </ImportPreview>
+    </>
   );
 }
 
@@ -332,7 +349,7 @@ function FromInbox({ open, onClose, templates }: { open: boolean; onClose: () =>
         <Field label="Search" htmlFor="la-inbox-search">
           <input id="la-inbox-search" className="input" value={search} onChange={(e) => setSearch(e.target.value)} />
         </Field>
-        {q.isLoading ? <Spinner /> : q.error ? <ErrorNote error={q.error} /> : !q.data!.items.length ? <p className="text-sm text-slate-550">No LinkedIn Inbox contacts.</p> : (
+        {q.error ? <ErrorNote error={q.error} /> : !q.data ? <Spinner /> : !q.data.items.length ? <p className="text-sm text-slate-550">No LinkedIn Inbox contacts.</p> : (
           <ul className="scroll-thin max-h-72 divide-y divide-line/60 overflow-y-auto rounded-lg border border-line/70">
             {q.data!.items.map((r) => {
               const blocked = r.listed || r.doNotContact;

@@ -655,3 +655,18 @@ describe.runIf(!!process.env.DQ_REAL_FILE)("the real file (DQ_REAL_FILE)", () =>
     expect(new Set(writes.map((w) => w.split(".")[0]))).toEqual(new Set(["dataQualityJob", "dataQualityRecord", "dataQualityExportLog"]));
   }, 600_000);
 });
+
+describe("names", () => {
+  it("First + Last Name are joined; a column picked in the preview is used", async () => {
+    const send = async (csv: string, columns?: unknown) => {
+      const fd = new FormData();
+      fd.append("file", new Blob([csv], { type: "text/csv" }), "leads.csv");
+      if (columns) fd.append("columns", JSON.stringify(columns));
+      return (await call("/api/data-quality/jobs", { method: "POST", role: "ADMIN", body: fd, sub: "u-names" })).status; // own upload limit
+    };
+    expect(await send("First Name,Last Name,Phone\nபிரியா,குமார்,9876500101\n")).toBeLessThan(300);
+    expect(await send("Who,Phone\nAnitha 🌸,9876500102\n", { name: "Who", phone: "Phone" })).toBeLessThan(300);
+    expect(await send("Who,Phone\nAnitha,9876500102\n", { name: "Nope", phone: "Phone" })).toBe(400);
+    expect(records().map((r) => r.name)).toEqual(["பிரியா குமார்", "Anitha 🌸"]);
+  });
+});

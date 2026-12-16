@@ -142,6 +142,9 @@ vi.mock("../src/lib/api", async (importOriginal) => ({
     if (path === "/api/import-filter/ai")
       return state.ai?.info ?? { available: false, provider: "ollama", label: "Ollama", model: null, reason: "not set up", minGapMs: 0, maxFailures: 5, batchSize: 5, liveCalls: false };
     if (path === "/api/import-filter/ai-score") return state.ai!.score!((opts as { json: { rows: never[] } }).json.rows);
+    if (path === "/api/import-preview/whatsapp")
+      return { filename: "contacts.csv", headers: ["phone"], rows: [{ phone: "9876500101" }], columns: { name: null, last_name: null, phone: "phone", email: null, business_name: null, profile_url: null }, totalRows: 1, maxRows: 1000, countryCode: "91" };
+    if (path.startsWith("/api/import-preview/")) return { rows: {} };
     if (path === "/api/import-filter/whatsapp/preview") return state.extra ? WA_PREVIEW_EXTRA : WA_PREVIEW;
     if (path === "/api/import-filter/voicecall/check") return state.extra ? { checks: VC_CHECKS, extraColumns: VC_EXTRA_COLUMNS } : { checks: VC_CHECKS };
     if (path === "/api/whatsapp/contacts/import") return { totalRows: 2, maxRows: 1000, selectedRows: 2, skippedOverLimit: 0, created: 1, updated: 1, duplicates: 0, failed: 0 };
@@ -250,11 +253,14 @@ describe("page defaults and filters", () => {
 /* ------------------------------------------------------------------ WhatsApp Contacts */
 
 describe("WhatsApp Contacts → Import file", () => {
-  it("flag OFF: the file is imported at once, exactly as before (no filter step)", async () => {
+  it("flag OFF: a preview, then the original file is imported (no filter step)", async () => {
     wrap(<WhatsAppContactsPage />);
     await screen.findByText("Import file");
     const file = new File(["phone\n9876500101\n"], "contacts.csv", { type: "text/csv" });
     pick(fileInput(".csv,.xlsx"), file);
+    const go = await screen.findByRole("button", { name: "Import 1 row" });
+    expect(posted("/api/whatsapp/contacts/import")).toEqual([]); // nothing saved yet
+    fireEvent.click(go);
     await waitFor(() => expect(posted("/api/whatsapp/contacts/import")).toHaveLength(1));
     const body = vi.mocked(api).mock.calls.find(([p]) => p === "/api/whatsapp/contacts/import")![1]!.body as FormData;
     expect(body.get("file")).toBe(file); // the original file, untouched

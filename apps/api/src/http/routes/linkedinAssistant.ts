@@ -36,6 +36,7 @@ import {
 import { formatFromFilename, LinkedInImportError, parseLinkedInContactFile } from "../../domain/linkedinInbox/import.js";
 import { ASSISTANT_ACTIONS, ASSISTANT_VARIABLES, CONTACT_STATUSES, LABELS, STATUS_LABELS, type AssistantAction } from "../../domain/linkedinAssistant/rules.js";
 import * as store from "../../domain/linkedinAssistant/store.js";
+import { columnProblem, pickedColumns } from "../importColumns.js";
 import { authRequired, requireRole } from "../middleware/auth.js";
 import { AppError, badRequest, notFound } from "../errors.js";
 
@@ -224,7 +225,7 @@ linkedinAssistantRouter.post(
     const format = formatFromFilename(req.file.originalname);
     if (!format) throw badRequest("Only .csv and .xlsx files can be imported.");
     const t = typeof req.body?.templateId === "string" && req.body.templateId ? String(req.body.templateId).slice(0, 191) : null;
-    const file = await parseLinkedInContactFile(req.file.buffer, format, ASSISTANT_ADD_MAX);
+    const file = await parseLinkedInContactFile(req.file.buffer, format, ASSISTANT_ADD_MAX, pickedColumns(req.body)).catch(columnProblem);
     const saved = await store.addContacts(file.contacts.map(store.fromParsed), file.source, t, me(req));
     res.json({
       source: file.source,
@@ -232,6 +233,7 @@ linkedinAssistantRouter.post(
       invalidUrl: file.invalidUrl + saved.invalidUrl,
       duplicatesInFile: file.duplicatesInFile,
       skippedOverLimit: file.skippedOverLimit,
+      skippedRows: file.skipped.slice(0, 200),
       added: saved.added,
       alreadyListed: saved.alreadyListed,
       doNotContact: saved.doNotContact,

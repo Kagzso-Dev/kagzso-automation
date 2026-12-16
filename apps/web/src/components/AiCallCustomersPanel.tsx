@@ -19,7 +19,9 @@ import {
   type AiCallCustomerField,
   type AiCallLanguage,
   type AiCallStage,
+  readFullName,
 } from "@dispatch/shared";
+import { LastNameColumn, useSavedRowNotes } from "./ImportPreview";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useAiCallsConfig, type AiCallsConfig } from "../lib/aiCalls";
@@ -605,7 +607,7 @@ function ImportFlow({ onClose }: { onClose: () => void }) {
   const [also, setAlso] = useState<AiCallLanguage[]>([]);
   const [perLanguage, setPerLanguage] = useState<LanguageImportSummary[] | null>(null);
   // ENABLE_IMPORT_FILTER_STEP on: the columns are matched automatically and the rows open straight in the filter
-  // step (the column screen shows only when no Phone column was found, or on "Change columns"). Off: as before.
+  // step (the column screen shows only when no Phone or no Name column was found, or on "Change columns"). Off: as before.
   const filterStep = useImportFilterStep();
   const [filtering, setFiltering] = useState(false);
 
@@ -615,7 +617,7 @@ function ImportFlow({ onClose }: { onClose: () => void }) {
       fd.append("file", file);
       const s = await api<CustomerSheet>("/api/ai-call-customers/parse", { method: "POST", body: fd, notify: false });
       // Asked once the file is read, so the old column screen never flashes up first (any failure = off).
-      return { sheet: s, filter: (await importFilterStepOn(qc)) && !!s.mapping.phone };
+      return { sheet: s, filter: (await importFilterStepOn(qc)) && !!s.mapping.phone && !!(s.mapping.customer_name || s.mapping.last_name) };
     },
     onSuccess: ({ sheet: s, filter }) => {
       setSheet(s);
@@ -628,7 +630,7 @@ function ImportFlow({ onClose }: { onClose: () => void }) {
     if (!sheet || !mapping) return [];
     const col = (r: Record<string, string>, f: AiCallCustomerField) => (mapping[f] ? (r[mapping[f]!] ?? "") : "");
     return sheet.rows.map((r) => ({
-      customerName: col(r, "customer_name"),
+      customerName: readFullName(r, { name: mapping.customer_name, last_name: mapping.last_name ?? null }).slice(0, 100),
       gender: col(r, "gender"),
       phone: col(r, "phone"),
       businessName: col(r, "business_name"),
@@ -647,6 +649,9 @@ function ImportFlow({ onClose }: { onClose: () => void }) {
       return { ...c, duplicate };
     });
   }, [rows]);
+  // Numbers already in this list: shown before the import (the importer never adds them twice).
+  const phones = useMemo(() => [...new Set(checks.flatMap((c) => (c.phone ? [c.phone] : [])))], [checks]);
+  const savedNotes = useSavedRowNotes("voicecall", phones, !!sheet && !filtering && !result && !perLanguage, language);
   const invalid = checks.filter((c) => c.errors.length > 0).length;
   const duplicates = checks.filter((c) => c.duplicate).length;
   const validRows = rows.filter((_, i) => checks[i]!.errors.length === 0 && !checks[i]!.duplicate);
@@ -843,8 +848,9 @@ function ImportFlow({ onClose }: { onClose: () => void }) {
       </div>
       {overLimit && <div className="mb-3">{overLimit}</div>}
       <div className="mb-4 grid gap-3 sm:grid-cols-4">
+        <LastNameColumn headers={sheet.headers} value={mapping.last_name ?? null} onChange={(last_name) => setMapping({ ...mapping, last_name })} />
         {AI_CALL_CUSTOMER_FIELDS.map((f) => (
-          <div key={f}>
+          <div key={f} className={f === "customer_name" ? "order-first" : ""}>
             <label className="label">
               {IMPORT_LABELS[f]}
               {f === "phone" && <span className="text-crit"> *</span>}
@@ -883,7 +889,7 @@ function ImportFlow({ onClose }: { onClose: () => void }) {
             {rows.slice(0, IMPORT_PREVIEW).map((r, i) => {
               const c = checks[i]!;
               const bad = c.errors.length > 0;
-              const issues = [...c.errors, ...(c.duplicate ? ["Duplicate number"] : []), ...c.warnings];
+              const issues = [...c.errors, ...(c.duplicate ? ["Duplicate number"] : []), ...(c.phone && savedNotes[c.phone] ? [savedNotes[c.phone]!.skip ?? "Already in this list: not added again"] : []), ...c.warnings];
               return (
                 <tr
                   key={i}
@@ -907,6 +913,9 @@ function ImportFlow({ onClose }: { onClose: () => void }) {
       </div>
       {rows.length > IMPORT_PREVIEW && (
         <p className="-mt-2 mb-4 text-xs text-slate-550">Showing the first {IMPORT_PREVIEW} rows; every valid row is imported.</p>
+      )}
+      {!mapping.customer_name && !mapping.last_name && (
+        <p role="note" className="mb-3 text-sm text-warn">No name column was found. Pick it above, or import without names.</p>
       )}
       {!mapping.phone && <p className="mb-3 text-sm text-warn">Map the Phone column to continue.</p>}
       {isAdmin && offered.length > 1 && (

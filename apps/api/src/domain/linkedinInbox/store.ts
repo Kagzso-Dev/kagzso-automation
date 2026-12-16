@@ -6,6 +6,7 @@
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { LinkedInInboxAction, LinkedInInboxContact, LinkedInInboxSettings, Prisma } from "@prisma/client";
+import { nameUpdate } from "@dispatch/shared";
 import { prisma } from "../../prisma.js";
 import {
   CLAIM_STALE_MS,
@@ -392,9 +393,10 @@ export async function importContacts(rows: ParsedLinkedInContact[], source: stri
         continue;
       }
       const data: Prisma.LinkedInInboxContactUpdateInput = {};
-      for (const k of ["firstName", "lastName", "email", "company", "position", "connectedOn"] as const) {
+      for (const k of ["email", "company", "position", "connectedOn"] as const) {
         if (r[k] && r[k] !== old[k]) data[k] = r[k];
       }
+      Object.assign(data, nameUpdate(old, r)); // a blank name never replaces a saved one
       const becomesConnected = r.connectionStatus === "connected" && old.connectionStatus !== "connected";
       if (r.connectionStatus && (STATUS_RANK[r.connectionStatus] ?? 0) > (STATUS_RANK[old.connectionStatus] ?? 0)) {
         data.connectionStatus = r.connectionStatus;

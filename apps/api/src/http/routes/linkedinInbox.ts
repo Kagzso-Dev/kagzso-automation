@@ -59,6 +59,7 @@ import * as runs from "../../domain/linkedinInbox/runs.js";
 import { LINKEDIN_RUN_STEP_KEYS, LINKEDIN_RUN_STEPS } from "../../domain/linkedinInbox/runRules.js";
 import * as store from "../../domain/linkedinInbox/store.js";
 import { prisma } from "../../prisma.js";
+import { columnProblem, pickedColumns } from "../importColumns.js";
 import { authRequired, requireRole } from "../middleware/auth.js";
 import { AppError, badRequest, forbidden, notFound, unauthorized, wrap } from "../errors.js";
 
@@ -677,7 +678,7 @@ linkedinInboxRouter.post(
     if (!req.file) throw badRequest("Choose a CSV or XLSX file");
     const format = formatFromFilename(req.file.originalname);
     if (!format) throw badRequest("Only .csv and .xlsx files can be imported.");
-    const read = await parseLinkedInContactFile(req.file.buffer, format);
+    const read = await parseLinkedInContactFile(req.file.buffer, format, undefined, pickedColumns(req.body)).catch(columnProblem);
     const saved = await store.importContacts(read.contacts, read.source);
     res.json({
       source: read.source,
@@ -685,6 +686,7 @@ linkedinInboxRouter.post(
       invalidUrl: read.invalidUrl,
       duplicatesInFile: read.duplicatesInFile,
       skippedOverLimit: read.skippedOverLimit,
+      skippedRows: read.skipped.slice(0, 200),
       ...saved,
     });
   }),

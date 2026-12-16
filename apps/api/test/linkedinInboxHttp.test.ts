@@ -214,6 +214,21 @@ describe("contacts", () => {
     expect((await call("POST", `${B}/contacts/import`, "EDITOR", file("x.txt", "a"))).status).toBe(400);
   });
 
+  it("a column picked by hand in the preview is used; an empty name never replaces a saved one", async () => {
+    const columns = JSON.stringify({ name: "Who", last_name: null, profile_url: "Link" });
+    const send = (csv: string, cols?: string) => {
+      const fd = file("people.csv", csv);
+      if (cols) fd.append("columns", cols);
+      return call("POST", `${B}/contacts/import`, "EDITOR", fd);
+    };
+    const name = () => inbox.tables.linkedInInboxContact.map((c) => [c.firstName, c.lastName]);
+    expect((await send("Who,Link\nபிரியா குமார்,https://linkedin.com/in/priya\n,https://linkedin.com/in/priya\nNobody,\n", columns)).data).toMatchObject({ created: 1, duplicatesInFile: 1, invalidUrl: 1 });
+    expect(name()).toEqual([["பிரியா", "குமார்"]]);
+    await send("Name,Link\n,https://linkedin.com/in/priya\n");
+    expect(name()).toEqual([["பிரியா", "குமார்"]]);
+    expect((await send("Who,Link\nA,https://linkedin.com/in/a\n", JSON.stringify({ name: "Nope", profile_url: "Link" }))).status).toBe(400);
+  });
+
   it("filters by company, position keyword, status and the business tag (bulk set)", async () => {
     const { priya, kavya } = await seed();
     expect((await call("POST", `${B}/contacts/business`, "EDITOR", { ids: [priya, kavya], value: true })).data.updated).toBe(2);

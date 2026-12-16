@@ -19,6 +19,8 @@ import {
   type AiCallCustomerInput,
   type AiCallLanguage,
   type AiCallStage,
+  cleanName,
+  skipReasons,
 } from "@dispatch/shared";
 import { prisma } from "../prisma.js";
 import { logger } from "../logger.js";
@@ -310,6 +312,8 @@ export interface ImportSummary {
   /** Already in this list but archived (0048): skipped, never re-added or re-called. */
   alreadyArchived: number;
   doNotCall: number;
+  /** Saved customers that had no name and got the file's (nothing else of a saved customer is changed). */
+  namesFilled?: number;
   problems: { row: number; errors: string[] }[];
 }
 
@@ -352,7 +356,7 @@ export async function importCustomers(
     valid.push({
       row: i + 1,
       data: {
-        customerName: text(r.customerName, 100),
+        customerName: text(cleanName(r.customerName), 100),
         gender: check.gender,
         phone: check.phone,
         activePhone: check.phone,
@@ -372,20 +376,27 @@ export async function importCustomers(
     (
       await prisma.aiCallCustomer.findMany({
         where: { activePhone: { in: valid.map((v) => v.data.phone) }, language },
-        select: { phone: true, archivedAt: true },
+        select: { id: true, phone: true, archivedAt: true, customerName: true },
       })
-    ).map((c) => [c.phone, c.archivedAt != null] as const),
+    ).map((c) => [c.phone, c] as const),
   );
   const dnc = await loadDoNotCallPhones(cc());
   for (const v of valid) {
-    if (existing.get(v.data.phone) === true) {
+    const saved = existing.get(v.data.phone);
+    if (saved?.archivedAt) {
       summary.alreadyArchived++;
       if (summary.problems.length < 200) summary.problems.push({ row: v.row, errors: ["Already archived (not re-added)"] });
       continue;
     }
-    if (existing.has(v.data.phone)) {
+    if (saved) {
       summary.duplicates++;
-      if (summary.problems.length < 200) summary.problems.push({ row: v.row, errors: ["Number already saved"] });
+      const fill = !!v.data.customerName && !cleanName(saved.customerName);
+      if (fill) {
+        await prisma.aiCallCustomer.update({ where: { id: saved.id }, data: { customerName: v.data.customerName } });
+        await addCustomerEvent({ customerId: saved.id, type: "edited", detail: "Name added from an imported file", actorEmail });
+        summary.namesFilled = (summary.namesFilled ?? 0) + 1;
+      }
+      if (summary.problems.length < 200) summary.problems.push({ row: v.row, errors: [fill ? "Number already saved: its empty name was filled in" : "Number already saved"] });
       continue;
     }
     const blocked = dnc.has(v.data.phone);
@@ -408,7 +419,8 @@ export async function importCustomers(
       summary.duplicates++; // saved concurrently
     }
   }
-  logger.info({ ...summary, problems: summary.problems.length, language, by: actorEmail }, "ai call customers imported");
+  const reasons = skipReasons(summary.problems.flatMap((p) => p.errors.map((reason) => ({ reason }))));
+  logger.info({ ...summary, problems: summary.problems.length, skipReasons: reasons, language, by: actorEmail }, "ai call customers imported");
   return summary;
 }
 

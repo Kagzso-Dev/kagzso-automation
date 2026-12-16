@@ -4,6 +4,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { ImportColumns } from "@dispatch/shared";
+import { importForm, ImportPreview, SkippedRowsList } from "../ImportPreview";
 import { api } from "../../lib/api";
 import {
   CONNECTION_LABEL,
@@ -311,39 +313,41 @@ function AddToQueueModal({ ids, max, onClose, onDone }: { ids: string[]; max: nu
 }
 
 function ImportModal({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
-  const input = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const run = useMutation({
-    mutationFn: () => {
-      const fd = new FormData();
-      fd.append("file", file!);
-      return api<ImportResult>(`${LINKEDIN_INBOX_API}/contacts/import`, { method: "POST", body: fd, notify: false });
-    },
+    mutationFn: (v: { file: File; columns: ImportColumns }) =>
+      api<ImportResult>(`${LINKEDIN_INBOX_API}/contacts/import`, { method: "POST", body: importForm(v.file, v.columns), notify: false }),
     onSuccess: onDone,
   });
   const r = run.data;
   const n = (v: number) => fullNumber.format(v);
+  // Step 2: the preview (columns, names, skipped rows). Nothing is saved before "Import".
+  if (file && !r) {
+    return (
+      <ImportPreview
+        kind="linkedin_inbox"
+        file={file}
+        title="Import LinkedIn contacts"
+        onClose={onClose}
+        pending={run.isPending}
+        error={run.error}
+        onConfirm={(f, columns) => run.mutate({ file: f, columns })}
+      />
+    );
+  }
   return (
     <Modal open onClose={onClose} title="Import LinkedIn contacts">
       {!r ? (
         <>
           <p className="mb-3 text-sm text-slate-600">
             LinkedIn's <strong>Connections.csv</strong> (everyone in it imports as connected), or any .csv / .xlsx with a LinkedIn profile URL column (“URL”, “LinkedIn URL”,
-            “Profile URL”). Other columns read: First Name, Last Name (or Name), Email Address, Company, Position / Title, Connection status. Duplicates are merged by
-            profile link; statuses never go backwards.
+            “Profile URL”). Other columns read: First Name and Last Name (or Name), Email Address, Company, Position / Title, Connection status. Duplicates are merged by
+            profile link; statuses never go backwards. You see a preview before anything is saved.
           </p>
-          <input ref={input} type="file" accept=".csv,.xlsx" aria-label="Contacts file" className="block w-full text-sm" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
-          {run.error && (
-            <div className="mt-3">
-              <ErrorNote error={run.error} />
-            </div>
-          )}
+          <input type="file" accept=".csv,.xlsx" aria-label="Contacts file" className="block w-full text-sm" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
           <div className="mt-5 flex justify-end gap-2">
             <button type="button" className="btn-ghost" onClick={onClose}>
               Cancel
-            </button>
-            <button type="button" className="btn-primary" disabled={!file || run.isPending} onClick={() => run.mutate()}>
-              {run.isPending ? "Importing…" : "Import"}
             </button>
           </div>
         </>
@@ -374,6 +378,7 @@ function ImportModal({ onClose, onDone }: { onClose: () => void; onDone: () => v
               </>
             )}
           </dl>
+          <SkippedRowsList rows={r.skippedRows} total={r.invalidUrl + r.duplicatesInFile} />
           <div className="mt-5 flex justify-end">
             <button type="button" className="btn-primary" onClick={onClose}>
               Done

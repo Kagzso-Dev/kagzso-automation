@@ -13,6 +13,7 @@ import {
 import { prisma } from "../../prisma.js";
 import { enqueueContactImport } from "../../queue/queues.js";
 import { CONTACT_FILE_IN_MEMORY_BYTES, formatFromFilename, parseContactUpload } from "../../domain/contactImport.js";
+import { pickedColumns } from "../importColumns.js";
 import { importUpload, removeUpload, unreadableFile } from "../importUpload.js";
 import { isEmailDomainAllowed } from "../../domain/allowedDomains.js";
 import { domainRefusedMessage } from "../../domain/sendingDomainPolicy.js";
@@ -268,6 +269,7 @@ contactsRouter.post(
       const format = formatFromFilename(file.originalname);
       if (!format) throw badRequest("Unsupported file type — upload a .csv, .xlsx, or .pdf file");
       const listId = typeof req.body.listId === "string" && req.body.listId ? req.body.listId : undefined;
+      const columns = pickedColumns(req.body); // picked in the preview; none = detected from the headings
       // Up to 10 MB the worker reads the file, as before. A bigger one is read here row by row and
       // the job gets only the rows to import (the first IMPORT_MAX_ROWS) and the counts.
       const jobId =
@@ -277,9 +279,10 @@ contactsRouter.post(
               filename: file.originalname,
               format,
               listId,
+              ...(columns ? { columns } : {}),
             })
           : await enqueueContactImport({
-              parsed: await parseContactUpload(file.path, file.size, format).catch(unreadableFile),
+              parsed: await parseContactUpload(file.path, file.size, format, undefined, columns).catch(unreadableFile),
               filename: file.originalname,
               format,
               listId,

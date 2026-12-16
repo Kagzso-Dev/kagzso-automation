@@ -1,6 +1,6 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AI_CALL_LANGUAGE_NAMES, type AiCallLanguage } from "@dispatch/shared";
+import { AI_CALL_LANGUAGE_NAMES, type AiCallLanguage, type ImportColumns } from "@dispatch/shared";
 import { api } from "../lib/api";
 import { withLanguage } from "../lib/aiCallLanguage";
 import type { ImportSummary, LanguageImportSummary } from "../lib/aiCallCustomers";
@@ -19,6 +19,7 @@ import { fullNumber } from "../lib/numberFormat";
 import { saveUploadHistory } from "../lib/uploadHistory";
 import { ImportCountsSummary } from "./ImportSummary";
 import { ImportFilterStep } from "./ImportFilterStep";
+import { importForm } from "./ImportPreview";
 import { ErrorNote, Modal, Spinner, Table } from "./ui";
 
 // The import filter step on each page (ENABLE_IMPORT_FILTER_STEP). Rows are checked by read-only endpoints
@@ -86,6 +87,8 @@ interface WhatsAppPreview {
   checks: (DraftCheck & { importable: boolean; importProblem: string | null; alreadySaved: boolean })[];
   /** The city / category / source / date columns (absent on an older API = no dropdowns). */
   extraColumns?: ExtraColumns;
+  /** The name / phone columns used (absent on an older API). */
+  columns?: ImportColumns;
 }
 
 /** The WhatsApp importer's answer (POST /api/whatsapp/contacts/import). */
@@ -97,11 +100,22 @@ interface WhatsAppImportResult {
   failed: number;
 }
 
+interface WhatsAppFilterProps {
+  /** The columns picked in the preview; none = found from the headings. */
+  columns?: ImportColumns | null;
+  onClose: () => void;
+  onBack: () => void;
+  /** Back to the preview's column choice. */
+  onChangeColumns?: () => void;
+}
+
 /** WhatsApp Contacts → Import file, with the filter step. `file` set = open. */
-export function WhatsAppImportFilter({ file, onClose, onBack }: { file: File | null; onClose: () => void; onBack: () => void }) {
+export function WhatsAppImportFilter({ file, ...rest }: WhatsAppFilterProps & { file: File | null }) {
+  const { onClose } = rest;
   return (
     <Modal open={!!file} onClose={onClose} title="Import WhatsApp contacts" wide extraWide>
-      {file ? <WhatsAppFlow file={file} onClose={onClose} onBack={onBack} /> : null}
+      {/* key: other columns = a fresh read of the file, also while the last dialog is still fading out */}
+      {file ? <WhatsAppFlow key={JSON.stringify(rest.columns ?? null)} file={file} {...rest} /> : null}
     </Modal>
   );
 }
@@ -115,21 +129,23 @@ interface WhatsAppDone {
   historyWarning: string | null;
 }
 
-function WhatsAppFlow({ file, onClose, onBack }: { file: File; onClose: () => void; onBack: () => void }) {
+function WhatsAppFlow({ file, columns, onClose, onBack, onChangeColumns }: WhatsAppFilterProps & { file: File }) {
   const qc = useQueryClient();
   const [draftId] = useState(newDraftId);
   const preview = useQuery({
     queryKey: ["import-filter", "whatsapp", draftId],
-    queryFn: () => {
-      const fd = new FormData();
-      fd.append("file", file);
-      return api<WhatsAppPreview>("/api/import-filter/whatsapp/preview", { method: "POST", body: fd, notify: false });
-    },
+    queryFn: () => api<WhatsAppPreview>("/api/import-filter/whatsapp/preview", { method: "POST", body: importForm(file, columns), notify: false }),
     staleTime: Infinity,
     gcTime: 0,
     retry: false,
     refetchOnWindowFocus: false,
   });
+  // No name or no phone column found, and none picked yet: the column choice opens first.
+  const found = preview.data?.columns;
+  const askColumns = !columns && !!found && !!onChangeColumns && (!found.phone || !(found.name || found.last_name));
+  useEffect(() => {
+    if (askColumns) onChangeColumns?.();
+  }, [askColumns]); // eslint-disable-line react-hooks/exhaustive-deps
   const rows = useMemo(
     () => (preview.data ? withExtraValues(toDraftRows(preview.data.checks), preview.data.rows, preview.data.extraColumns) : []),
     [preview.data],
@@ -143,8 +159,7 @@ function WhatsAppFlow({ file, onClose, onBack }: { file: File; onClose: () => vo
     mutationFn: async (sel: ImportSelection): Promise<WhatsAppDone> => {
       const p = preview.data!;
       const csv = rowsToCsv(p.headers, sel.rowIndexes.map((i) => p.rows[i]!));
-      const fd = new FormData();
-      fd.append("file", new File([csv], selectedFileName(p.filename), { type: "text/csv" }));
+      const fd = importForm(new File([csv], selectedFileName(p.filename), { type: "text/csv" }), columns ?? p.columns);
       const result = await api<WhatsAppImportResult>("/api/whatsapp/contacts/import", { method: "POST", body: fd, notify: false });
 
       // Every row read is counted once: excluded (already used) → no WhatsApp number → filtered out → sent.
@@ -236,6 +251,7 @@ function WhatsAppFlow({ file, onClose, onBack }: { file: File; onClose: () => vo
       importing={doImport.isPending}
       error={doImport.error}
       onBack={onBack}
+      onChangeColumns={onChangeColumns}
       onImport={(sel) => doImport.mutate(sel)}
     />
   );

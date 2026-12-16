@@ -26,3 +26,6 @@ export * from "./sendSchedule.js";
 export * from "./contactStats.js";
 export * from "./contactArchive.js";
 export * from "./linkedinInbox.js";
+export * from "./contactFields.js";
+export * from "./contactImportRows.js";
+export * from "./linkedinProfileUrl.js";

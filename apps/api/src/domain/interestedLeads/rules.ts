@@ -434,14 +434,6 @@ export function resultOf(s: { status: string; repliedAt?: Date | null; optedOutA
 /** Is this mode one where finished calls are read and analysed? */
 export const modeReadsCalls = (m: InterestedLeadsMode) => m !== "off";
 
-/** "Ravi Kumar" → first "Ravi", last "Kumar". */
-export function splitName(name: string | null | undefined): { firstName: string | null; lastName: string | null } {
-  const t = (name ?? "").trim().replace(/\s+/g, " ");
-  if (!t) return { firstName: null, lastName: null };
-  const i = t.indexOf(" ");
-  return i < 0 ? { firstName: t, lastName: null } : { firstName: t.slice(0, i), lastName: t.slice(i + 1) };
-}
-
 /* ------------------------------------------------------------------ Phase 2a: contacts, tag, opt-out list, rates */
 
 /** Why a number is on this feature's opt-out / suppression list. */

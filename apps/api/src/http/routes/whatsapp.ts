@@ -31,6 +31,8 @@ import { getHeaderMediaMap, headerKindForFormat } from "../../domain/whatsappTem
 import { mediaView } from "../../domain/whatsappMedia.js";
 import { ECOSYSTEM_LIMIT_CODE } from "../../domain/whatsappCooldown.js";
 import { formatFromFilename, parseWhatsAppContactUpload } from "../../domain/whatsappImport.js";
+import { exportWhatsAppContacts, saveWhatsAppImport } from "../../domain/whatsappContacts.js";
+import { pickedColumns } from "../importColumns.js";
 import { importFileProblem, importUpload, removeUpload } from "../importUpload.js";
 import {
   createWhatsAppSendBatch,
@@ -289,50 +291,31 @@ whatsappRouter.post(
       if (!format) throw badRequest("Unsupported file type — upload a .csv or .xlsx file");
       // Only the first IMPORT_MAX_ROWS data rows are imported; `limit` counts the rest for the summary.
       // A file over 10 MB is read row by row (up to 500 MB).
-      read = await parseWhatsAppContactUpload(file.path, file.size, format, whatsappConfig.defaultCountryCode).catch(importFileProblem);
+      read = await parseWhatsAppContactUpload(file.path, file.size, format, whatsappConfig.defaultCountryCode, undefined, pickedColumns(req.body)).catch(importFileProblem);
     } finally {
       await removeUpload(file);
     }
-    const { contacts, noPhone, limit } = read;
+    const { contacts, noPhone, limit, skipped } = read;
+    const counts = await saveWhatsAppImport(read);
+    // created + updated + duplicates + alreadyArchived + failed = selectedRows. skipped = failed: rows without a usable
+    // number; skippedRows says why, row by row (the first 200).
+    res.json({ ...limit, ...counts, failed: noPhone, skipped: noPhone, total: contacts.length, skippedRows: skipped.slice(0, 200) });
+  }),
+);
 
-    let created = 0;
-    let updated = 0;
-    let duplicates = 0; // a number repeated in the file: applied to that contact, as before
-    // Archived by "Remove contact from list after send" (0048): skipped, never re-added or updated, never re-sent.
-    let alreadyArchived = 0;
-    const archivedPhones = new Set<string>();
-    const seen = new Set<string>();
-    for (const row of contacts) {
-      if (archivedPhones.has(row.phone)) {
-        alreadyArchived++;
-        continue;
-      }
-      const data = {
-        firstName: row.firstName || undefined,
-        lastName: row.lastName || undefined,
-        businessName: row.businessName || undefined,
-      };
-      const repeated = seen.has(row.phone);
-      seen.add(row.phone);
-      const existing = repeated
-        ? null
-        : await prisma.whatsAppContact.findUnique({ where: { phone: row.phone }, select: { id: true, archivedAt: true } });
-      if (existing?.archivedAt) {
-        archivedPhones.add(row.phone);
-        alreadyArchived++;
-        continue;
-      }
-      await prisma.whatsAppContact.upsert({
-        where: { phone: row.phone },
-        create: { phone: row.phone, ...data },
-        update: data,
-      });
-      if (repeated) duplicates++;
-      else if (existing) updated++;
-      else created++;
+// Every contact as a CSV: Name (the saved name; the WhatsApp profile name only where none is saved) and Phone.
+whatsappRouter.get(
+  "/contacts/export",
+  wrap(async (_req, res) => {
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="whatsapp-contacts-${new Date().toISOString().slice(0, 10)}.csv"`);
+    try {
+      for await (const part of exportWhatsAppContacts()) res.write(part);
+      res.end();
+    } catch (err) {
+      if (!res.headersSent) throw err;
+      res.destroy(err instanceof Error ? err : undefined); // a cut-off download must not look complete
     }
-    // created + updated + duplicates + alreadyArchived + failed = selectedRows. skipped = failed: rows without a number.
-    res.json({ ...limit, created, updated, duplicates, alreadyArchived, failed: noPhone, skipped: noPhone, total: contacts.length });
   }),
 );
 

@@ -5,7 +5,7 @@
 
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
-import { normalizePhoneE164 } from "@dispatch/shared";
+import { normalizePhoneE164, readFullName, resolveImportColumns, type ImportColumns } from "@dispatch/shared";
 import { prisma } from "../prisma.js";
 import { loadDoNotCallPhones } from "./aiCalls.js";
 import { enqueueDataQuality } from "../queue/queues.js";
@@ -16,32 +16,15 @@ import type { AiHealth } from "../services/dataQualityAi.js";
 
 export const DQ_FIELDS = ["name", "phone", "business", "email"] as const;
 export type DqField = (typeof DQ_FIELDS)[number];
-export type DqMapping = Record<DqField, string | null>;
-
-// Alias order is the priority order ("business name" beats "name" for the business column).
-const HEADER_ALIASES: Record<DqField, string[]> = {
-  phone: ["phone", "phone number", "mobile", "mobile number", "mobile no", "phone no", "contact number", "contact no", "whatsapp", "whatsapp number", "number", "cell"],
-  business: ["business name", "business", "company name", "company", "shop name", "shop", "organization", "organisation", "firm"],
-  email: ["email", "email address", "e mail", "mail", "mail id", "email id"],
-  name: ["name", "customer name", "contact name", "full name", "person", "owner name", "owner", "first name"],
+export type DqMapping = Record<DqField, string | null> & {
+  /** A Last Name column, joined after `name` (then the first name). */
+  last_name?: string | null;
 };
 
-const headerKey = (h: string) => h.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-
-export function detectDataQualityColumns(headers: string[]): DqMapping {
-  const mapping: DqMapping = { name: null, phone: null, business: null, email: null };
-  const used = new Set<string>();
-  for (const field of ["phone", "business", "email", "name"] as const) {
-    for (const alias of HEADER_ALIASES[field]) {
-      const hit = headers.find((h) => !used.has(h) && headerKey(h) === alias);
-      if (hit) {
-        mapping[field] = hit;
-        used.add(hit);
-        break;
-      }
-    }
-  }
-  return mapping;
+/** Which column holds which field: the shared heading rules (@dispatch/shared contactImportRows.ts), or the picked columns. */
+export function detectDataQualityColumns(headers: string[], rows: Record<string, string>[] = [], picked?: Partial<ImportColumns> | null): DqMapping {
+  const c = resolveImportColumns("data_quality", headers, rows, picked);
+  return { name: c.name, phone: c.phone, business: c.business_name, email: c.email, ...(c.last_name ? { last_name: c.last_name } : {}) };
 }
 
 /* ------------------------------------------------------------------ standard checks */
@@ -160,7 +143,7 @@ export function checkRows(
   const seenEmail = new Map<string, number>(); // usable addresses on VALID rows → first row
   const counts: DqCounts = { total: rows.length, valid: 0, invalid: 0, duplicates: 0, excluded: 0 };
   const records = rows.map((row, rowIndex): DqRecordDraft => {
-    const name = cut(col(row, "name"), 160);
+    const name = cut(mapping.last_name ? readFullName(row, { name: mapping.name, last_name: mapping.last_name }) : col(row, "name"), 160);
     const phoneRaw = cut(col(row, "phone"), 64);
     const businessName = cut(col(row, "business"), 200);
     const email = cut(col(row, "email"), 191);

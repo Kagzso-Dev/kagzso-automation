@@ -10,7 +10,9 @@ import {
   type AiCallField,
   type AiCallMode,
   type AiCallRow,
+  readFullName,
 } from "@dispatch/shared";
+import { LastNameColumn } from "./ImportPreview";
 import { api } from "../lib/api";
 import type {
   AiCallLog,
@@ -221,7 +223,7 @@ function SetupFlow({
     if (!sheet || !mapping) return [];
     const col = (r: Record<string, string>, f: AiCallField) => (mapping[f] ? (r[mapping[f]!] ?? "") : "");
     return sheet.rows.map((r) => ({
-      customerName: col(r, "customer_name"),
+      customerName: readFullName(r, { name: mapping.customer_name, last_name: mapping.last_name ?? null }).slice(0, 100),
       gender: col(r, "gender"),
       followUpDetail: col(r, "follow_up_detail"),
       phone: col(r, "phone"),
@@ -437,8 +439,9 @@ function SetupFlow({
       </div>
 
       <div className={`mb-4 grid gap-3 sm:grid-cols-4 ${usingSaved ? "hidden" : ""}`}>
+        <LastNameColumn headers={sheet.headers} value={mapping.last_name ?? null} onChange={(last_name) => setMapping({ ...mapping, last_name })} />
         {AI_CALL_FIELDS.map((f) => (
-          <div key={f}>
+          <div key={f} className={f === "customer_name" ? "order-first" : ""}>
             <label className="label">
               {FIELD_LABELS[f]}
               {f === "phone" && <span className="text-crit"> *</span>}
@@ -459,6 +462,9 @@ function SetupFlow({
         ))}
       </div>
 
+      {!mapping.customer_name && !mapping.last_name && (
+        <p role="note" className="mb-2 text-sm text-warn">No name column was found. Pick it above, or call without names.</p>
+      )}
       <div className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
         <span className="text-ok">{callable} callable</span>
         {counts.invalid > 0 && <span className="text-crit">{counts.invalid} invalid (missing / invalid phone)</span>}
