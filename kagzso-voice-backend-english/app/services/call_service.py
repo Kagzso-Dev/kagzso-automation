@@ -53,6 +53,7 @@ from app.services.llm_service import (
     LLMProvider,
     SentenceChunker,
     agent_call,
+    agent_default_sir,
     CUSTOMER_HISTORY_VARIABLE,
     build_call_variables,
     calm_spoken_text,
@@ -562,9 +563,10 @@ def identity_opening_text(first_message: str, variables: Mapping[str, Any]) -> s
     """An agent's identity opening before rendering: its own title in place of {{title_to_use}}, and without the
     sentences that name the customer when there is no name (the greeting stays, the question goes)."""
     safe = safe_variables(variables)
-    if variables.get(tao.VARIABLE) == "true" and safe["gender"] not in IDENTITY_OPENING_TITLES:
+    if (variables.get(tao.VARIABLE) == "true" and safe["gender"] not in IDENTITY_OPENING_TITLES
+            and not agent_default_sir()):
         # TAMIL_AGENT_ONLY with no gender given (2026-11-28): no title at all, as the prompt's data and lock rule 8 say
-        # ("Hello. Good morning. ... Am I speaking with Ragul?"), never Sir by default.
+        # ("Hello. Good morning. ... Am I speaking with Ragul?"), never Sir by default. AGENT_DEFAULT_TITLE_SIR: Sir.
         text = _TITLE_SLOT_RE.sub("", first_message.strip()).strip()
     else:
         title = IDENTITY_OPENING_TITLES.get(safe["gender"], IDENTITY_OPENING_DEFAULT_TITLE)

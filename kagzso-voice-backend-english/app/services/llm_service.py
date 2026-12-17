@@ -364,17 +364,27 @@ def spoken_name(name: Optional[str]) -> str:
 _JI_LANGUAGES = frozenset({"hi"})
 
 
+def agent_default_sir() -> bool:
+    """AGENT_DEFAULT_TITLE_SIR: an AI Agent call says sir when the contact's gender is not given."""
+    return bool(getattr(default_settings, "AGENT_DEFAULT_TITLE_SIR", False))
+
+
+def agent_title(gender: Optional[str]) -> str:
+    """An AI Agent call's sir / madam: from a given gender; not given -> sir with AGENT_DEFAULT_TITLE_SIR, else ""."""
+    return title_for(gender) or ("sir" if agent_default_sir() else "")
+
+
 def address_as_for(name: Optional[str], gender: Optional[str], language: Optional[str]) -> str:
     """How an Autonomous AI Agent addresses the customer by name, in the call's language: "Ragul sir",
-    "Priya madam", "Ragul ji" (Hindi), or the name alone when no gender was given. Never guessed from the
-    name, never the AI voice's gender. "" without a name."""
+    "Priya madam", "Ragul ji" (Hindi), or the name alone when no gender was given ("Ragul sir" with
+    AGENT_DEFAULT_TITLE_SIR). Never guessed from the name, never the AI voice's gender. "" without a name."""
     clean = spoken_name(name)
     if not clean:
         return ""
     code = (language or "en").split("-")[0].strip().lower()
     if code in _JI_LANGUAGES:
         return f"{clean} ji"
-    return f"{clean} {title_for(gender)}".strip()
+    return f"{clean} {agent_title(gender)}".strip()
 
 
 def honorific_for(gender: Optional[str]) -> str:
@@ -573,6 +583,23 @@ _ADDRESS_FREQUENCY_LINE = ("\n- Use the name with the title only now and then, s
 if _ADDRESS_FREQUENCY_LINE not in AGENT_ADDRESS_RULES:
     raise RuntimeError("AGENT_ADDRESS_RULES changed: update _ADDRESS_FREQUENCY_LINE")
 AGENT_ADDRESS_RULES_INSTRUCTIONS_LEAD = AGENT_ADDRESS_RULES.replace(_ADDRESS_FREQUENCY_LINE, "")
+# AGENT_DEFAULT_TITLE_SIR: the address rules as they read when a contact without a given gender is called sir
+# (AGENT_ONLY_ADDRESS_RULE and the safety lock's rule 8 included). Checked against the texts below.
+DEFAULT_SIR_SWAPS = (
+    ("Without a given gender it is the name alone (ji in Hindi): then never add sir or madam.",
+     "Without a given gender it is the name with sir (ji in Hindi): madam only for a given female gender."),
+    ("; without a given gender it is the name alone.", "; without a given gender it is the name with sir."),
+    ("sir or madam only from a supplied gender", "madam only for a supplied female gender, otherwise sir"),
+)
+
+
+def with_default_sir(text: str) -> str:
+    """An AI Agent call's rules with AGENT_DEFAULT_TITLE_SIR on; unchanged when it is off."""
+    if not agent_default_sir():
+        return text
+    for old, new in DEFAULT_SIR_SWAPS:
+        text = text.replace(old, new)
+    return text
 
 
 # Autonomous AI Agents with natural lines: nobody is asked to confirm who they are, so the conversation is not held
@@ -817,6 +844,8 @@ def build_system_prompt(
     if agent:  # structured, every turn: the name with the title for the GIVEN gender, in the call's language
         data["address_as"] = address_as_for(safe["customer_name"], safe["gender"], lang) or None
         data["team_follow_up_configured"] = False
+        if agent_default_sir():  # sir when the gender is not given, whatever the prompt's text
+            data["title_to_use"] = agent_title(safe["gender"])
     # Each contact's own business. Every other call, and agents published before it, keep their prompt as it was.
     business_rules = ""
     if natural and variables.get("flow_contact_business") == "true":
@@ -859,6 +888,8 @@ def build_system_prompt(
         who = AGENT_IDENTITY_RULES + AGENT_ADDRESS_RULES
     else:
         who = identity_rules(safe["customer_name"])
+    if agent:
+        who = with_default_sir(who)
     return (
         rendered + (VOICE_RULES_GUIDED if guided else VOICE_RULES_INSTRUCTIONS_LEAD if lead else VOICE_RULES) + SAFETY_RULES
         + (INTERNALS_RULES if default_settings.SAFETY_NO_INTERNALS else "")
@@ -930,7 +961,7 @@ def agent_only_system_prompt(agent_prompt: str, variables: Mapping[str, Optional
         "customer_name": safe["customer_name"] or None,
         "contact_name": safe["customer_name"] or None,
         "gender": safe["gender"],
-        "title_to_use": safe["title"],
+        "title_to_use": agent_title(safe["gender"]),  # = title unless AGENT_DEFAULT_TITLE_SIR
         "address_as": address_as_for(safe["customer_name"], safe["gender"], lang) or None,
         "company_name": safe["company_name"] or None,
         "business_type": safe["business_type"] or None,
@@ -970,11 +1001,11 @@ def agent_only_system_prompt(agent_prompt: str, variables: Mapping[str, Optional
     return (
         rendered + AGENT_ONLY_TECH_RULES
         + (INTERNALS_RULES if default_settings.SAFETY_NO_INTERNALS else "")
-        + rules + language_rules
+        + with_default_sir(rules) + language_rules
         + training_block(variables, user_message, last_reply, recent or [])
         + CUSTOMER_DATA_TITLE + json.dumps(data, ensure_ascii=False)
         + call_timing(variables, instructions_lead=True)
-        + SAFETY_LOCK
+        + with_default_sir(SAFETY_LOCK)
     )
 
 
