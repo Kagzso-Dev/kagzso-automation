@@ -5,9 +5,10 @@
 // templates, rate limits and retries apply. Nothing here sends anything itself,
 // and nothing is handed over without an admin's approval.
 
-import type { AiCallCustomer, AiCallFollowup, AiCallCustomerStage } from "@prisma/client";
+import type { AiCallCustomer, AiCallFollowup, AiCallCustomerStage, Prisma } from "@prisma/client";
 import { followupsForStage, maskPhone, type AiCallStage } from "@dispatch/shared";
 import { prisma } from "../prisma.js";
+import { listSearchWhere } from "./listSearch.js";
 import { logger } from "../logger.js";
 import { aiCallsConfig } from "../config/aiCalls.js";
 import { aiCallLanguageBlockedReason, asAiCallLanguage } from "./aiCallLanguages.js";
@@ -316,8 +317,13 @@ export async function deliveryFor(followups: Pick<AiCallFollowup, "id" | "whatsa
   return out;
 }
 
-export async function listFollowups(q: { status?: AiCallFollowup["status"]; page: number; pageSize: number }) {
-  const where = q.status ? { status: q.status } : {};
+export async function listFollowups(q: { status?: AiCallFollowup["status"]; search?: string; page: number; pageSize: number }) {
+  // Search box (domain/listSearch.ts): the customer's name, business and phone, over every follow-up.
+  const search = listSearchWhere<Prisma.AiCallFollowupWhereInput>(q.search, {
+    text: ["customer.customerName", "customer.businessName"],
+    phone: ["customer.phone"],
+  });
+  const where: Prisma.AiCallFollowupWhereInput = { ...(q.status ? { status: q.status } : {}), ...(search ? { AND: [search] } : {}) };
   const [rows, total, pending] = await Promise.all([
     prisma.aiCallFollowup.findMany({
       where,

@@ -3,7 +3,7 @@ import { fake } from "./fakePrisma.js";
 
 // fakePrisma.ts plus what the import filter step and Upload History need, without changing fakePrisma.ts:
 //   - groupBy({ by, where, _max }) on every model (historyFilter.ts's loadHistory and the "last sent / called" dates)
-//   - an upload_history model with contains-search, skip/take, createdAt ordering and the 30-day purge's deleteMany
+//   - an upload_history model with contains-search (AND / OR too), skip/take, createdAt ordering and the 30-day purge's deleteMany
 //   - history.missing = true: every upload_history call fails like a database without migration 0037
 // Not a test file itself. Use it as:
 //
@@ -50,7 +50,11 @@ const guard = <A extends unknown[], R>(fn: (...a: A) => R) =>
     if (history.missing) throw missingTable();
     return fn(...a);
   });
-const searchMatch = (r: Row, where: Row = {}) => !where.fileName?.contains || String(r.fileName).toLowerCase().includes(String(where.fileName.contains).toLowerCase());
+// The list search's filter (domain/listSearch.ts): { fileName: { contains } } inside AND / OR, case-insensitive like MySQL.
+const searchMatch = (r: Row, where: Row = {}): boolean =>
+  (!where.fileName?.contains || String(r.fileName).toLowerCase().includes(String(where.fileName.contains).toLowerCase())) &&
+  (!where.AND || (where.AND as Row[]).every((w) => searchMatch(r, w))) &&
+  (!where.OR || (where.OR as Row[]).some((w) => searchMatch(r, w)));
 
 const uploadHistory = {
   create: guard(({ data, select }: Row) => {

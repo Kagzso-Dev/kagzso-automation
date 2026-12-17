@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { parseTemplateLocation, type TemplateLocation } from "@dispatch/shared";
+import { matchesListSearch, parseTemplateLocation, type TemplateLocation } from "@dispatch/shared";
 import { BrandIcon } from "../components/automation/BrandIcons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { PageHeader } from "../components/Layout";
 import { Badge, EmptyState, ErrorNote, Modal, Spinner, Table, Tabs, type BadgeTone } from "../components/ui";
+import { ListSearch, NoSearchResults, useListSearch } from "../components/ListSearch";
 import { useConfirm } from "../components/confirm";
 import {
   AUTO_CHECK_OPTIONS,
@@ -102,7 +103,12 @@ export function WhatsAppTemplatesPage() {
   const all = query.data?.items ?? [];
   const items = all.filter((t) => !t.archived);
   const archivedItems = all.filter((t) => t.archived);
-  const shown = showArchived ? [...items, ...archivedItems] : items;
+  // The search box: name, Meta template name, language or text. Every template is already loaded (no pages), so the
+  // search looks through all of them here, with the shared rules (listSearch.ts).
+  const search = useListSearch();
+  const shown = (showArchived ? [...items, ...archivedItems] : items).filter((t) =>
+    matchesListSearch(search.term, [t.name, t.providerTemplateName, t.languageCode, t.body]),
+  );
   const verify = useTemplateVerification(autoCheckMs);
   const statusChange = useMetaStatusChanges(verify.query.data);
   // Latest read of Meta by either check (Verify badges / Sync list).
@@ -219,108 +225,115 @@ export function WhatsAppTemplatesPage() {
           >
             {verify.refresh.isPending ? "Verifying…" : "Verify with Meta"}
           </button>
+          <ListSearch value={search.text} onChange={search.setText} label="Search WhatsApp templates" placeholder="Search template name or text" className="sm:w-72" />
         </div>
-        <Table head={["Name", "Meta template", "Header", "Language", "Variables", "Buttons", "Updated", ""]}>
-          {shown.map((t) => (
-            <tr
-              key={t.id}
-              className={`border-b border-line-subtle last:border-0 ${t.archived ? "bg-surface-sunken opacity-60" : ""}`}
-            >
-              <td className="px-4 py-2.5 font-medium">
-                {t.name}
-                {t.archived && <span className="ml-2 text-[11px] font-normal text-slate-550">archived</span>}
-              </td>
-              <td className="max-w-[16rem] px-4 py-2.5">
-                {t.providerTemplateName ? (
-                  <MetaStatus
-                    name={t.providerTemplateName}
-                    verification={verify.byId.get(t.id)}
-                    loading={verify.query.isLoading || verify.refresh.isPending}
-                    error={verify.query.error ?? verify.refresh.error}
-                    change={statusChange(t.id)}
-                  />
-                ) : (
-                  <span title="Registered before the move to Meta — edit it and add the Meta template name to send it.">
-                    <Badge tone="warn">Needs Meta name</Badge>
-                  </span>
-                )}
-              </td>
-              <td className="px-4 py-2.5">
-                <HeaderCell
-                  template={t}
-                  needs={verify.byId.get(t.id)?.headerNeedsParameter ?? null}
-                  onEdit={() => setHeaderFor(t)}
-                />
-              </td>
-              <td className="px-4 py-2.5 font-mono text-xs">{t.languageCode}</td>
-              <td className="px-4 py-2.5 text-xs">
-                {t.variables.length ? t.variables.join(", ") : "—"}
-              </td>
-              <td className="px-4 py-2.5">
-                <div className="flex flex-wrap gap-1">
-                  {t.buttonLabels.length ? (
-                    t.buttonLabels.map((b) => (
-                      <Badge key={b} tone="neutral">
-                        {b}
-                      </Badge>
-                    ))
+        {shown.length === 0 && search.term ? (
+          <NoSearchResults card term={search.term} onClear={() => search.setText("")}>
+            {!showArchived && archivedItems.length > 0 ? " (archived templates are hidden)." : "."}
+          </NoSearchResults>
+        ) : (
+          <Table head={["Name", "Meta template", "Header", "Language", "Variables", "Buttons", "Updated", ""]}>
+            {shown.map((t) => (
+              <tr
+                key={t.id}
+                className={`border-b border-line-subtle last:border-0 ${t.archived ? "bg-surface-sunken opacity-60" : ""}`}
+              >
+                <td className="px-4 py-2.5 font-medium">
+                  {t.name}
+                  {t.archived && <span className="ml-2 text-[11px] font-normal text-slate-550">archived</span>}
+                </td>
+                <td className="max-w-[16rem] px-4 py-2.5">
+                  {t.providerTemplateName ? (
+                    <MetaStatus
+                      name={t.providerTemplateName}
+                      verification={verify.byId.get(t.id)}
+                      loading={verify.query.isLoading || verify.refresh.isPending}
+                      error={verify.query.error ?? verify.refresh.error}
+                      change={statusChange(t.id)}
+                    />
                   ) : (
-                    <span className="text-xs text-slate-550">—</span>
+                    <span title="Registered before the move to Meta — edit it and add the Meta template name to send it.">
+                      <Badge tone="warn">Needs Meta name</Badge>
+                    </span>
                   )}
-                </div>
-              </td>
-              <td className="px-4 py-2.5 text-slate-550">
-                {new Date(t.updatedAt).toLocaleDateString()}
-              </td>
-              <td className="px-4 py-2.5">
-                {t.archived ? (
-                  <div className="flex items-center justify-end">
+                </td>
+                <td className="px-4 py-2.5">
+                  <HeaderCell
+                    template={t}
+                    needs={verify.byId.get(t.id)?.headerNeedsParameter ?? null}
+                    onEdit={() => setHeaderFor(t)}
+                  />
+                </td>
+                <td className="px-4 py-2.5 font-mono text-xs">{t.languageCode}</td>
+                <td className="px-4 py-2.5 text-xs">
+                  {t.variables.length ? t.variables.join(", ") : "—"}
+                </td>
+                <td className="px-4 py-2.5">
+                  <div className="flex flex-wrap gap-1">
+                    {t.buttonLabels.length ? (
+                      t.buttonLabels.map((b) => (
+                        <Badge key={b} tone="neutral">
+                          {b}
+                        </Badge>
+                      ))
+                    ) : (
+                      <span className="text-xs text-slate-550">—</span>
+                    )}
+                  </div>
+                </td>
+                <td className="px-4 py-2.5 text-slate-550">
+                  {new Date(t.updatedAt).toLocaleDateString()}
+                </td>
+                <td className="px-4 py-2.5">
+                  {t.archived ? (
+                    <div className="flex items-center justify-end">
+                      <button
+                        className="text-xs text-accent-ink hover:underline disabled:opacity-50"
+                        disabled={archive.isPending}
+                        onClick={() => archive.mutate({ id: t.id, archived: false })}
+                      >
+                        Restore
+                      </button>
+                    </div>
+                  ) : (
+                  <div className="flex items-center justify-end gap-3">
                     <button
-                      className="text-xs text-accent-ink hover:underline disabled:opacity-50"
-                      disabled={archive.isPending}
-                      onClick={() => archive.mutate({ id: t.id, archived: false })}
+                      className="text-xs text-accent-ink hover:underline"
+                      onClick={() => setEditing(t)}
                     >
-                      Restore
+                      Edit
+                    </button>
+                    <button
+                      className="text-xs text-slate-550 hover:underline disabled:opacity-50"
+                      disabled={archive.isPending}
+                      title="Hide from this page and the Send dialog. Nothing is deleted; send history stays."
+                      onClick={() => archive.mutate({ id: t.id, archived: true })}
+                    >
+                      Archive
+                    </button>
+                    <button
+                      className="text-xs text-crit hover:underline disabled:opacity-50"
+                      disabled={del.isPending}
+                      onClick={async () => {
+                        const ok = await confirm({
+                          title: `Delete "${t.name}"?`,
+                          body: "This removes the template registration.",
+                          confirmText: "Delete",
+                          tone: "danger",
+                        });
+                        if (ok) del.mutate(t.id);
+                      }}
+                    >
+                      Delete
                     </button>
                   </div>
-                ) : (
-                <div className="flex items-center justify-end gap-3">
-                  <button
-                    className="text-xs text-accent-ink hover:underline"
-                    onClick={() => setEditing(t)}
-                  >
-                    Edit
-                  </button>
-                  <button
-                    className="text-xs text-slate-550 hover:underline disabled:opacity-50"
-                    disabled={archive.isPending}
-                    title="Hide from this page and the Send dialog. Nothing is deleted; send history stays."
-                    onClick={() => archive.mutate({ id: t.id, archived: true })}
-                  >
-                    Archive
-                  </button>
-                  <button
-                    className="text-xs text-crit hover:underline disabled:opacity-50"
-                    disabled={del.isPending}
-                    onClick={async () => {
-                      const ok = await confirm({
-                        title: `Delete "${t.name}"?`,
-                        body: "This removes the template registration.",
-                        confirmText: "Delete",
-                        tone: "danger",
-                      });
-                      if (ok) del.mutate(t.id);
-                    }}
-                  >
-                    Delete
-                  </button>
-                </div>
-                )}
-              </td>
-            </tr>
-          ))}
-        </Table>
-        {shown.length === 0 && <p className="mt-3 text-sm text-slate-550">All templates are archived.</p>}
+                  )}
+                </td>
+              </tr>
+            ))}
+          </Table>
+        )}
+        {shown.length === 0 && !search.term && <p className="mt-3 text-sm text-slate-550">All templates are archived.</p>}
         {archivedItems.length > 0 && (
           <div className="mt-3 flex justify-end">
             <button type="button" className="text-xs text-slate-550 hover:underline" onClick={() => setShowArchived((v) => !v)}>

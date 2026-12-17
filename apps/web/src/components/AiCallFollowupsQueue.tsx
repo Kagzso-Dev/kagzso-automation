@@ -11,6 +11,7 @@ import { QUEUE_CARD, QueuePagination, ScrollTable, SkeletonRows } from "./QueueT
 import type { QueueViewProps } from "../pages/SendQueue";
 import { DeleteHistoryButton } from "./DeleteHistoryButton";
 import { QueueEmptyState, QueueFilterBar } from "./sendQueue/QueueChrome";
+import { NoSearchResults, useSearchTerm } from "./ListSearch";
 
 /**
  * Send Queue → "AI Call follow-ups": drafts created after AI calls. Nothing is
@@ -56,12 +57,15 @@ export function AiCallFollowupsQueue({ view, setView }: QueueViewProps) {
   const status = view.status as "" | FollowupStatus;
   const { page, pageSize } = view;
   const [editing, setEditing] = useState<AiCallFollowup | null>(null);
+  // The search box: the customer's name, business or phone, over every follow-up (the API searches).
+  const term = useSearchTerm(view.search ?? "");
 
   const q = useQuery({
-    queryKey: ["ai-call-followups", status, page, pageSize],
+    queryKey: ["ai-call-followups", status, page, pageSize, term],
     queryFn: () => {
       const p = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
       if (status) p.set("status", status);
+      if (term) p.set("search", term);
       return api<Page>(`/api/ai-call-followups?${p}`);
     },
     placeholderData: keepPreviousData, // no flash of empty rows while the next page loads
@@ -92,7 +96,14 @@ export function AiCallFollowupsQueue({ view, setView }: QueueViewProps) {
   return (
     <div>
       {/* Upload new file / Download all history for this tab sit in the Send Queue header. */}
-      <QueueFilterBar status={status} statusOptions={STATUS_FILTERS} onStatus={(v) => setView({ status: v, page: 1 })}>
+      <QueueFilterBar
+        status={status}
+        statusOptions={STATUS_FILTERS}
+        onStatus={(v) => setView({ status: v, page: 1 })}
+        search={view.search ?? ""}
+        onSearch={(v) => setView({ search: v, page: 1 })}
+        searchLabel="Search follow-ups by customer name, business or phone"
+      >
         {q.data && q.data.pending > 0 && (
           <span className="inline-flex items-center rounded-full bg-warn-soft px-3 py-1 text-sm text-warn">
             {q.data.pending} waiting for approval — nothing is sent until you approve.
@@ -106,6 +117,12 @@ export function AiCallFollowupsQueue({ view, setView }: QueueViewProps) {
         </ScrollTable>
       ) : q.error ? (
         <ErrorNote error={q.error} />
+      ) : q.data!.items.length === 0 && term ? (
+        <div className={QUEUE_CARD}>
+          <NoSearchResults term={term} onClear={() => setView({ search: "", page: 1 })}>
+            {status ? " with this status." : "."}
+          </NoSearchResults>
+        </div>
       ) : q.data!.items.length === 0 ? (
         <div className={QUEUE_CARD}>
           <QueueEmptyState title={status === "PENDING_APPROVAL" ? "Nothing waiting for approval" : "No follow-ups"}>
@@ -118,7 +135,7 @@ export function AiCallFollowupsQueue({ view, setView }: QueueViewProps) {
           <ScrollTable
             head={FOLLOWUP_HEAD}
             label="AI Call follow-ups"
-            scrollKey={`${status}:${page}:${pageSize}`}
+            scrollKey={`${status}:${term}:${page}:${pageSize}`}
             footer={
               <QueuePagination
                 page={page}

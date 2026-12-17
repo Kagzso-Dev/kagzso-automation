@@ -3,7 +3,8 @@ import { BrandIcon } from "../components/automation/BrandIcons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { MessageCircle, PhoneCall, Plus, Send, Trash2, Upload } from "lucide-react";
-import { FILTER_ROW, FILTER_SELECT, PageHeader, ROW_ACTIONS_CELL, SEARCH_INPUT, TABLE_ROW } from "../components/PageHeader";
+import { FILTER_ROW, FILTER_SELECT, PageHeader, ROW_ACTIONS_CELL, TABLE_ROW } from "../components/PageHeader";
+import { ListSearch, NoSearchResults, useListSearch } from "../components/ListSearch";
 import { BulkActionBar } from "../components/BulkActionBar";
 import { Badge, ErrorNote, Modal, Spinner, Table } from "../components/ui";
 import { SectionHardStopButton, SectionHardStopStatus } from "../components/HardStopButton";
@@ -76,9 +77,11 @@ export function ContactsPage() {
   // Shown when a send button is clicked with nothing usable selected — the
   // buttons themselves stay enabled (a click always does something).
   const [sendHint, setSendHint] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
   const [page, setPage] = useState(1);
+  // The search box: name, business, email or phone, over every contact (the API searches); a new search → page 1.
+  const search = useListSearch(() => setPage(1));
+  const term = search.term;
   const [showAdd, setShowAdd] = useState(false);
   const [sendTargets, setSendTargets] = useState<Contact[] | null>(null);
   const [editContact, setEditContact] = useState<Contact | null>(null);
@@ -86,10 +89,10 @@ export function ContactsPage() {
   const fileRef = useRef<HTMLInputElement>(null);
 
   const query = useQuery({
-    queryKey: ["contacts", search, status, page],
+    queryKey: ["contacts", term, status, page],
     queryFn: () => {
       const p = new URLSearchParams({ page: String(page), pageSize: "25" });
-      if (search) p.set("search", search);
+      if (term) p.set("search", term);
       if (status) p.set("status", status);
       return api<Page>(`/api/contacts?${p}`);
     },
@@ -99,7 +102,7 @@ export function ContactsPage() {
   // filters change to keep the count and the actual send in sync.
   useEffect(() => {
     setSelectedIds(new Set());
-  }, [search, status, page]);
+  }, [term, status, page]);
 
   const items = query.data?.items ?? [];
   // Only ACTIVE contacts are eligible for a send; the rest are filtered out by
@@ -326,16 +329,6 @@ export function ContactsPage() {
       )}
 
       <div className={FILTER_ROW}>
-        <input
-          className={SEARCH_INPUT}
-          aria-label="Search contacts"
-          placeholder="Search email or name"
-          value={search}
-          onChange={(e) => {
-            setSearch(e.target.value);
-            setPage(1);
-          }}
-        />
         <select
           className={FILTER_SELECT}
           aria-label="Status filter"
@@ -351,6 +344,12 @@ export function ContactsPage() {
           ))}
           <option value="ARCHIVED">Archived</option>
         </select>
+        <ListSearch
+          value={search.text}
+          onChange={search.setText}
+          label="Search contacts"
+          placeholder="Search name, business, email or phone"
+        />
       </div>
 
       {/* Actions on the ticked contacts (shown only while some are ticked). */}
@@ -388,6 +387,10 @@ export function ContactsPage() {
         <Spinner />
       ) : query.error ? (
         <ErrorNote error={query.error} />
+      ) : items.length === 0 && term ? (
+        <NoSearchResults card term={term} onClear={() => search.setText("")}>
+          {status ? " with this status." : "."}
+        </NoSearchResults>
       ) : (
         <>
           <Table

@@ -26,6 +26,7 @@ import { getPhoneNumberInfo } from "../../services/whatsapp.js";
 import { detectMetaHeaderType, getTemplateVerification } from "../../domain/whatsappTemplateVerify.js";
 import { isLocationTemplate, LOCATION_MISSING } from "../../domain/whatsappTemplateLocation.js";
 import { restoreWhatsAppContact } from "../../domain/contactArchive.js";
+import { listSearchWhere } from "../../domain/listSearch.js";
 import { getArchivedTemplateIds, setTemplateArchived } from "../../domain/whatsappTemplateArchive.js";
 import { getHeaderMediaMap, headerKindForFormat } from "../../domain/whatsappTemplateHeader.js";
 import { mediaView } from "../../domain/whatsappMedia.js";
@@ -108,21 +109,13 @@ whatsappRouter.get(
   wrap(async (req, res) => {
     const q = listWhatsAppContactsQuery.parse(req.query);
     const archivedOnly = q.status === "ARCHIVED";
+    const search = listSearchWhere<Prisma.WhatsAppContactWhereInput>(q.search, { text: ["firstName", "lastName", "businessName"], phone: ["phone"] });
     const where = {
       // Archived contacts (0048) are only listed under the "Archived" filter.
       archivedAt: archivedOnly ? { not: null } : null,
       ...(q.status && !archivedOnly ? { status: q.status as Exclude<typeof q.status, "ARCHIVED"> } : {}),
-      // MySQL _ci collation makes `contains` case-insensitive already.
-      ...(q.search
-        ? {
-            OR: [
-              { phone: { contains: q.search.replace(/[^\d]/g, "") || q.search } },
-              { firstName: { contains: q.search } },
-              { lastName: { contains: q.search } },
-              { businessName: { contains: q.search } },
-            ],
-          }
-        : {}),
+      // Search box (domain/listSearch.ts): name, business and phone (with or without +91), over every contact.
+      ...(search ? { AND: [search] } : {}),
       // Interested leads (0054): ?tag=Interested: … lists only contacts with that tag. Without ?tag: nothing added.
       ...(await contactTagWhere(req.query.tag)),
     };
@@ -548,8 +541,8 @@ whatsappRouter.post(
 whatsappRouter.get(
   "/send/batches",
   wrap(async (req, res) => {
-    const { status } = sendBatchHistoryQuery.parse(req.query);
-    res.json({ items: await listWhatsAppSendBatches(status) });
+    const { status, search } = sendBatchHistoryQuery.parse(req.query);
+    res.json({ items: await listWhatsAppSendBatches(status, search) });
   }),
 );
 

@@ -2,7 +2,7 @@
 // action on a lead. GET /leads pages and searches on the server; it has no filter for the industry, the status or the
 // call date, so with one of those on, the newest leads (FILTER_MAX) are read and filtered here.
 
-import { ChevronLeft, ChevronRight, ListFilter, Search, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, ListFilter, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../lib/api";
@@ -18,6 +18,7 @@ import { LeadDrawer } from "./LeadDrawer";
 import { ALL, applyFilters, DATE_FILTERS, filterCount, NO_FILTERS, statusFiltersFor, who, type Filters, type LeadListTab } from "./leads";
 import { LeadCards, LeadsTable, ListSkeleton, useDesktop, type LeadActions } from "./LeadsList";
 import { Empty } from "./parts";
+import { ListSearch, useSearchTerm } from "../ListSearch";
 
 export interface LeadPage {
   total: number;
@@ -48,7 +49,9 @@ export function LeadsTab({ tab, config, language, industries }: { tab: LeadListT
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const [typed, setTyped] = useState("");
-  const [search, setSearch] = useState("");
+  // One request when the typing pauses (300 ms), not one per letter; a new search → page 1. The API searches every
+  // lead: name, phone (with or without +91) and the business on the Voicecall contact.
+  const search = useSearchTerm(typed, () => setPage(1));
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [openLead, setOpenLead] = useState<Lead | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
@@ -65,16 +68,6 @@ export function LeadsTab({ tab, config, language, industries }: { tab: LeadListT
     setRestoreWarning(null);
     if (!statusFiltersFor(tab).some((s) => s.value === filters.status)) setFilters({ ...filters, status: "all" });
   }
-
-  // One request when the typing pauses, not one per letter.
-  useEffect(() => {
-    if (typed.trim() === search) return;
-    const t = window.setTimeout(() => {
-      setSearch(typed.trim());
-      setPage(1);
-    }, 250);
-    return () => window.clearTimeout(t);
-  }, [typed, search]);
 
   const filtering = filterCount(filters) > 0;
   const q = useQuery({
@@ -160,7 +153,6 @@ export function LeadsTab({ tab, config, language, industries }: { tab: LeadListT
   };
   const clear = () => {
     setTyped("");
-    setSearch("");
     setFilter(NO_FILTERS);
   };
   const list = { leads: rows, config, actions, recorded, selection };
@@ -213,14 +205,14 @@ export function LeadsTab({ tab, config, language, industries }: { tab: LeadListT
       ) : search || filtering ? (
         <Empty
           kind="search"
-          title="No matches"
+          title="No results"
           action={
             <button type="button" className="fu-btn" onClick={clear}>
-              Clear search and filters
+              {search && !filtering ? "Clear search" : "Clear search and filters"}
             </button>
           }
         >
-          No lead here fits this search and these filters.
+          {search ? `Nothing matches “${search}”${filtering ? " with these filters" : ""}.` : "No lead here fits these filters."}
         </Empty>
       ) : (
         <NoLeads tab={tab} />
@@ -270,12 +262,7 @@ function Toolbar({
   const used = filterCount(f);
   const options = f.field === "all" || industries.includes(f.field) ? industries : [f.field, ...industries];
   return (
-    <div className="mb-4 flex flex-wrap items-center gap-2" role="search" aria-label="Find leads">
-      <label className="relative min-w-0 flex-1 sm:min-w-[220px]">
-        <span className="sr-only">Search leads</span>
-        <Search size={16} className="pointer-events-none absolute left-3 top-3 text-slate-500" aria-hidden="true" />
-        <input type="search" className="fu-field w-full !pl-9" placeholder="Search name or phone" value={search} onChange={(e) => onSearch(e.target.value)} />
-      </label>
+    <div className="mb-4 flex flex-wrap items-center gap-2" role="group" aria-label="Find leads">
       <button type="button" className="fu-btn sm:!hidden" aria-expanded={open} aria-controls="fu-filters" onClick={() => setOpen(!open)}>
         <ListFilter size={16} aria-hidden="true" /> Filters{used ? ` (${used})` : ""}
       </button>
@@ -307,6 +294,7 @@ function Toolbar({
           </>
         ) : null}
       </div>
+      <ListSearch value={search} onChange={onSearch} label="Search leads" placeholder="Search name, business or phone" inputClassName="fu-field w-full" />
     </div>
   );
 }

@@ -257,6 +257,8 @@ export type SendManualBulkInput = z.infer<typeof sendManualBulkInput>;
  */
 export const sendBatchHistoryQuery = z.object({
   status: z.enum(["RUNNING", "DONE", "CANCELLED"]).optional(),
+  /** The Send Queue search box: batch ID, template, or a recipient's name / email / phone (listSearch.ts). */
+  search: z.string().trim().max(200).optional(),
 });
 export type SendBatchHistoryQuery = z.infer<typeof sendBatchHistoryQuery>;
 

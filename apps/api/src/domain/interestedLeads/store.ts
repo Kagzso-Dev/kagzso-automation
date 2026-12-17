@@ -30,6 +30,7 @@ import {
 } from "../../config/interestedLeads.js";
 import { logger } from "../../logger.js";
 import { prisma } from "../../prisma.js";
+import { listSearchWhere } from "../listSearch.js";
 import { buildWhatsAppVars, missingTemplateVariables } from "../whatsappSend.js";
 import { industryNames } from "../callFollowups/catalog.js";
 import { measurement, qualifyLead, suppressedAmong, suppressionOf, suppressionText } from "./contacts.js";
@@ -669,13 +670,41 @@ async function templatesById(ids: (string | null | undefined)[]): Promise<Map<st
 export const LEAD_TABS = { leads: ["new", "sending", "sent", "failed"], needs_review: ["needs_review"], all: null, deleted: null } as const;
 export type LeadTab = keyof typeof LEAD_TABS;
 
+/** Most Voicecall contacts a business search looks at (their numbers then pick the leads). */
+const BUSINESS_SEARCH_MAX = 2000;
+
+/**
+ * The search box on the lead tabs, Auto sent and Shadow (listSearch.ts): the customer's name or phone (with or without
+ * +91), or the business saved on their Voicecall contact (a lead keeps no business of its own). Undefined = no search.
+ */
+export async function leadSearchWhere(search: string | undefined, language?: string): Promise<Prisma.InterestedLeadWhereInput | undefined> {
+  const own = listSearchWhere<Prisma.InterestedLeadWhereInput>(search, { text: ["customerName"], phone: ["phone", "waPhone"] });
+  if (!own) return undefined;
+  const business = listSearchWhere<Prisma.AiCallCustomerWhereInput>(search, { text: ["businessName"] })!;
+  const customers = await prisma.aiCallCustomer.findMany({
+    where: { AND: [business], ...(language ? { language } : {}) },
+    select: { phone: true },
+    distinct: ["phone"],
+    take: BUSINESS_SEARCH_MAX,
+  });
+  return customers.length ? { OR: [own, { phone: { in: customers.map((c) => c.phone) } }] } : own;
+}
+
+/** The ids of the leads a search finds (for the Auto sent / Shadow lists, which only keep the lead's id). */
+export async function leadIdsForSearch(search: string | undefined, language?: string): Promise<string[] | undefined> {
+  const where = await leadSearchWhere(search, language);
+  if (!where) return undefined;
+  return (await prisma.interestedLead.findMany({ where, select: { id: true }, take: 5000 })).map((l) => l.id);
+}
+
 export async function listLeads(q: { tab: LeadTab; search?: string; language?: string; page: number; pageSize: number }) {
   const statuses = LEAD_TABS[q.tab];
+  const search = await leadSearchWhere(q.search, q.language);
   const where: Prisma.InterestedLeadWhereInput = {
     deletedAt: q.tab === "deleted" ? { not: null } : null,
     ...(statuses ? { status: { in: [...statuses] } } : {}),
     ...(q.language ? { language: q.language } : {}),
-    ...(q.search ? { OR: [{ customerName: { contains: q.search } }, { phone: { contains: q.search } }] } : {}),
+    ...(search ? { AND: [search] } : {}),
   };
   const [total, rows, s] = await Promise.all([
     prisma.interestedLead.count({ where }),
@@ -757,6 +786,8 @@ export interface ShadowFilters {
   decision?: ShadowDecision;
   field?: string;
   language?: string;
+  /** The search box: the lead's name, phone or business (leadSearchWhere). The list only; the summary ignores it. */
+  search?: string;
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -838,7 +869,9 @@ async function shadowComparison(f: ShadowFilters, tz: string = DEFAULTS.timezone
 
 export async function shadowList(f: ShadowFilters, page: number, pageSize: number) {
   const s = await getSettings();
-  const where = await withoutDeleted(shadowWhere(f, s.timezone));
+  const filtered = await withoutDeleted(shadowWhere(f, s.timezone));
+  const found = await leadIdsForSearch(f.search, f.language);
+  const where: Prisma.InterestedLeadShadowWhereInput = found ? { AND: [filtered, { leadId: { in: found } }] } : filtered;
   const [total, rows, summary] = await Promise.all([
     prisma.interestedLeadShadow.count({ where }),
     prisma.interestedLeadShadow.findMany({ where, orderBy: [{ decidedAt: "desc" }, { id: "desc" }], skip: (page - 1) * pageSize, take: pageSize }),

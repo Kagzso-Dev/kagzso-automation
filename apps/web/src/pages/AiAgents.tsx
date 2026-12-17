@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { AI_CALL_LANGUAGE_NAMES, aiAgentLanguageSupported, type AiAgentView } from "@dispatch/shared";
+import { AI_CALL_LANGUAGE_NAMES, aiAgentLanguageSupported, matchesListSearch, type AiAgentView } from "@dispatch/shared";
 import { Plus } from "lucide-react";
 import { PageHeader } from "../components/Layout";
 import { PageHeader as ActionPageHeader } from "../components/PageHeader";
@@ -11,6 +11,7 @@ import { AiAgentCall } from "../components/AiAgentCall";
 import { AiCallLanguageNotice } from "../components/AiCallLanguageNotice";
 import { useConfirm } from "../components/confirm";
 import { Badge, EmptyState, ErrorNote, Spinner, Tabs } from "../components/ui";
+import { ListSearch, NoSearchResults, useListSearch } from "../components/ListSearch";
 import { SectionHardStopButton, SectionHardStopStatus } from "../components/HardStopButton";
 import { useAiCallsConfig } from "../lib/aiCalls";
 import { titleFor, useAiCallLanguage } from "../lib/aiCallLanguage";
@@ -31,6 +32,9 @@ export function AiAgentsPage() {
   const [selected, setSelected] = useState<string | "new" | null>(null);
   const [tab, setTab] = useState<Tab>("settings");
   const title = titleFor("AI Agents", language);
+  // The search box: agent, executive, company, business, contact name or phone. Every agent of this language is
+  // already loaded (no pages), so the search looks through all of them here, with the shared rules (listSearch.ts).
+  const search = useListSearch();
 
   if (config.isLoading) return <Spinner />;
   if (!config.data?.flowEditor) {
@@ -60,6 +64,10 @@ export function AiAgentsPage() {
     );
   }
 
+  const listed = (agents.data ?? []).filter((a) =>
+    matchesListSearch(search.term, [a.name, a.executiveName, a.companyName, a.businessName, a.contactName], [a.contactPhone]),
+  );
+
   return (
     <div>
       <ActionPageHeader
@@ -84,19 +92,28 @@ export function AiAgentsPage() {
           Create one with the calling objective, approved knowledge and any special instructions. Each call uses the contact's own business.
         </EmptyState>
       ) : (
-        <ul className="grid gap-3 md:grid-cols-2">
-          {agents.data!.map((a) => (
-            <li key={a.id}>
-              <AgentCard
-                agent={a}
-                onOpen={(t) => {
-                  setTab(t);
-                  setSelected(a.id);
-                }}
-              />
-            </li>
-          ))}
-        </ul>
+        <>
+          <div className="mb-3 flex">
+            <ListSearch value={search.text} onChange={search.setText} label="Search AI agents" placeholder="Search agent, business or phone" />
+          </div>
+          {listed.length === 0 ? (
+            <NoSearchResults card term={search.term} onClear={() => search.setText("")} />
+          ) : (
+            <ul className="grid gap-3 md:grid-cols-2">
+              {listed.map((a) => (
+                <li key={a.id}>
+                  <AgentCard
+                    agent={a}
+                    onOpen={(t) => {
+                      setTab(t);
+                      setSelected(a.id);
+                    }}
+                  />
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
       )}
     </div>
   );

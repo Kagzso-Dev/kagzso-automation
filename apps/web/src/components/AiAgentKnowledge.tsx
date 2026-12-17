@@ -8,6 +8,7 @@ import {
   AI_KNOWLEDGE_MAX_FILES_PER_UPLOAD,
   AI_KNOWLEDGE_TEXT_MAX,
   knowledgeTextIssues,
+  matchesListSearch,
   type AiAgentView,
   type AiKnowledgeItemView,
   type AiKnowledgeStatus,
@@ -17,6 +18,7 @@ import { AGENT_QUERY_KEYS, useAgentKnowledge } from "../lib/aiAgents";
 import { useConfirm } from "./confirm";
 import { useToast } from "./toast";
 import { Badge, EmptyState, ErrorNote, Modal, Spinner } from "./ui";
+import { ListSearch, NoSearchResults, useListSearch } from "./ListSearch";
 import { AgentInsightsCard, QuestionMood } from "./CallInsights";
 
 const ACCEPT = AI_KNOWLEDGE_FORMATS.map((f) => `.${f}`).join(",");
@@ -37,6 +39,9 @@ export function AiAgentKnowledge({ agent }: { agent: AiAgentView }) {
   const [filter, setFilter] = useState<AiKnowledgeStatus | "all" | "issues" | "calls">("all");
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<AiKnowledgeItemView | "new" | null>(null);
+  // The search box: topic, answer, questions, file or source. Every item of the agent is already loaded (no pages), so
+  // the search looks through all of them here, together with the status filter (shared rules, listSearch.ts).
+  const search = useListSearch();
   const refresh = () => AGENT_QUERY_KEYS.forEach((key) => void qc.invalidateQueries({ queryKey: [...key] }));
 
   const uploadFiles = useMutation({
@@ -81,15 +86,19 @@ export function AiAgentKnowledge({ agent }: { agent: AiAgentView }) {
 
   const items = k.data?.items ?? [];
   const fromCalls = (i: AiKnowledgeItemView) => !!i.calls || i.source === AI_KNOWLEDGE_FROM_CALLS;
+  const fileName = new Map((k.data?.files ?? []).map((f) => [f.id, f.fileName]));
+  const term = search.term;
   const shown = useMemo(() => {
+    const names = new Map((k.data?.files ?? []).map((f) => [f.id, f.fileName]));
+    const found = (i: AiKnowledgeItemView) =>
+      matchesListSearch(term, [i.topic, i.text, ...i.questions, i.source, i.industryHint, i.fileId ? names.get(i.fileId) : null]);
     if (filter === "calls") {
       // Customer questions: the most asked first.
-      return items.filter(fromCalls).sort((a, b) => (b.calls?.asked ?? 0) - (a.calls?.asked ?? 0));
+      return items.filter((i) => fromCalls(i) && found(i)).sort((a, b) => (b.calls?.asked ?? 0) - (a.calls?.asked ?? 0));
     }
-    return items.filter((i) => (filter === "all" ? true : filter === "issues" ? i.issues.length > 0 : i.status === filter));
-  }, [items, filter]);
+    return items.filter((i) => (filter === "all" ? true : filter === "issues" ? i.issues.length > 0 : i.status === filter) && found(i));
+  }, [items, filter, term, k.data?.files]);
   const suggestions = items.filter((i) => i.source === AI_KNOWLEDGE_FROM_CALLS && i.status === "draft").length;
-  const fileName = new Map((k.data?.files ?? []).map((f) => [f.id, f.fileName]));
   const approved = items.filter((i) => i.status === "approved").length;
 
   if (k.isLoading) return <Spinner />;
@@ -190,6 +199,7 @@ export function AiAgentKnowledge({ agent }: { agent: AiAgentView }) {
             <option value="rejected">Rejected ({items.filter((i) => i.status === "rejected").length})</option>
             <option value="calls">Customer questions ({items.filter(fromCalls).length})</option>
           </select>
+          <ListSearch value={search.text} onChange={search.setText} label="Search knowledge items" placeholder="Search topic, answer or file" className="sm:w-64" />
           <button type="button" className="btn btn-ghost" onClick={() => setEditing("new")}>
             Add item
           </button>
@@ -217,7 +227,11 @@ export function AiAgentKnowledge({ agent }: { agent: AiAgentView }) {
             </button>
           </div>
         )}
-        {shown.length === 0 ? (
+        {shown.length === 0 && term ? (
+          <NoSearchResults term={term} onClear={() => search.setText("")}>
+            {filter !== "all" ? " with this filter." : "."}
+          </NoSearchResults>
+        ) : shown.length === 0 ? (
           <EmptyState title="Nothing here">Upload a file or add an item by hand.</EmptyState>
         ) : (
           <div className="overflow-x-auto">

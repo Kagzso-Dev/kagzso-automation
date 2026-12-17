@@ -10,7 +10,7 @@ import { OPT_OUT_PAUSE_MIN_SENDS } from "../../config/interestedLeads.js";
 import { prisma } from "../../prisma.js";
 import { AUTO_STATES, type AutoState } from "./autoSend.js";
 import { addLeadToOptOut, markWrongLead } from "./contacts.js";
-import { getSettings, InterestedLeadsError, logEvent, type Actor } from "./store.js";
+import { getSettings, InterestedLeadsError, leadIdsForSearch, logEvent, type Actor } from "./store.js";
 
 export const AUTO_FEEDBACK = ["good", "wrong_lead", "opted_out"] as const;
 export type AutoFeedback = (typeof AUTO_FEEDBACK)[number];
@@ -23,6 +23,8 @@ export interface AutoFilters {
   state?: AutoState;
   from?: string;
   to?: string;
+  /** The search box: the lead's name, phone or business (store.leadSearchWhere). The list only; the CSV ignores it. */
+  search?: string;
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -127,7 +129,8 @@ export async function autoSummary(now = new Date()) {
 }
 
 export async function listAuto(f: AutoFilters, page: number, pageSize: number, admin: boolean) {
-  const where = whereOf(f);
+  const found = await leadIdsForSearch(f.search);
+  const where: Prisma.InterestedLeadAutoWhereInput = found ? { AND: [whereOf(f), { leadId: { in: found } }] } : whereOf(f);
   const [total, rows] = await Promise.all([
     prisma.interestedLeadAuto.count({ where }),
     prisma.interestedLeadAuto.findMany({ where, orderBy: [{ claimedAt: "desc" }, { id: "desc" }], skip: (page - 1) * pageSize, take: pageSize }),

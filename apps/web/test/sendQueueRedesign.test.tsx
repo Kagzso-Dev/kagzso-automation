@@ -8,7 +8,7 @@ import { SendQueuePage } from "../src/pages/SendQueue";
 import { ConfirmProvider } from "../src/components/confirm";
 import { ToastProvider } from "../src/components/toast";
 
-// Send Queue redesign: status badges (Partial / Failed derived from the counts), search + no-match state, the
+// Send Queue redesign: status badges (Partial / Failed derived from the counts), search (on the server) + no-match state, the
 // failed-recipients panel with Retry failed, the empty state's call to action, and (Hard stop on) the "More" danger
 // menu and the compact last-stop notice. Canned API, no network.
 
@@ -59,6 +59,11 @@ vi.mock("../src/lib/api", async (importOriginal) => {
       if (path === "/api/hard-stop/config") return { enabled: state.hardStop };
       if (path.startsWith("/api/send-queue/history/")) return { rows: 4 };
       if (path === "/api/contacts/send/batches") return { items: state.emptyEmail ? [] : BATCHES };
+      if (path.startsWith("/api/contacts/send/batches?")) {
+        // The API searches every batch (batch ID, template, recipients): stood in for by ID / template here.
+        const q = new URLSearchParams(path.split("?")[1]).get("search")?.toLowerCase() ?? "";
+        return { items: BATCHES.filter((b) => b.id.includes(q) || b.templateName.toLowerCase().includes(q)) };
+      }
       if (path === "/api/contacts/send/batches/cmwlycug1234") return DETAIL;
       if (path === "/api/contacts/send/batches/cmwlycug1234/retry") return { batchId: "retry1" };
       if (path === "/api/whatsapp/send/batches") return { items: [] };
@@ -111,21 +116,25 @@ describe("Send Queue → batch rows", () => {
     expect(screen.queryByText(/Last stop:/)).toBeNull();
   });
 
-  it("searches by template or batch ID; no match offers Clear filters", async () => {
+  it("searches on the server after a pause; no match shows No results with Clear search", async () => {
     wrap(<SendQueuePage />);
     await screen.findByText("Diwali offer");
-    const search = screen.getByLabelText("Search batches by ID or template");
-    fireEvent.change(search, { target: { value: "welcome" } });
-    expect(screen.queryByText("Diwali offer")).toBeNull();
+    const search = screen.getByLabelText("Search batches by name, phone, template or batch ID");
+    fireEvent.change(search, { target: { value: "  Welcome " } });
+    await waitFor(() => expect(screen.queryByText("Diwali offer")).toBeNull());
     expect(screen.getByText("Welcome")).toBeTruthy();
+    // One request, after the typing settled, with the cleaned term.
+    expect(calls.filter((c) => c.path.includes("search=")).map((c) => c.path)).toEqual(["/api/contacts/send/batches?search=Welcome"]);
     fireEvent.change(search, { target: { value: "cmwly" } });
+    await waitFor(() => expect(screen.queryByText("Welcome")).toBeNull());
     expect(screen.getByText("Diwali offer")).toBeTruthy();
-    expect(screen.queryByText("Welcome")).toBeNull();
     fireEvent.change(search, { target: { value: "nothing-like-this" } });
-    expect(screen.getByText("No batches match")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
-    expect(screen.getByText("Diwali offer")).toBeTruthy();
+    expect(await screen.findByText("No results")).toBeTruthy();
+    expect(screen.getByText(/Nothing matches “nothing-like-this”/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Clear search and filters" }));
+    expect(await screen.findByText("Diwali offer")).toBeTruthy();
     expect(screen.getByText("Welcome")).toBeTruthy();
+    expect((search as HTMLInputElement).value).toBe("");
   });
 
   it("the chevron opens the failed recipients by reason; Retry failed asks, then starts the retry", async () => {

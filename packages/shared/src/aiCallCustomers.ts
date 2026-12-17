@@ -449,6 +449,8 @@ export const editFollowupInput = z.object({
 
 export const listFollowupsQuery = z.object({
   status: z.enum(["PENDING_APPROVAL", "APPROVED", "REJECTED", "CANCELLED", "FAILED"]).optional(),
+  /** The search box: customer name, business or phone (listSearch.ts). */
+  search: z.string().trim().max(200).optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(25),
 });

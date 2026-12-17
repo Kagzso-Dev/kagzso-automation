@@ -17,6 +17,7 @@ import {
   type ShadowSummary,
 } from "../../lib/interestedLeads";
 import { Badge, EmptyState, ErrorNote, Spinner, Table, type BadgeTone } from "../ui";
+import { ListSearch, NoSearchResults, useListSearch } from "../ListSearch";
 
 const DECISION_TONE: Record<ShadowDecision, BadgeTone> = { would_send: "ok", would_queue: "accent", would_review: "warn" };
 const when = (d: string | null | undefined) => (d ? new Date(d).toLocaleString() : "—");
@@ -28,9 +29,16 @@ export function ShadowTab({ config, language }: { config: InterestedLeadsConfig;
   const [filters, setFilters] = useState<ShadowFilters>({ ...EMPTY, language });
   const [page, setPage] = useState(1);
   const pageSize = 25;
+  // The search box: the lead's name, business or phone, over every decision (the API searches); a new search → page 1.
+  // The counters above the list stay for the filters only.
+  const search = useListSearch(() => setPage(1));
+  const term = search.term;
   const q = useQuery({
-    queryKey: [...INTERESTED_LEADS_KEY, "shadow", filters, page],
-    queryFn: () => api<{ total: number; items: ShadowRow[]; summary: ShadowSummary }>(`${INTERESTED_LEADS_API}/shadow?${filterQuery(filters)}&page=${page}&pageSize=${pageSize}`),
+    queryKey: [...INTERESTED_LEADS_KEY, "shadow", filters, page, term],
+    queryFn: () =>
+      api<{ total: number; items: ShadowRow[]; summary: ShadowSummary }>(
+        `${INTERESTED_LEADS_API}/shadow?${filterQuery(filters)}&page=${page}&pageSize=${pageSize}${term ? `&search=${encodeURIComponent(term)}` : ""}`,
+      ),
     placeholderData: keepPreviousData,
   });
   const set = (p: Partial<ShadowFilters>) => {
@@ -97,8 +105,13 @@ export function ShadowTab({ config, language }: { config: InterestedLeadsConfig;
             ))}
           </select>
         </Filter>
+        <ListSearch value={search.text} onChange={search.setText} label="Search Shadow decisions" placeholder="Search name, business or phone" />
       </div>
-      {q.isLoading ? <Spinner /> : q.error ? <ErrorNote error={q.error} /> : !d?.items.length ? (
+      {q.isLoading ? <Spinner /> : q.error ? <ErrorNote error={q.error} /> : !d?.items.length && term ? (
+        <NoSearchResults card term={term} onClear={() => search.setText("")}>
+          {Object.values(filters).some(Boolean) ? " with these filters." : "."}
+        </NoSearchResults>
+      ) : !d?.items.length ? (
         <EmptyState title="No Shadow decisions yet">Switch the mode to Shadow in Settings. Each interested lead then gets a decision here, with the reason.</EmptyState>
       ) : (
         <Table head={["Decided", "Contact", "Field / language", "Template", "Confidence", "Full auto would…", "A person…"]}>

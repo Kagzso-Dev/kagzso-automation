@@ -226,7 +226,7 @@ interestedLeadsRouter.post(
 const autoFilters = (q: Request["query"]): autoReview.AutoFilters => {
   const state = str(q.state, 16);
   if (state && !(auto.AUTO_STATES as readonly string[]).includes(state)) throw badRequest(`state must be one of ${auto.AUTO_STATES.join(", ")}`);
-  return { state: state as auto.AutoState | undefined, from: str(q.from, 10), to: str(q.to, 10) };
+  return { state: state as auto.AutoState | undefined, from: str(q.from, 10), to: str(q.to, 10), search: str(q.search) };
 };
 
 interestedLeadsRouter.get(
@@ -427,7 +427,7 @@ interestedLeadsRouter.get(
   safe(async (req, res) => {
     const reason = str(req.query.reason, 16);
     if (reason && !(SUPPRESSION_REASONS as readonly string[]).includes(reason)) throw badRequest(`reason must be one of ${SUPPRESSION_REASONS.join(", ")}`);
-    res.json(await contacts.listOptOuts({ reason: reason as (typeof SUPPRESSION_REASONS)[number] | undefined, ...paging(req.query) }));
+    res.json(await contacts.listOptOuts({ reason: reason as (typeof SUPPRESSION_REASONS)[number] | undefined, search: str(req.query.search), ...paging(req.query) }));
   }),
 );
 
@@ -468,7 +468,7 @@ interestedLeadsRouter.get(
     const decision = str(req.query.decision, 16);
     if (decision && !(SHADOW_DECISIONS as readonly string[]).includes(decision)) throw badRequest(`decision must be one of ${SHADOW_DECISIONS.join(", ")}`);
     const p = paging(req.query);
-    const f: store.ShadowFilters = { from: str(req.query.from, 10), to: str(req.query.to, 10), decision: decision as ShadowDecision | undefined, field: str(req.query.field, 60), language: str(req.query.language, 8) };
+    const f: store.ShadowFilters = { from: str(req.query.from, 10), to: str(req.query.to, 10), decision: decision as ShadowDecision | undefined, field: str(req.query.field, 60), language: str(req.query.language, 8), search: str(req.query.search) };
     res.json(await store.shadowList(f, p.page, p.pageSize));
   }),
 );

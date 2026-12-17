@@ -3,13 +3,14 @@
 // domain/delivery.ts): the only shared idea is the paced-drip pattern, and the
 // tiny delay helper is duplicated here on purpose.
 
-import type { WhatsAppTemplate } from "@prisma/client";
+import type { Prisma, WhatsAppTemplate } from "@prisma/client";
 import type { TemplateLocation } from "@dispatch/shared";
 import { logger } from "../logger.js";
 import { prisma } from "../prisma.js";
 import { whatsappConfig } from "../config/whatsapp.js";
 import { enqueueWhatsAppBulkSend } from "../queue/queues.js";
 import { normalizeWhatsAppPhone } from "./whatsappPhone.js";
+import { listSearchWhere } from "./listSearch.js";
 
 /**
  * A random gap in `[minSec, maxSec]` seconds, in ms. Endpoints inclusive.
@@ -214,9 +215,12 @@ const EMPTY_WA_COUNTS: Record<WhatsAppItemStatus, number> = {
  * Batch history for the Send Queue page (WhatsApp tab). Newest first. Reads only
  * whatsapp_send_batches / whatsapp_sends — shares nothing with the email tables.
  */
-export async function listWhatsAppSendBatches(status?: "RUNNING" | "DONE" | "CANCELLED") {
+export async function listWhatsAppSendBatches(status?: "RUNNING" | "DONE" | "CANCELLED", search?: string) {
+  // Search box (listSearch.ts), over every batch: its ID or template, or a recipient's name, business or phone.
+  const batch = listSearchWhere<Prisma.WhatsAppSendBatchWhereInput>(search, { text: ["id", "template.name"] });
+  const recipient = listSearchWhere<Prisma.WhatsAppSendWhereInput>(search, { text: ["name", "businessName"], phone: ["phone"] });
   const batches = await prisma.whatsAppSendBatch.findMany({
-    where: status ? { status } : {},
+    where: { ...(status ? { status } : {}), ...(batch && recipient ? { AND: [{ OR: [batch, { items: { some: recipient } }] }] } : {}) },
     orderBy: { createdAt: "desc" },
     take: 100,
     include: { template: { select: { name: true } } },

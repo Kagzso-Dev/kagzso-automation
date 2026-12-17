@@ -5,6 +5,8 @@ import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { PageHeader } from "../components/Layout";
 import { EmptyState, ErrorNote, Spinner } from "../components/ui";
+import { ListSearch, NoSearchResults, useListSearch } from "../components/ListSearch";
+import { matchesListSearch } from "@dispatch/shared";
 import { useConfirm } from "../components/confirm";
 import { Icon } from "../components/icons";
 import { ImageSizeToolbar } from "../components/ImageSizeToolbar";
@@ -100,6 +102,10 @@ export function TemplatesPage() {
   });
   const [selectedId, setSelectedId] = useState<string | "new" | null>(null);
   const isAdmin = useAuth().user?.role === "ADMIN"; // editors: view only
+  // The search box: template name or subject. Every template is already loaded (no pages), so the search looks
+  // through all of them here, with the shared rules (listSearch.ts). The open template stays open.
+  const search = useListSearch();
+  const listed = (data?.items ?? []).filter((t) => matchesListSearch(search.term, [t.name, t.subject]));
   // Template drafts (ENABLE_TEMPLATE_DRAFTS, admins). Off: no Drafts tab, and New template opens as before.
   const draftsOn = useTemplateDraftsEnabled() && isAdmin;
   const draftList = useDraftList("email", draftsOn);
@@ -155,28 +161,35 @@ export function TemplatesPage() {
           ) : data!.items.length === 0 ? (
             <EmptyState>No templates.</EmptyState>
           ) : (
-            <ul className="flex flex-col gap-1">
-              {data!.items.map((t) => (
-                <li key={t.id}>
-                  <button
-                    className={`w-full rounded-lg px-3 py-2 text-left text-sm ${
-                      selectedId === t.id ? "bg-accent-soft text-accent-ink" : "hover:bg-tint"
-                    }`}
-                    onClick={() => setSelectedId(t.id)}
-                  >
-                    <div className="flex items-center gap-1.5 font-medium">
-                      <span className="truncate">{t.name}</span>
-                      {t.kind === "MEETING" && (
-                        <span className="shrink-0 rounded bg-accent-soft px-1 py-0.5 text-[10px] font-semibold uppercase text-accent-ink">
-                          Meeting
-                        </span>
-                      )}
-                    </div>
-                    <div className="truncate text-xs text-slate-550">{t.subject}</div>
-                  </button>
-                </li>
-              ))}
-            </ul>
+            <>
+              <ListSearch value={search.text} onChange={search.setText} label="Search templates" placeholder="Search name or subject" className="mb-3" />
+              {listed.length === 0 ? (
+                <NoSearchResults card term={search.term} onClear={() => search.setText("")} />
+              ) : (
+                <ul className="flex flex-col gap-1">
+                  {listed.map((t) => (
+                    <li key={t.id}>
+                      <button
+                        className={`w-full rounded-lg px-3 py-2 text-left text-sm ${
+                          selectedId === t.id ? "bg-accent-soft text-accent-ink" : "hover:bg-tint"
+                        }`}
+                        onClick={() => setSelectedId(t.id)}
+                      >
+                        <div className="flex items-center gap-1.5 font-medium">
+                          <span className="truncate">{t.name}</span>
+                          {t.kind === "MEETING" && (
+                            <span className="shrink-0 rounded bg-accent-soft px-1 py-0.5 text-[10px] font-semibold uppercase text-accent-ink">
+                              Meeting
+                            </span>
+                          )}
+                        </div>
+                        <div className="truncate text-xs text-slate-550">{t.subject}</div>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
           )}
         </div>
 

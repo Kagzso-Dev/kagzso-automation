@@ -23,6 +23,7 @@ import {
   skipReasons,
 } from "@dispatch/shared";
 import { prisma } from "../prisma.js";
+import { listSearchWhere } from "./listSearch.js";
 import { logger } from "../logger.js";
 import { aiCallsConfig } from "../config/aiCalls.js";
 import { loadDoNotCallPhones } from "./aiCalls.js";
@@ -225,16 +226,12 @@ export async function listCustomers(q: {
   const where: Prisma.AiCallCustomerWhereInput = { deletedAt: null, language, archivedAt: q.archived ? { not: null } : null };
   if (q.gender) where.gender = q.gender;
   if (q.stage) where.stage = q.stage;
-  if (q.search) {
-    const digits = q.search.replace(/\D/g, "");
-    where.OR = [
-      { customerName: { contains: q.search } },
-      { businessName: { contains: q.search } },
-      { email: { contains: q.search } },
-      { followUpDetail: { contains: q.search } },
-      ...(digits.length >= 3 ? [{ phone: { contains: digits } }] : []),
-    ];
-  }
+  // Search box (domain/listSearch.ts): name, business, email, follow-up note and phone (with or without +91).
+  const search = listSearchWhere<Prisma.AiCallCustomerWhereInput>(q.search, {
+    text: ["customerName", "businessName", "email", "followUpDetail"],
+    phone: ["phone"],
+  });
+  if (search) where.AND = [search];
   const [items, total] = await Promise.all([
     prisma.aiCallCustomer.findMany({
       where,

@@ -43,7 +43,8 @@ import {
 } from "../lib/aiCallCustomers";
 import { formatDateTime } from "../lib/schedule";
 import { Copy, PhoneCall, Plus, Trash2, Upload } from "lucide-react";
-import { FILTER_ROW, FILTER_SELECT, PageHeader, ROW_ACTIONS_CELL, SEARCH_INPUT, TABLE_ROW } from "./PageHeader";
+import { FILTER_ROW, FILTER_SELECT, PageHeader, ROW_ACTIONS_CELL, TABLE_ROW } from "./PageHeader";
+import { ListSearch, NoSearchResults, useListSearch } from "./ListSearch";
 import { BulkActionBar } from "./BulkActionBar";
 import { AiCallModal } from "./AiCallModal";
 import { Icon } from "./icons";
@@ -72,10 +73,13 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
   const toast = useToast();
   // This page's list: English, or another language's own list (/ta/ai-call-customers, …).
   const language = useAiCallLanguage();
-  const [search, setSearch] = useState("");
   const [gender, setGender] = useState("");
   const [stage, setStage] = useState("");
   const [page, setPage] = useState(1);
+  // The search box: name, business, email or phone (with or without +91), over every customer of this language's
+  // list (the API searches); a new search → page 1.
+  const search = useListSearch(() => setPage(1));
+  const term = search.term;
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<AiCallCustomer | "new" | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -87,18 +91,18 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
   const copyTargets = openLanguages(config.languages, language).slice(1);
 
   const query = useQuery({
-    queryKey: ["ai-call-customers", language, search, gender, stage, page],
+    queryKey: ["ai-call-customers", language, term, gender, stage, page],
     queryFn: () => {
       const p = new URLSearchParams({ page: String(page), pageSize: "25" });
       if (!isEnglish(language)) p.set("language", language);
-      if (search) p.set("search", search);
+      if (term) p.set("search", term);
       if (gender) p.set("gender", gender);
       if (stage) p.set("stage", stage);
       return api<AiCallCustomerPage>(`/api/ai-call-customers?${p}`);
     },
     refetchInterval: (q) => ((q.state.data?.items ?? []).some((c) => c.stage === "QUEUED" || c.stage === "CALLING") ? 5000 : false),
   });
-  useEffect(() => setSelected(new Set()), [search, gender, stage, page]);
+  useEffect(() => setSelected(new Set()), [term, gender, stage, page]);
 
   const items = query.data?.items ?? [];
   // Archived customers (the "Archived" filter) can't be ticked for Call / Edit / Delete selected: Restore them first.
@@ -170,16 +174,6 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
       <RunningCallsNote />
 
       <div className={FILTER_ROW}>
-        <input
-          className={SEARCH_INPUT}
-          aria-label="Search customers"
-          placeholder="Search name, business, phone, email"
-          value={search}
-          onChange={(e) => {
-            setSearch(e.target.value);
-            setPage(1);
-          }}
-        />
         <select
           className={FILTER_SELECT}
           aria-label="Gender filter"
@@ -211,6 +205,7 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
           ))}
           <option value="ARCHIVED">Archived</option>
         </select>
+        <ListSearch value={search.text} onChange={search.setText} label="Search customers" placeholder="Search name, business, phone, email" />
       </div>
 
       {/* Actions on the ticked customers (shown only while some are ticked). */}
@@ -249,7 +244,11 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
         <Spinner />
       ) : query.error ? (
         <ErrorNote error={query.error} />
-      ) : items.length === 0 && !search && !gender && !stage && page === 1 ? (
+      ) : items.length === 0 && term ? (
+        <NoSearchResults card term={term} onClear={() => search.setText("")}>
+          {gender || stage ? " with these filters." : "."}
+        </NoSearchResults>
+      ) : items.length === 0 && !gender && !stage && page === 1 ? (
         <EmptyState icon="phone" title="No AI call customers yet">
           Add customers one by one or import an Excel / CSV file, then call them with the AI voice agent.
         </EmptyState>

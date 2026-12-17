@@ -1,5 +1,7 @@
 import { logger } from "../logger.js";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../prisma.js";
+import { listSearchWhere } from "./listSearch.js";
 import { manualKey, queueJobId } from "./idempotency.js";
 import { isSuppressed } from "./suppression.js";
 import { isEmailDomainAllowed } from "./allowedDomains.js";
@@ -157,9 +159,12 @@ const EMPTY_ITEM_COUNTS: Record<BatchItemStatus, number> = {
  * Batch history for the Send Queue page (Email tab). Newest first. Reads only the
  * ManualSendBatch / ManualSendBatchItem tables — no campaign or WhatsApp data.
  */
-export async function listManualSendBatches(status?: "RUNNING" | "DONE" | "CANCELLED") {
+export async function listManualSendBatches(status?: "RUNNING" | "DONE" | "CANCELLED", search?: string) {
+  // Search box (listSearch.ts), over every batch: its ID or template, or a recipient's name or email.
+  const batch = listSearchWhere<Prisma.ManualSendBatchWhereInput>(search, { text: ["id", "template.name", "deletedTemplateName"] });
+  const recipient = listSearchWhere<Prisma.ManualSendBatchItemWhereInput>(search, { text: ["name", "email"] });
   const batches = await prisma.manualSendBatch.findMany({
-    where: status ? { status } : {},
+    where: { ...(status ? { status } : {}), ...(batch && recipient ? { AND: [{ OR: [batch, { items: { some: recipient } }] }] } : {}) },
     orderBy: { createdAt: "desc" },
     take: 100,
     include: { template: { select: { name: true } } },

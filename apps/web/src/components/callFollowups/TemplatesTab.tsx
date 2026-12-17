@@ -30,6 +30,8 @@ import { INTERESTED_LEADS_KEY } from "../../lib/interestedLeads";
 import { useConfirm } from "../confirm";
 import { useToast } from "../toast";
 import { Badge, EmptyState, ErrorNote, Modal, Spinner, Table } from "../ui";
+import { ListSearch, NoSearchResults, useListSearch } from "../ListSearch";
+import { matchesListSearch } from "@dispatch/shared";
 
 type Editing =
   | { kind: "industry"; industry: Industry | null }
@@ -296,6 +298,10 @@ function CopiesSection(p: {
     const li = cl?.listings.find((l) => l.id === t.listingId);
     return [ind?.name ?? "(industry)", cl?.name, li?.title].filter(Boolean).join(" → ");
   };
+  // The search box: copy name, original / Meta template, industry, client or listing. Every copy is already loaded (no
+  // pages), so the search looks through all of them here, with the shared rules (listSearch.ts).
+  const search = useListSearch();
+  const listed = p.copies.filter((t) => matchesListSearch(search.term, [t.name, t.sourceTemplateName, t.metaTemplateName, scope(t)]));
   return (
     <section aria-labelledby="cf-copies" className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -314,11 +320,18 @@ function CopiesSection(p: {
           </button>
         ) : null}
       </div>
+      {p.copies.length ? (
+        <div className="flex">
+          <ListSearch value={search.text} onChange={search.setText} label="Search template copies" placeholder="Search copy, template or industry" />
+        </div>
+      ) : null}
       {p.loading ? <Spinner /> : p.error ? <ErrorNote error={p.error} /> : !p.copies.length ? (
         <EmptyState title="No template copies yet">{p.canEdit ? "Copy an approved WhatsApp template and map its placeholders." : "An admin adds them."}</EmptyState>
+      ) : !listed.length ? (
+        <NoSearchResults card term={search.term} onClear={() => search.setText("")} />
       ) : (
         <Table head={["Copy", "For", "Meta template", "Approval", "Placeholders", ""]}>
-          {p.copies.map((t) => (
+          {listed.map((t) => (
             <tr key={t.id} className="border-b border-line/60 align-top" data-testid="cf-copy-row">
               <td className="px-4 py-2">
                 <div className="font-medium text-ink">{t.name}</div>

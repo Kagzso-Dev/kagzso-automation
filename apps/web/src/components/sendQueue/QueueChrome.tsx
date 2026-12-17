@@ -1,11 +1,12 @@
-// Send Queue → the pieces around each tab's table: the filter row (search + Status), the empty / no-match states,
+// Send Queue → the pieces around each tab's table: the filter row (Status + search), the empty / no-match states,
 // and the tab labels with their counts. Layout only.
 
 import { useId, type ReactNode } from "react";
-import { Search, SearchX, X } from "lucide-react";
+import { SearchX } from "lucide-react";
 import { Icon, type IconName } from "../icons";
+import { ListSearch } from "../ListSearch";
 
-/** One row above the table card: search (grows) on the left, Status on the right; stacks on phones. */
+/** One row above the table card: Status on the left, the search box (ListSearch) on the right; stacks on phones. */
 export function QueueFilterBar({
   status,
   statusOptions,
@@ -19,7 +20,7 @@ export function QueueFilterBar({
   status: string;
   statusOptions: { value: string; label: string }[];
   onStatus: (value: string) => void;
-  /** Leave out (with onSearch) on tabs that can't search. */
+  /** Leave out (with onSearch) on tabs that can't search. What is typed: the tab debounces it. */
   search?: string;
   onSearch?: (value: string) => void;
   searchLabel?: string;
@@ -30,36 +31,7 @@ export function QueueFilterBar({
   const id = useId();
   return (
     <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
-      {onSearch && (
-        <div className="relative min-w-0 sm:min-w-[16rem] sm:flex-1">
-          <Search size={16} aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
-          <input
-            type="search"
-            className="input h-10 rounded-[10px] py-0 pl-9 pr-9 [&::-webkit-search-cancel-button]:hidden"
-            aria-label={searchLabel}
-            placeholder={searchPlaceholder}
-            value={search ?? ""}
-            onChange={(e) => onSearch(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape" && search) {
-                e.preventDefault();
-                onSearch("");
-              }
-            }}
-          />
-          {search ? (
-            <button
-              type="button"
-              aria-label="Clear search"
-              className="absolute right-1.5 top-1/2 grid h-7 w-7 -translate-y-1/2 place-items-center rounded-md text-slate-500 hover:bg-surface-muted hover:text-ink"
-              onClick={() => onSearch("")}
-            >
-              <X size={14} aria-hidden="true" />
-            </button>
-          ) : null}
-        </div>
-      )}
-      <div className={`flex items-center gap-2 ${onSearch ? "sm:ml-auto" : ""}`}>
+      <div className="flex items-center gap-2">
         <label htmlFor={`${id}-status`} className="shrink-0 text-xs font-medium uppercase tracking-[0.06em] text-slate-550">
           Status
         </label>
@@ -77,6 +49,7 @@ export function QueueFilterBar({
         </select>
       </div>
       {children}
+      {onSearch && <ListSearch value={search ?? ""} onChange={onSearch} label={searchLabel} placeholder={searchPlaceholder} />}
     </div>
   );
 }

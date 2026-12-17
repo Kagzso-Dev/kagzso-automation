@@ -1,5 +1,5 @@
 import { Fragment, useState, type ReactNode } from "react";
-import { useMutation, useQuery, useQueryClient, type QueryKey, type UseQueryResult } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryKey, type UseQueryResult } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { ChevronRight, LoaderCircle, OctagonX, RotateCcw } from "lucide-react";
 import { hardStopStatusText } from "@dispatch/shared";
@@ -29,6 +29,7 @@ import {
   type BatchSummary,
 } from "../components/sendQueue/BatchCells";
 import { QueueEmptyState, QueueFilterBar, TabLabel } from "../components/sendQueue/QueueChrome";
+import { useSearchTerm } from "../components/ListSearch";
 import { FailedRecipients } from "../components/sendQueue/FailedRecipients";
 import { FailureHelpBox } from "../components/FailureHelpBox";
 import { DangerZoneMenu, LastStopBanner } from "../components/sendQueue/DangerZone";
@@ -41,7 +42,7 @@ import { DangerZoneMenu, LastStopBanner } from "../components/sendQueue/DangerZo
  * visual shell (<BatchQueue>, the row cells in components/sendQueue).
  *
  * Layout: header (title, Upload / Download for the open tab, "More" danger menu) → the latest hard stop, if any →
- * tabs with counts → search + Status → the table card with its pagination footer.
+ * tabs with counts → Status + search → the table card with its pagination footer.
  */
 
 const STATUS_FILTERS: { value: "" | BatchStatus; label: string }[] = [
@@ -60,7 +61,7 @@ export interface QueueView {
   page: number;
   pageSize: number;
   status: string;
-  /** Batch ID or template name (Email / WhatsApp tabs). */
+  /** The search box as typed (each tab waits 300 ms, then the API searches every row). */
   search?: string;
 }
 export interface QueueViewProps {
@@ -71,7 +72,7 @@ export interface QueueViewProps {
 const DEFAULT_VIEWS: Record<QueueTab, QueueView> = {
   email: { page: 1, pageSize: 10, status: "", search: "" },
   whatsapp: { page: 1, pageSize: 10, status: "", search: "" },
-  "ai-followups": { page: 1, pageSize: 10, status: "PENDING_APPROVAL" },
+  "ai-followups": { page: 1, pageSize: 10, status: "PENDING_APPROVAL", search: "" },
 };
 
 export function SendQueuePage() {
@@ -177,8 +178,9 @@ export function SendQueuePage() {
  * filter, so nothing extra is fetched there) and the follow-ups waiting for approval.
  */
 function useTabCounts(showAi: boolean) {
-  const email = useQuery({ queryKey: ["email-batches", ""], queryFn: () => fetchEmailBatches("") });
-  const whatsapp = useQuery({ queryKey: ["whatsapp-batches", ""], queryFn: () => fetchWaBatches("") });
+  // The same keys as an unfiltered, unsearched tab: one request serves both.
+  const email = useQuery({ queryKey: ["email-batches", "", ""], queryFn: () => fetchEmailBatches("", "") });
+  const whatsapp = useQuery({ queryKey: ["whatsapp-batches", "", ""], queryFn: () => fetchWaBatches("", "") });
   // Same key and request as the follow-ups tab's default view, so they share one cache entry.
   const ai = useQuery({
     queryKey: ["ai-call-followups", "PENDING_APPROVAL", 1, 10],
@@ -225,16 +227,18 @@ const HEAD: ReactNode[] = [
 const STILL_SENDING = "Still sending. It can be deleted once it has finished.";
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-/** Search by batch ID or template name, over the list already loaded (the API returns the newest 100). */
-function searchBatches<T extends BatchSummary>(items: T[], search = ""): T[] {
-  const s = search.trim().toLowerCase();
-  if (!s) return items;
-  return items.filter((b) => b.id.toLowerCase().includes(s) || b.templateName.toLowerCase().includes(s));
+/** The rows on screen. The API already searched every batch (batch ID, template, a recipient's name / email / phone). */
+function visiblePage<T extends BatchSummary>(items: T[], view: QueueView) {
+  return pageOf(items, view.page, view.pageSize);
 }
 
-/** The rows on screen: search, then the page. */
-function visiblePage<T extends BatchSummary>(items: T[], view: QueueView) {
-  return pageOf(searchBatches(items, view.search), view.page, view.pageSize);
+/** ?status=…&search=… for the batch lists. */
+function batchQuery(status: "" | BatchStatus, search: string) {
+  const p = new URLSearchParams();
+  if (status) p.set("status", status);
+  if (search) p.set("search", search);
+  const qs = p.toString();
+  return qs ? `?${qs}` : "";
 }
 
 /**
@@ -245,6 +249,7 @@ function BatchQueue<T extends BatchSummary>({
   view,
   setView,
   query: q,
+  term,
   label,
   stopScope,
   empty,
@@ -252,6 +257,8 @@ function BatchQueue<T extends BatchSummary>({
   detail,
 }: QueueViewProps & {
   query: UseQueryResult<{ items: T[] }>;
+  /** The search the query ran (debounced, cleaned). */
+  term: string;
   /** Table caption for screen readers. */
   label: string;
   stopScope: "EMAIL_BATCH" | "WHATSAPP_BATCH";
@@ -264,18 +271,18 @@ function BatchQueue<T extends BatchSummary>({
   const [expanded, setExpanded] = useState<string | null>(null);
   const hardStop = useHardStopEnabled();
 
-  const matches = searchBatches(q.data?.items ?? [], search);
+  const matches = q.data?.items ?? [];
   // Newest first (the API orders by start time, newest first).
   const current = pageOf(matches, view.page, view.pageSize);
-  const filtered = status !== "" || search.trim() !== "";
+  const filtered = status !== "" || term !== "";
 
   return (
     <div>
       <QueueFilterBar
         search={search}
         onSearch={(v) => setView({ search: v, page: 1 })}
-        searchLabel="Search batches by ID or template"
-        searchPlaceholder="Search batch ID or template"
+        searchLabel="Search batches by name, phone, template or batch ID"
+        searchPlaceholder="Search name, phone, template or batch ID"
         status={status}
         statusOptions={STATUS_FILTERS}
         onStatus={(v) => setView({ status: v, page: 1 })}
@@ -291,14 +298,14 @@ function BatchQueue<T extends BatchSummary>({
           {filtered ? (
             <QueueEmptyState
               variant="no-match"
-              title="No batches match"
+              title="No results"
               action={
                 <button type="button" className="btn-ghost h-10" onClick={() => setView({ status: "", search: "", page: 1 })}>
-                  Clear filters
+                  {term ? "Clear search and filters" : "Clear filters"}
                 </button>
               }
             >
-              {search.trim() ? `Nothing matches “${search.trim()}”${status ? " with this status" : ""}.` : "No batches have this status."} Try
+              {term ? `Nothing matches “${term}”${status ? " with this status" : ""}.` : "No batches have this status."} Try
               another search or status.
             </QueueEmptyState>
           ) : (
@@ -319,7 +326,7 @@ function BatchQueue<T extends BatchSummary>({
           head={HEAD}
           label={label}
           minWidth="56rem"
-          scrollKey={`${status}:${search}:${current.page}:${view.pageSize}`}
+          scrollKey={`${status}:${term}:${current.page}:${view.pageSize}`}
           footer={
             <QueuePagination
               page={current.page}
@@ -621,8 +628,8 @@ const emailItemTone: Record<EmailItemStatus, BadgeTone> = {
   CANCELLED: "neutral",
 };
 
-function fetchEmailBatches(status: "" | BatchStatus) {
-  return api<{ items: EmailBatchRow[] }>(`/api/contacts/send/batches${status ? `?status=${status}` : ""}`);
+function fetchEmailBatches(status: "" | BatchStatus, search: string) {
+  return api<{ items: EmailBatchRow[] }>(`/api/contacts/send/batches${batchQuery(status, search)}`);
 }
 
 function emailCsv(items: EmailBatchDetailView["items"]): string {
@@ -645,9 +652,11 @@ function EmailQueue({ view, setView }: QueueViewProps) {
   const status = view.status as "" | BatchStatus;
   const hardStop = useHardStopEnabled();
 
+  const term = useSearchTerm(view.search ?? "");
   const q = useQuery({
-    queryKey: ["email-batches", status],
-    queryFn: () => fetchEmailBatches(status),
+    queryKey: ["email-batches", status, term],
+    queryFn: () => fetchEmailBatches(status, term),
+    placeholderData: keepPreviousData, // the rows stay while a search loads
     // Live status: re-poll only while a batch on the page being viewed is still sending.
     refetchInterval: (query) =>
       visiblePage(query.state.data?.items ?? [], view).rows.some((b) => b.status === "RUNNING") ? 4000 : false,
@@ -658,6 +667,7 @@ function EmailQueue({ view, setView }: QueueViewProps) {
       view={view}
       setView={setView}
       query={q}
+      term={term}
       label="Email batches"
       stopScope="EMAIL_BATCH"
       empty={{
@@ -826,8 +836,8 @@ const waItemTone: Record<WaItemStatus, BadgeTone> = {
   CANCELLED: "neutral",
 };
 
-function fetchWaBatches(status: "" | BatchStatus) {
-  return api<{ items: WaBatchRow[] }>(`/api/whatsapp/send/batches${status ? `?status=${status}` : ""}`);
+function fetchWaBatches(status: "" | BatchStatus, search: string) {
+  return api<{ items: WaBatchRow[] }>(`/api/whatsapp/send/batches${batchQuery(status, search)}`);
 }
 
 function waCsv(items: WaBatchDetailView["items"]): string {
@@ -850,9 +860,11 @@ function WhatsAppQueue({ view, setView }: QueueViewProps) {
   const status = view.status as "" | BatchStatus;
   const hardStop = useHardStopEnabled();
 
+  const term = useSearchTerm(view.search ?? "");
   const q = useQuery({
-    queryKey: ["whatsapp-batches", status],
-    queryFn: () => fetchWaBatches(status),
+    queryKey: ["whatsapp-batches", status, term],
+    queryFn: () => fetchWaBatches(status, term),
+    placeholderData: keepPreviousData, // the rows stay while a search loads
     // Live status: re-poll only while a batch on the page being viewed is still sending.
     refetchInterval: (query) =>
       visiblePage(query.state.data?.items ?? [], view).rows.some((b) => b.status === "RUNNING") ? 4000 : false,
@@ -863,6 +875,7 @@ function WhatsAppQueue({ view, setView }: QueueViewProps) {
       view={view}
       setView={setView}
       query={q}
+      term={term}
       label="WhatsApp batches"
       stopScope="WHATSAPP_BATCH"
       empty={{

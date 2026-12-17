@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { Router } from "express";
+import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import {
   createContactInput,
@@ -26,6 +27,7 @@ import {
 } from "../../domain/manualSend.js";
 import { deleteEmailBatch } from "../../domain/sendHistoryDelete.js";
 import { restoreEmailContact } from "../../domain/contactArchive.js";
+import { listSearchWhere } from "../../domain/listSearch.js";
 import { authRequired } from "../middleware/auth.js";
 import { AppError, badRequest, notFound, wrap } from "../errors.js";
 
@@ -37,22 +39,17 @@ contactsRouter.get(
   wrap(async (req, res) => {
     const q = listContactsQuery.parse(req.query);
     const archivedOnly = q.status === "ARCHIVED";
+    const search = listSearchWhere<Prisma.ContactWhereInput>(q.search, {
+      text: ["firstName", "lastName", "businessName", "email"],
+      phone: ["phone"],
+    });
     const where = {
       // Archived contacts (0048) are only listed under the "Archived" filter.
       archivedAt: archivedOnly ? { not: null } : null,
       ...(q.status && !archivedOnly ? { status: q.status as Exclude<typeof q.status, "ARCHIVED"> } : {}),
       ...(q.listId ? { memberships: { some: { listId: q.listId } } } : {}),
-      // MySQL columns use a _ci collation, so `contains` is already
-      // case-insensitive; Prisma's `mode` option is Postgres-only.
-      ...(q.search
-        ? {
-            OR: [
-              { email: { contains: q.search } },
-              { firstName: { contains: q.search } },
-              { lastName: { contains: q.search } },
-            ],
-          }
-        : {}),
+      // Search box (domain/listSearch.ts): name, business, email and phone, over every contact.
+      ...(search ? { AND: [search] } : {}),
     };
     const [items, total] = await Promise.all([
       prisma.contact.findMany({
@@ -199,8 +196,8 @@ contactsRouter.post(
 contactsRouter.get(
   "/send/batches",
   wrap(async (req, res) => {
-    const { status } = sendBatchHistoryQuery.parse(req.query);
-    res.json({ items: await listManualSendBatches(status) });
+    const { status, search } = sendBatchHistoryQuery.parse(req.query);
+    res.json({ items: await listManualSendBatches(status, search) });
   }),
 );
 

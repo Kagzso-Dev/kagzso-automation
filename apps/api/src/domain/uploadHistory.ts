@@ -6,6 +6,7 @@
 import { Prisma } from "@prisma/client";
 import { logger } from "../logger.js";
 import { prisma } from "../prisma.js";
+import { listSearchWhere } from "./listSearch.js";
 
 export const HISTORY_RETENTION_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -94,7 +95,8 @@ export async function purgeExpiredHistory(now = new Date()): Promise<number> {
 }
 
 export async function listUploadHistory(q: { page: number; pageSize: number; search?: string }) {
-  const where: Prisma.UploadHistoryWhereInput = q.search ? { fileName: { contains: q.search } } : {};
+  // Search box (listSearch.ts): the file name, over every upload.
+  const where: Prisma.UploadHistoryWhereInput = listSearchWhere<Prisma.UploadHistoryWhereInput>(q.search, { text: ["fileName"] }) ?? {};
   const [items, total] = await Promise.all([
     prisma.uploadHistory.findMany({
       where,

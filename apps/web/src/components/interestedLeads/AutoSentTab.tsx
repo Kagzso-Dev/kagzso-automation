@@ -22,6 +22,7 @@ import {
 import { useConfirm } from "../confirm";
 import { useToast } from "../toast";
 import { Badge, EmptyState, ErrorNote, Spinner, Table, type BadgeTone } from "../ui";
+import { ListSearch, NoSearchResults, useListSearch } from "../ListSearch";
 
 const TONE: Record<AutoState, BadgeTone> = { waiting: "accent", claimed: "accent", sent: "ok", review: "warn", test_skipped: "neutral", failed: "crit", interrupted: "crit" };
 const when = (d: string | null | undefined) => (d ? new Date(d).toLocaleString() : "—");
@@ -50,9 +51,15 @@ export function AutoSentTab({ canFlag }: { canFlag: boolean }) {
   const confirm = useConfirm();
   const [state, setState] = useState<"" | AutoState>("");
   const [page, setPage] = useState(1);
+  // The search box: the lead's name, business or phone, over every row (the API searches); a new search → page 1.
+  const search = useListSearch(() => setPage(1));
+  const term = search.term;
   const q = useQuery({
-    queryKey: [...INTERESTED_LEADS_KEY, "auto", state, page],
-    queryFn: () => api<{ total: number; items: AutoRow[]; summary: AutoSummary }>(`${INTERESTED_LEADS_API}/auto?page=${page}&pageSize=${PAGE_SIZE}${state ? `&state=${state}` : ""}`),
+    queryKey: [...INTERESTED_LEADS_KEY, "auto", state, page, term],
+    queryFn: () =>
+      api<{ total: number; items: AutoRow[]; summary: AutoSummary }>(
+        `${INTERESTED_LEADS_API}/auto?page=${page}&pageSize=${PAGE_SIZE}${state ? `&state=${state}` : ""}${term ? `&search=${encodeURIComponent(term)}` : ""}`,
+      ),
     placeholderData: keepPreviousData,
   });
   const feedback = useMutation({
@@ -125,12 +132,17 @@ export function AutoSentTab({ canFlag }: { canFlag: boolean }) {
         <button type="button" className="btn-ghost" onClick={() => void downloadCsv(state, (err) => toast.fromError(err, "Export failed"))}>
           Export CSV
         </button>
+        <ListSearch value={search.text} onChange={search.setText} label="Search auto-sent leads" placeholder="Search name, business or phone" />
       </div>
       {feedback.error ? <ErrorNote error={feedback.error} /> : null}
       {q.isLoading ? (
         <Spinner />
       ) : q.error ? (
         <ErrorNote error={q.error} />
+      ) : !d?.items.length && term ? (
+        <NoSearchResults card term={term} onClear={() => search.setText("")}>
+          {state ? " with this outcome." : "."}
+        </NoSearchResults>
       ) : !d?.items.length ? (
         <EmptyState title="Full auto has not picked a lead yet">Leads Full auto sends, holds or skips in test mode show up here.</EmptyState>
       ) : (

@@ -10,6 +10,7 @@ import { api } from "../../lib/api";
 import { INTERESTED_LEADS_API, INTERESTED_LEADS_KEY, SUPPRESSION_LABEL, type OptOutDetail, type OptOutRow, type RemoveOptOutResult, type SuppressionReason } from "../../lib/interestedLeads";
 import { useToast } from "../toast";
 import { EmptyState, ErrorNote, Modal, Spinner, Table } from "../ui";
+import { ListSearch, NoSearchResults, useListSearch } from "../ListSearch";
 
 const when = (d: string | null | undefined) => (d ? new Date(d).toLocaleString() : "—");
 const addedBy = (r: Pick<OptOutRow, "addedByEmail">) => r.addedByEmail ?? "Automatic (an opt-out reply)";
@@ -20,9 +21,15 @@ export function OptOutsTab() {
   const [open, setOpen] = useState<string | null>(null);
   const [removing, setRemoving] = useState<OptOutRow | null>(null);
   const pageSize = 25;
+  // The search box: the number (with or without +91) or who added it, over the whole list; a new search → page 1.
+  const search = useListSearch(() => setPage(1));
+  const term = search.term;
   const q = useQuery({
-    queryKey: [...INTERESTED_LEADS_KEY, "opt-outs", reason, page],
-    queryFn: () => api<{ total: number; items: OptOutRow[] }>(`${INTERESTED_LEADS_API}/opt-outs?page=${page}&pageSize=${pageSize}${reason ? `&reason=${reason}` : ""}`),
+    queryKey: [...INTERESTED_LEADS_KEY, "opt-outs", reason, page, term],
+    queryFn: () =>
+      api<{ total: number; items: OptOutRow[] }>(
+        `${INTERESTED_LEADS_API}/opt-outs?page=${page}&pageSize=${pageSize}${reason ? `&reason=${reason}` : ""}${term ? `&search=${encodeURIComponent(term)}` : ""}`,
+      ),
     placeholderData: keepPreviousData,
   });
   const d = q.data;
@@ -32,31 +39,38 @@ export function OptOutsTab() {
         Numbers on this opt-out list get no new leads and no WhatsApp follow-up, in every language. Removing a number restores nothing: closed leads stay
         closed and nothing is sent.
       </p>
-      <div>
-        <label className="label" htmlFor="il-optout-reason">
-          Reason
-        </label>
-        <select
-          id="il-optout-reason"
-          className="input max-w-xs"
-          value={reason}
-          onChange={(e) => {
-            setReason(e.target.value as "" | SuppressionReason);
-            setPage(1);
-          }}
-        >
-          <option value="">Any</option>
-          {(Object.keys(SUPPRESSION_LABEL) as SuppressionReason[]).map((r) => (
-            <option key={r} value={r}>
-              {SUPPRESSION_LABEL[r]}
-            </option>
-          ))}
-        </select>
+      <div className="flex flex-wrap items-end gap-3">
+        <div>
+          <label className="label" htmlFor="il-optout-reason">
+            Reason
+          </label>
+          <select
+            id="il-optout-reason"
+            className="input max-w-xs"
+            value={reason}
+            onChange={(e) => {
+              setReason(e.target.value as "" | SuppressionReason);
+              setPage(1);
+            }}
+          >
+            <option value="">Any</option>
+            {(Object.keys(SUPPRESSION_LABEL) as SuppressionReason[]).map((r) => (
+              <option key={r} value={r}>
+                {SUPPRESSION_LABEL[r]}
+              </option>
+            ))}
+          </select>
+        </div>
+        <ListSearch value={search.text} onChange={search.setText} label="Search the opt-out list" placeholder="Search phone number" />
       </div>
       {q.isLoading ? (
         <Spinner />
       ) : q.error ? (
         <ErrorNote error={q.error} />
+      ) : !d?.items.length && term ? (
+        <NoSearchResults card term={term} onClear={() => search.setText("")}>
+          {reason ? " with this reason." : "."}
+        </NoSearchResults>
       ) : !d?.items.length ? (
         <EmptyState title="The opt-out list is empty">Numbers added with “Add to opt-out”, “Wrong lead” or an opt-out reply show up here.</EmptyState>
       ) : (

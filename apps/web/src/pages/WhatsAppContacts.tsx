@@ -3,7 +3,8 @@ import { BrandIcon } from "../components/automation/BrandIcons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, apiResponse } from "../lib/api";
 import { Download, Pause, Play, Plus, Send, Trash2, Upload } from "lucide-react";
-import { FILTER_ROW, FILTER_SELECT, PageHeader, ROW_ACTIONS_CELL, SEARCH_INPUT, TABLE_ROW } from "../components/PageHeader";
+import { FILTER_ROW, FILTER_SELECT, PageHeader, ROW_ACTIONS_CELL, TABLE_ROW } from "../components/PageHeader";
+import { ListSearch, NoSearchResults, useListSearch } from "../components/ListSearch";
 import { BulkActionBar } from "../components/BulkActionBar";
 import { Badge, EmptyState, ErrorNote, Modal, Skeleton, Table, type BadgeTone } from "../components/ui";
 import { SectionHardStopButton, SectionHardStopStatus } from "../components/HardStopButton";
@@ -173,10 +174,12 @@ export function WhatsAppContactsPage() {
   const config = useWhatsAppConfig();
   const scheduleOn = useScheduleOn("whatsapp");
   const STATUSES = statusesFor(scheduleOn);
-  const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
   const [tag, setTag] = useState(""); // Interested leads tag filter (shown only when tags exist)
   const [page, setPage] = useState(1);
+  // The search box: name, business or phone (with or without +91), over every contact; a new search → page 1.
+  const search = useListSearch(() => setPage(1));
+  const term = search.term;
   const [showAdd, setShowAdd] = useState(false);
   const [editContact, setEditContact] = useState<WContact | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -187,10 +190,10 @@ export function WhatsAppContactsPage() {
   const fileRef = useRef<HTMLInputElement>(null);
 
   const query = useQuery({
-    queryKey: ["whatsapp-contacts", search, status, page, tag],
+    queryKey: ["whatsapp-contacts", term, status, page, tag],
     queryFn: () => {
       const p = new URLSearchParams({ page: String(page), pageSize: "25" });
-      if (search) p.set("search", search);
+      if (term) p.set("search", term);
       if (status) p.set("status", status);
       if (tag) p.set("tag", tag);
       return api<Page>(`/api/whatsapp/contacts?${p}`);
@@ -199,7 +202,7 @@ export function WhatsAppContactsPage() {
 
   useEffect(() => {
     setSelectedIds(new Set());
-  }, [search, status, page, tag]);
+  }, [term, status, page, tag]);
 
   useEffect(() => {
     setSendHint(null);
@@ -461,16 +464,6 @@ export function WhatsAppContactsPage() {
       )}
 
       <div className={FILTER_ROW}>
-        <input
-          className={SEARCH_INPUT}
-          aria-label="Search contacts"
-          placeholder="Search phone or name"
-          value={search}
-          onChange={(e) => {
-            setSearch(e.target.value);
-            setPage(1);
-          }}
-        />
         <select
           className={FILTER_SELECT}
           aria-label="Status filter"
@@ -494,6 +487,7 @@ export function WhatsAppContactsPage() {
             setPage(1);
           }}
         />
+        <ListSearch value={search.text} onChange={search.setText} label="Search contacts" placeholder="Search name, business or phone" />
       </div>
 
       {/* Actions on the ticked contacts (shown only while some are ticked). */}
@@ -539,9 +533,13 @@ export function WhatsAppContactsPage() {
         <TableSkeleton cols={scheduleOn ? 9 : 7} />
       ) : query.error ? (
         <ErrorNote error={query.error} />
+      ) : items.length === 0 && term ? (
+        <NoSearchResults card term={term} onClear={() => search.setText("")}>
+          {status || tag ? " with these filters." : "."}
+        </NoSearchResults>
       ) : items.length === 0 ? (
-        <EmptyState title={search || status ? "No contacts match" : "No WhatsApp contacts yet"}>
-          {search || status ? "Try another search or status." : "Import a .csv or .xlsx file, or add a contact by hand."}
+        <EmptyState title={status || tag ? "No contacts match" : "No WhatsApp contacts yet"}>
+          {status || tag ? "Try another status." : "Import a .csv or .xlsx file, or add a contact by hand."}
         </EmptyState>
       ) : (
         <>

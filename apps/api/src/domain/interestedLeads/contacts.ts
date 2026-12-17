@@ -19,6 +19,7 @@ import { maskPhone, nameFromFull } from "@dispatch/shared";
 import { optOutUnsubscribesContact } from "../../config/interestedLeads.js";
 import { logger } from "../../logger.js";
 import { prisma } from "../../prisma.js";
+import { listSearchWhere } from "../listSearch.js";
 import { deps } from "./deps.js";
 import { interestTagLabel, rateOf, SUPPRESSION_LABEL, SUPPRESSION_REASONS, type SuppressionReason } from "./rules.js";
 import type { Actor } from "./store.js";
@@ -160,8 +161,10 @@ async function removeSuppressionRow(row: { id: string; phone: string; reason: st
 const reasonLabel = (reason: string) => SUPPRESSION_LABEL[reason as SuppressionReason] ?? reason;
 
 /** The opt-out list, newest first. The number is MASKED here; only optOutDetail shows it whole. */
-export async function listOptOuts(q: { reason?: SuppressionReason; page: number; pageSize: number }) {
-  const where: Prisma.InterestedLeadSuppressionWhereInput = q.reason ? { reason: q.reason } : {};
+export async function listOptOuts(q: { reason?: SuppressionReason; search?: string; page: number; pageSize: number }) {
+  // Search box (listSearch.ts): the number (with or without +91) or who added it. The list still shows it masked.
+  const search = listSearchWhere<Prisma.InterestedLeadSuppressionWhereInput>(q.search, { text: ["addedByEmail"], phone: ["phone"] });
+  const where: Prisma.InterestedLeadSuppressionWhereInput = { ...(q.reason ? { reason: q.reason } : {}), ...(search ? { AND: [search] } : {}) };
   const [total, rows] = await Promise.all([
     prisma.interestedLeadSuppression.count({ where }),
     prisma.interestedLeadSuppression.findMany({ where, orderBy: [{ addedAt: "desc" }, { id: "desc" }], skip: (q.page - 1) * q.pageSize, take: q.pageSize }),

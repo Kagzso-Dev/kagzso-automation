@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { useImportFilterStepState } from "../lib/importFilter";
@@ -8,21 +8,13 @@ import { channelLabel, describeFilters, downloadExcludedRows, type UploadHistory
 import { PageHeader } from "../components/Layout";
 import { useToast } from "../components/toast";
 import { EmptyState, ErrorNote, Modal, Spinner, Table } from "../components/ui";
+import { ListSearch, NoSearchResults, useListSearch } from "../components/ListSearch";
 
 // Upload History (ENABLE_IMPORT_FILTER_STEP): every confirmed import from the import filter step on WhatsApp
 // Contacts and Voicecall Contact, newest first. Read-only. Admins and editors see every upload.
 
 const PAGE_SIZE = 25;
 const n = (v: number) => fullNumber.format(v);
-
-function useDebounced<T>(value: T, ms: number): T {
-  const [settled, setSettled] = useState(value);
-  useEffect(() => {
-    const t = window.setTimeout(() => setSettled(value), ms);
-    return () => window.clearTimeout(t);
-  }, [value, ms]);
-  return settled;
-}
 
 export function UploadHistoryPage() {
   const flag = useImportFilterStepState();
@@ -41,11 +33,11 @@ export function UploadHistoryPage() {
 }
 
 function HistoryList() {
-  const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [openId, setOpenId] = useState<string | null>(null);
-  const settled = useDebounced(search.trim(), 300);
-  useEffect(() => setPage(1), [settled]);
+  // The search box: file name, over every upload (the API searches); a new search → page 1.
+  const search = useListSearch(() => setPage(1));
+  const settled = search.term;
 
   const list = useQuery({
     queryKey: ["upload-history", settled, page],
@@ -64,22 +56,19 @@ function HistoryList() {
         title="Upload History"
         subtitle="Every import confirmed in the import filter step (WhatsApp Contacts, Voicecall Contact), newest first. Each upload is kept for 30 days, then deleted."
       />
-      <div className="mb-4">
-        <input
-          className="input sm:max-w-xs"
-          placeholder="Search file name"
-          aria-label="Search file name"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
+      {/* No filters here: the search box at the top right of the list. */}
+      <div className="mb-4 flex">
+        <ListSearch value={search.text} onChange={search.setText} label="Search file name" placeholder="Search file name" />
       </div>
       {list.isLoading ? (
         <Spinner />
       ) : list.error ? (
         <ErrorNote error={list.error} />
+      ) : !list.data?.items.length && settled ? (
+        <NoSearchResults card term={settled} onClear={() => search.setText("")} />
       ) : !list.data?.items.length ? (
-        <EmptyState icon="activity" title={settled ? "No uploads match" : "No uploads yet"}>
-          {settled ? "Try another file name." : "Imports confirmed with “Import N selected” appear here."}
+        <EmptyState icon="activity" title="No uploads yet">
+          Imports confirmed with “Import N selected” appear here.
         </EmptyState>
       ) : (
         <>
