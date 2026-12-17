@@ -14,6 +14,7 @@
 //   GET    /api/ai-call-customers/:id           detail: calls, follow-ups, timeline
 //   POST   /api/ai-call-customers/:id/stage     review: approve / reject / change stage
 //   POST   /api/ai-call-customers/:id/followups add a follow-up (pending approval)
+//   POST   /api/ai-call-customers/:id/do-not-call/remove  "Allow calls again": reason + consent (ADMIN)
 //   POST   /api/ai-call-customers/call          start AI calls for saved customers
 //   POST   /api/ai-call-customers/add-to-languages     add one customer to several language lists (ADMIN)
 //   POST   /api/ai-call-customers/copy-to-languages    copy ticked customers to other lists, dryRun = preview (ADMIN)
@@ -38,6 +39,7 @@ import {
   importAiCallCustomersInput,
   importAiCallCustomersToLanguagesInput,
   listAiCallCustomersQuery,
+  removeDoNotCallInput,
   setAiCallStageInput,
 } from "@dispatch/shared";
 import { aiCallsConfig } from "../../config/aiCalls.js";
@@ -54,6 +56,7 @@ import {
   importCustomers,
   importCustomersToLanguages,
   listCustomers,
+  removeDoNotCall,
   restoreCustomers,
   setCustomerStage,
   softDeleteCustomers,
@@ -303,6 +306,19 @@ aiCallCustomersRouter.post(
     const { id } = idParam.parse(req.params);
     const { stage, note } = setAiCallStageInput.parse(req.body);
     res.json(await guarded(setCustomerStage(id, stage, req.user!.email, note)));
+  }),
+);
+
+// "Allow calls again": ADMIN only, with a reason and the customer's consent. 409 when the number is opted out on another
+// channel (email / WhatsApp), which is lifted only on that channel's page.
+aiCallCustomersRouter.post(
+  "/:id/do-not-call/remove",
+  writeLimiter,
+  adminOnly,
+  wrap(async (req, res) => {
+    const { id } = idParam.parse(req.params);
+    const { reason } = removeDoNotCallInput.parse(req.body);
+    res.json(await guarded(removeDoNotCall(id, reason, req.user!.email)));
   }),
 );
 

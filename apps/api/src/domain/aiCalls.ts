@@ -231,24 +231,72 @@ export async function applyVoiceUpdate(logId: string, u: VoiceCallUpdate): Promi
  * Customers marked Do not call.
  */
 export async function loadDoNotCallPhones(defaultCountryCode: string): Promise<Set<string>> {
-  const [contacts, waContacts, optedOut, savedDnc] = await Promise.all([
+  return new Set((await loadDoNotCallSources(defaultCountryCode)).keys());
+}
+
+/** Timeline entry written when an admin lifts Do not call (aiCallCustomers.removeDoNotCall): the consent record. */
+export const DO_NOT_CALL_REMOVED = "do_not_call_removed";
+
+/**
+ * Why a number is on the do-not-call list. "email" / "whatsapp" are opt-outs kept by those channels (lifted only there);
+ * "call" (asked on an AI call) and "customer" (a saved customer marked Do not call) are the ones an admin can lift.
+ */
+export interface DoNotCallSource {
+  kind: "email" | "whatsapp" | "call" | "customer";
+  /** e.g. the email contact's status ("UNSUBSCRIBED") or the WhatsApp contact's ("BLOCKED"). */
+  status?: string;
+}
+
+/**
+ * The do-not-call list with each number's reasons (E.164 → sources). A call outcome "do_not_call" no longer counts once
+ * an admin removed Do not call for that number after the call ended (DO_NOT_CALL_REMOVED); a later one counts again.
+ */
+export async function loadDoNotCallSources(defaultCountryCode: string): Promise<Map<string, DoNotCallSource[]>> {
+  const [contacts, waContacts, optedOut, savedDnc, removals] = await Promise.all([
     prisma.contact.findMany({
       where: { phone: { not: null }, OR: [{ status: { not: "ACTIVE" } }, { unsubscribe: { isNot: null } }] },
-      select: { phone: true },
+      select: { phone: true, status: true },
     }),
     prisma.whatsAppContact.findMany({
       where: { status: { in: ["UNSUBSCRIBED", "BLOCKED"] } },
-      select: { phone: true },
+      select: { phone: true, status: true },
     }),
-    prisma.aiCallLog.findMany({ where: { outcome: "do_not_call" }, select: { phone: true }, distinct: ["phone"] }),
-    // Saved AI Call Customers marked Do not call — including soft-deleted ones (permanent).
+    prisma.aiCallLog.findMany({ where: { outcome: "do_not_call" }, select: { phone: true, endedAt: true } }),
+    // Saved AI Call Customers marked Do not call — including soft-deleted ones (permanent until an admin removes it).
     prisma.aiCallCustomer.findMany({ where: { doNotCall: true }, select: { phone: true } }),
+    prisma.aiCallCustomerEvent.findMany({ where: { type: DO_NOT_CALL_REMOVED }, select: { customerId: true, createdAt: true } }),
   ]);
-  const out = new Set<string>();
-  for (const { phone } of [...contacts, ...waContacts, ...optedOut, ...savedDnc]) {
-    const e164 = phone ? normalizePhoneE164(phone, defaultCountryCode) : null;
-    if (e164) out.add(e164);
+  const e164 = (phone: string | null) => (phone ? normalizePhoneE164(phone, defaultCountryCode) : null);
+
+  // Newest removal per number.
+  const removedAt = new Map<string, Date>();
+  if (removals.length) {
+    const removedCustomers = await prisma.aiCallCustomer.findMany({
+      where: { id: { in: [...new Set(removals.map((r) => r.customerId))] } },
+      select: { id: true, phone: true },
+    });
+    const phoneOf = new Map(removedCustomers.map((c) => [c.id, e164(c.phone)]));
+    for (const r of removals) {
+      const p = phoneOf.get(r.customerId);
+      const prev = p ? removedAt.get(p) : undefined;
+      if (p && (!prev || r.createdAt > prev)) removedAt.set(p, r.createdAt);
+    }
   }
+
+  const out = new Map<string, DoNotCallSource[]>();
+  const add = (phone: string | null, source: DoNotCallSource) => {
+    const p = e164(phone);
+    if (p) out.set(p, [...(out.get(p) ?? []), source]);
+  };
+  for (const c of contacts) add(c.phone, { kind: "email", status: c.status });
+  for (const w of waContacts) add(w.phone, { kind: "whatsapp", status: w.status });
+  for (const l of optedOut) {
+    const lifted = removedAt.get(e164(l.phone) ?? "");
+    // Only calls that had ended before the removal: one still being wrapped up (no end time) is never lifted.
+    if (lifted && l.endedAt && l.endedAt <= lifted) continue;
+    add(l.phone, { kind: "call" });
+  }
+  for (const c of savedDnc) add(c.phone, { kind: "customer" });
   return out;
 }
 

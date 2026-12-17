@@ -43,6 +43,7 @@ const ENDPOINTS: [string, string][] = [
   ["PUT", "/api/ai-call-customers/abc"],
   ["POST", "/api/ai-call-customers/abc/stage"],
   ["POST", "/api/ai-call-customers/abc/followups"],
+  ["POST", "/api/ai-call-customers/abc/do-not-call/remove"],
   ["POST", "/api/ai-call-customers/add-to-languages"],
   ["POST", "/api/ai-call-customers/copy-to-languages"],
   ["POST", "/api/ai-call-customers/import-to-languages"],
@@ -67,6 +68,16 @@ describe("AI Call Customers / follow-ups access", () => {
     expect(res.status).toBe(403);
     // An admin gets past the role gate to input validation (refused before any database access).
     expect((await call(`/api/ai-call-customers/${path}`, { method: "POST", role: "ADMIN", body: "{}" })).status).toBe(400);
+  });
+
+  it("Allow calls again: admins only; reason and consent are required", async () => {
+    const path = "/api/ai-call-customers/abc/do-not-call/remove";
+    const good = JSON.stringify({ reason: "Customer asked for a call", consent: true });
+    expect((await call(path, { method: "POST", role: "EDITOR", body: good })).status).toBe(403);
+    // Admins reach input validation (refused before any database access).
+    expect((await call(path, { method: "POST", role: "ADMIN", body: JSON.stringify({ reason: "Customer asked for a call", consent: false }) })).status).toBe(400);
+    expect((await call(path, { method: "POST", role: "ADMIN", body: JSON.stringify({ reason: "Customer asked for a call" }) })).status).toBe(400);
+    expect((await call(path, { method: "POST", role: "ADMIN", body: JSON.stringify({ reason: "  ", consent: true }) })).status).toBe(400);
   });
 
   it("several language lists: a language that doesn't exist is refused", async () => {

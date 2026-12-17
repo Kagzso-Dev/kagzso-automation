@@ -671,3 +671,79 @@ describe("archived customers: restore, and the duplicate check per language list
     expect(err.details).toBeUndefined();
   });
 });
+
+describe("do not call: an admin allows calls again", () => {
+  const PHONE = "+919876543210";
+  const plan = async () =>
+    planAiCallRun({ rows: [{ phone: PHONE }], mode: "all", randomCount: 1, selectedIndexes: [], maxCalls: 5 }, { doNotCall: await loadDoNotCallPhones("91"), hardCap: 10 });
+  /** A call on which the person asked not to be called (ended `minutesAgo` ago). */
+  const dncCall = (minutesAgo: number) =>
+    db.aiCallLog.create({ data: { runId: "run-x", position: 0, phone: PHONE, status: "COMPLETED", outcome: "do_not_call", endedAt: new Date(Date.now() - minutesAgo * 60_000) } });
+
+  it("clears Do not call, sets Not called, logs who/why, and the number can be called again", async () => {
+    const c = await customers.createCustomer(input() as any, ADMIN);
+    await customers.setCustomerStage(c.id, "DO_NOT_CALL", ADMIN);
+    expect((await plan()).skipped.doNotCall).toBe(1); // still blocked before removal
+
+    const after = await customers.removeDoNotCall(c.id, "Customer rang back and asked for a call", "boss@test");
+    expect(after).toMatchObject({ doNotCall: false, stage: "NOT_CALLED" });
+    const ev = T("aiCallCustomerEvent").find((e) => e.type === "do_not_call_removed")!;
+    expect(ev).toMatchObject({ customerId: c.id, actorEmail: "boss@test", stage: "NOT_CALLED" });
+    expect(ev.detail).toBe("Removed from do-not-call by boss@test. Reason: Customer rang back and asked for a call. The customer has consented to be called again.");
+    expect((await plan()).targets).toHaveLength(1);
+  });
+
+  it("an older 'do not call' call outcome stops counting; a new one after the removal blocks again", async () => {
+    await dncCall(60);
+    const c = await customers.createCustomer(input() as any, ADMIN);
+    expect(c.doNotCall).toBe(true); // "Added — number is already on the do-not-call list"
+    await customers.removeDoNotCall(c.id, "Consent given by phone", ADMIN);
+    expect((await plan()).targets).toHaveLength(1);
+
+    // Re-adding the number (another list) is not blocked again by the old call.
+    expect((await customers.createCustomer(input() as any, ADMIN, "ta")).doNotCall).toBe(false);
+
+    await dncCall(-1); // asked again on a later call
+    expect((await plan()).skipped.doNotCall).toBe(1);
+  });
+
+  it("a call still being wrapped up (no end time) is never lifted", async () => {
+    await db.aiCallLog.create({ data: { runId: "run-y", position: 0, phone: PHONE, status: "IN_PROGRESS", outcome: "do_not_call", endedAt: null } });
+    const c = await customers.createCustomer(input() as any, ADMIN);
+    await customers.removeDoNotCall(c.id, "Consent given by phone", ADMIN);
+    expect((await plan()).skipped.doNotCall).toBe(1);
+  });
+
+  it("number-wide: the same number's Do not call in other lists is lifted too, each with a timeline entry", async () => {
+    const en = await customers.createCustomer(input() as any, ADMIN);
+    const ta = await customers.createCustomer(input() as any, ADMIN, "ta");
+    await customers.setCustomerStage(ta.id, "DO_NOT_CALL", ADMIN);
+    Object.assign(cust(en.id), { doNotCall: true, stage: "DO_NOT_CALL" });
+    await customers.removeDoNotCall(en.id, "Consent given by phone", ADMIN);
+    expect([cust(en.id).doNotCall, cust(ta.id).doNotCall, cust(ta.id).stage]).toEqual([false, false, "NOT_CALLED"]);
+    expect(T("aiCallCustomerEvent").filter((e) => e.type === "do_not_call_removed").map((e) => e.customerId).sort()).toEqual([en.id, ta.id].sort());
+    expect((await plan()).targets).toHaveLength(1);
+  });
+
+  it("refused while the number is opted out by WhatsApp or email: nothing changes", async () => {
+    T("whatsAppContact").push({ phone: "919876543210", status: "BLOCKED" });
+    const c = await customers.createCustomer(input() as any, ADMIN);
+    await expect(customers.removeDoNotCall(c.id, "Consent given by phone", ADMIN)).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringContaining("a WhatsApp contact marked Blocked"),
+    });
+    T("contact").push({ phone: "9876543210", status: "UNSUBSCRIBED" });
+    await expect(customers.removeDoNotCall(c.id, "Consent given by phone", ADMIN)).rejects.toMatchObject({
+      message: expect.stringContaining("an email contact marked Unsubscribed"),
+    });
+    expect(cust(c.id)).toMatchObject({ doNotCall: true, stage: "DO_NOT_CALL" });
+    expect(T("aiCallCustomerEvent").some((e) => e.type === "do_not_call_removed")).toBe(false);
+  });
+
+  it("refused for a customer not on the list, and for a deleted one", async () => {
+    const c = await customers.createCustomer(input() as any, ADMIN);
+    await expect(customers.removeDoNotCall(c.id, "Consent given by phone", ADMIN)).rejects.toMatchObject({ status: 409 });
+    await customers.softDeleteCustomers([c.id], ADMIN);
+    await expect(customers.removeDoNotCall(c.id, "Consent given by phone", ADMIN)).rejects.toMatchObject({ status: 404 });
+  });
+});

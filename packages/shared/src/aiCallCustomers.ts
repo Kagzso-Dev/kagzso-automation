@@ -388,6 +388,15 @@ export const importAiCallCustomersInput = z.object({
 
 export const bulkIdsInput = z.object({ ids: z.array(z.string().min(1).max(64)).min(1).max(500) });
 
+/** ADMIN: lift Do not call ("Allow calls again"): a reason and the customer's consent are required. */
+export const removeDoNotCallInput = z
+  .object({
+    reason: z.string().trim().min(3, "Give a reason (at least 3 characters)").max(500),
+    consent: z.literal(true, { errorMap: () => ({ message: "Confirm the customer has consented to be called again" }) }),
+  })
+  .strict();
+export type RemoveDoNotCallInput = z.infer<typeof removeDoNotCallInput>;
+
 /**
  * The `details` of the 409 "this number is archived in that list" (add / edit customer): the archived customer to
  * restore, so the page offers "Restore this customer" without reading the message text.

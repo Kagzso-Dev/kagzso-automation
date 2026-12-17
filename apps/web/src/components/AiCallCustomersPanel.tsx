@@ -1195,6 +1195,7 @@ const EVENT_LABEL: Record<string, string> = {
   restored: "Restored to the list",
   call_insights: "Call insights: sentiment and interest",
   do_not_call: "Do not call",
+  do_not_call_removed: "Calls allowed again",
   stage_changed: "Stage changed",
   approved: "Approved",
   rejected: "Rejected",
@@ -1214,6 +1215,68 @@ const EVENT_LABEL: Record<string, string> = {
 function toLocalInput(d: Date): string {
   const p = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/**
+ * ADMIN "Allow calls again": lifts Do not call for this number in every language list, with a required reason and the
+ * customer's consent. The API refuses a number opted out by email or WhatsApp (lifted only on that page).
+ */
+function AllowCallsAgainModal({ customerId, open, onClose, onDone }: { customerId: string; open: boolean; onClose: () => void; onDone: () => void }) {
+  const toast = useToast();
+  const [reason, setReason] = useState("");
+  const [consent, setConsent] = useState(false);
+  const allow = useMutation({
+    mutationFn: () =>
+      api(`/api/ai-call-customers/${customerId}/do-not-call/remove`, { method: "POST", json: { reason: reason.trim(), consent }, notify: false }),
+    onSuccess: () => {
+      toast.success("Calls allowed again");
+      onDone();
+      onClose();
+    },
+  });
+  const ok = reason.trim().length >= 3 && consent;
+  return (
+    <Modal open={open} onClose={onClose} title="Allow calls again?">
+      <form
+        className="space-y-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (ok) allow.mutate();
+        }}
+      >
+        <p className="rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-sm text-warn">
+          This number was put on the do-not-call list. Lifting it lets AI calls, schedules and “Call again” reach it from
+          every language list. Only do this if the customer has asked to be called again.
+        </p>
+        <div>
+          <label className="label" htmlFor="dnc-reason">
+            Reason <span className="text-crit">*</span>
+          </label>
+          <textarea
+            id="dnc-reason"
+            className="input min-h-[4.5rem]"
+            value={reason}
+            maxLength={500}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder="e.g. Customer called us on 17 Dec and asked for a call back"
+          />
+        </div>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
+          Customer has consented to be called again
+        </label>
+        {allow.error && <ErrorNote error={allow.error} />}
+        <div className="flex justify-end gap-2 pt-1">
+          <button type="button" className="btn-ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="btn-primary" disabled={!ok || allow.isPending}>
+            {allow.isPending ? "Saving…" : "Allow calls again"}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
 }
 
 function CustomerDetailModal({ id, onClose }: { id: string | null; onClose: () => void }) {
@@ -1237,6 +1300,9 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
   const [pick, setPick] = useState<AiCallStage>(c.stage === "QUEUED" || c.stage === "CALLING" ? "FOLLOW_UP_NEEDED" : c.stage);
   const [fuChannel, setFuChannel] = useState<"WHATSAPP" | "CALL">("CALL");
   const [fuWhen, setFuWhen] = useState(() => toLocalInput(new Date(Date.now() + 24 * 3600_000)));
+  // "Allow calls again" (admins only; the API refuses anyone else).
+  const isAdmin = useAuth().user?.role === "ADMIN";
+  const [allowOpen, setAllowOpen] = useState(false);
 
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ["ai-call-customer", id] });
@@ -1278,9 +1344,21 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
           <NoAnswerLimitNote stage={c.stage} noAnswerCount={c.noAnswerCount} noAnswerMax={d.noAnswerMax} />
           {c.needsReview && <div className="mt-1 text-xs text-warn">Suggested from the call — please review</div>}
           {c.doNotCall && <div className="mt-1 text-xs text-crit">Permanently blocked from calls</div>}
+          {c.doNotCall && isAdmin && !c.deletedAt && (
+            <button className="mt-1 text-xs font-medium text-accent-ink hover:underline" onClick={() => setAllowOpen(true)}>
+              Allow calls again
+            </button>
+          )}
           {c.deletedAt && <div className="mt-1 text-xs text-slate-550">Deleted</div>}
         </div>
       </div>
+      <AllowCallsAgainModal
+        key={allowOpen ? "open" : "closed"}
+        customerId={id}
+        open={allowOpen}
+        onClose={() => setAllowOpen(false)}
+        onDone={refresh}
+      />
 
       {!locked && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg bg-surface-muted px-3 py-2.5">
@@ -1308,7 +1386,7 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
             onClick={async () => {
               const ok = await confirm({
                 title: "Mark as Do not call?",
-                body: "This number will never be called again. This can't be undone.",
+                body: "This number will never be called again, from any language list. Only an admin can lift it, with the customer's consent.",
                 confirmText: "Do not call",
                 tone: "danger",
               });

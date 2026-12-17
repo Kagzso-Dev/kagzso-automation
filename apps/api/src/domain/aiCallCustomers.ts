@@ -28,7 +28,7 @@ import { prisma } from "../prisma.js";
 import { listSearchWhere } from "./listSearch.js";
 import { logger } from "../logger.js";
 import { aiCallsConfig } from "../config/aiCalls.js";
-import { loadDoNotCallPhones } from "./aiCalls.js";
+import { DO_NOT_CALL_REMOVED, loadDoNotCallPhones, loadDoNotCallSources } from "./aiCalls.js";
 import { asAiCallLanguage, listAiCallLanguages } from "./aiCallLanguages.js";
 import { storedInsights } from "./aiCallInsights.js";
 import { getNoAnswerRetry } from "./aiCallNoAnswerRetry.js";
@@ -189,6 +189,57 @@ export async function restoreCustomers(ids: string[], actorEmail: string): Promi
   }
   if (restored.length) logger.info({ count: restored.length, by: actorEmail }, "ai call customers restored from the archive");
   return restored;
+}
+
+/* ------------------------------------------------------------------ do not call: allow calls again (admin) */
+
+const OPT_OUT_STATUS: Record<string, string> = {
+  ACTIVE: "Unsubscribed", // an active email contact is on the list only through its unsubscribe record
+  UNSUBSCRIBED: "Unsubscribed",
+  BOUNCED: "Bounced",
+  COMPLAINED: "Complained",
+  BLOCKED: "Blocked",
+};
+
+/**
+ * ADMIN "Allow calls again": lift Do not call for this customer's number, with a reason and the customer's consent
+ * (checked by the route's input). Number-wide, like Do not call itself: every list's row with the number is cleared
+ * (stage Do not call → Not called) and gets a timeline entry; older "do not call" call outcomes stop counting
+ * (loadDoNotCallSources), while a new one blocks it again. Refused when the number is opted out on another channel
+ * (email / WhatsApp): that opt-out is lifted on its own page, never here. Cancelled follow-ups are not restored.
+ */
+export async function removeDoNotCall(id: string, reason: string, actorEmail: string): Promise<AiCallCustomer> {
+  const c = await liveOrThrow(id);
+  if (!c.doNotCall) throw new CustomerError(409, "This customer is not on the do-not-call list");
+
+  const sources = (await loadDoNotCallSources(cc())).get(c.phone) ?? [];
+  const elsewhere = sources.filter((s) => s.kind === "email" || s.kind === "whatsapp");
+  if (elsewhere.length) {
+    const where = [...new Set(elsewhere.map((s) => `${s.kind === "email" ? "an email contact" : "a WhatsApp contact"} marked ${OPT_OUT_STATUS[s.status ?? ""] ?? s.status}`))];
+    throw new CustomerError(
+      409,
+      `This number is also opted out on another channel (${where.join(", ")}). That can't be lifted here: ` +
+        `change it on the ${elsewhere.some((s) => s.kind === "email") ? "Email Contacts" : "WhatsApp Contacts"} page first, only if the customer asked.`,
+    );
+  }
+
+  // Every row with the number (other lists and deleted rows block it too). Only rows still Do not call are changed.
+  const rows = await prisma.aiCallCustomer.findMany({ where: { phone: c.phone, doNotCall: true }, select: { id: true, stage: true } });
+  const detail = `Removed from do-not-call by ${actorEmail}. Reason: ${reason}. The customer has consented to be called again.`;
+  let changed = 0;
+  for (const r of rows) {
+    const stage = r.stage === "DO_NOT_CALL" ? ("NOT_CALLED" as const) : r.stage;
+    const { count } = await prisma.aiCallCustomer.updateMany({
+      where: { id: r.id, doNotCall: true },
+      data: { doNotCall: false, stage, needsReview: false, noAnswerCount: 0 },
+    });
+    if (!count) continue;
+    changed++;
+    await addCustomerEvent({ customerId: r.id, type: DO_NOT_CALL_REMOVED, stage, detail: r.id === id ? detail : `${detail} (lifted from the ${AI_CALL_LANGUAGE_NAMES[asAiCallLanguage(c.language)]} list)`, actorEmail });
+  }
+  if (!changed) throw new CustomerError(409, "This customer was changed a moment ago: reload and check its call detail");
+  logger.info({ customerId: id, phone: maskPhone(c.phone), rows: changed, by: actorEmail }, "ai call customer: do not call removed by an admin");
+  return liveOrThrow(id);
 }
 
 /* ------------------------------------------------------------------ stage (admin review) */
