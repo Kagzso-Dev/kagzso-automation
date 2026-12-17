@@ -36,6 +36,8 @@ const ENDPOINTS: [string, string][] = [
   ["POST", "/api/ai-call-customers"],
   ["POST", "/api/ai-call-customers/import"],
   ["POST", "/api/ai-call-customers/delete"],
+  ["POST", "/api/ai-call-customers/restore"],
+  ["POST", "/api/ai-call-customers/abc/restore"],
   ["POST", "/api/ai-call-customers/call"],
   ["GET", "/api/ai-call-customers/abc"],
   ["PUT", "/api/ai-call-customers/abc"],
@@ -75,6 +77,9 @@ describe("AI Call Customers / follow-ups access", () => {
   it("validates input before touching the database", async () => {
     const res = await call("/api/ai-call-customers/delete", { method: "POST", role: "ADMIN", body: JSON.stringify({ ids: [] }) });
     expect(res.status).toBe(400);
+    // Restore selected: editors may restore too, but an empty selection is refused.
+    const restore = await call("/api/ai-call-customers/restore", { method: "POST", role: "EDITOR", body: JSON.stringify({ ids: [] }) });
+    expect(restore.status).toBe(400);
     const stage = await call("/api/ai-call-customers/abc/stage", { method: "POST", role: "ADMIN", body: JSON.stringify({ stage: "CALLING" }) });
     expect(stage.status).toBe(400);
   });

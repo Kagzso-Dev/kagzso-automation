@@ -16,7 +16,9 @@ import {
   FOLLOW_UP_STAGES,
   maskPhone,
   parseOptIn,
+  archivedDuplicateOf,
   type AiCallCustomerInput,
+  type ArchivedDuplicateDetails,
   type AiCallLanguage,
   type AiCallStage,
   cleanName,
@@ -30,12 +32,15 @@ import { loadDoNotCallPhones } from "./aiCalls.js";
 import { asAiCallLanguage, listAiCallLanguages } from "./aiCallLanguages.js";
 import { storedInsights } from "./aiCallInsights.js";
 import { getNoAnswerRetry } from "./aiCallNoAnswerRetry.js";
+import { restoreCallCustomer } from "./contactArchive.js";
 import { addCustomerEvent, cancelPendingFollowups, createFollowupDrafts, deliveryFor, POSITIVE_CANCEL_REASON } from "./aiCallFollowups.js";
 
 export class CustomerError extends Error {
   constructor(
     public readonly status: number,
     message: string,
+    /** Sent to the browser as the error's `details` (e.g. ArchivedDuplicateDetails). */
+    public readonly details?: unknown,
   ) {
     super(message);
   }
@@ -66,19 +71,31 @@ async function liveOrThrow(id: string): Promise<AiCallCustomer> {
   return c;
 }
 
-/** "A customer with this phone number already exists in the Tamil list": the list that has the number. */
-async function duplicateMessage(phone: string, language: AiCallLanguage): Promise<string> {
+/**
+ * The 409 for a number already in this language's list ("... already exists in the Tamil list"). Only this list
+ * counts: the same number may be in every other list. Archived there: details name the customer to restore
+ * (ArchivedDuplicateDetails), so the page can offer "Restore this customer".
+ */
+async function duplicateError(phone: string, language: AiCallLanguage): Promise<CustomerError> {
   const same = await prisma.aiCallCustomer.findFirst({ where: { activePhone: phone, language }, select: { id: true, archivedAt: true } });
   if (same?.archivedAt) {
-    return `This number is archived in the ${AI_CALL_LANGUAGE_NAMES[language]} list (pick "Archived" in the stage filter to restore it)`;
+    const details: ArchivedDuplicateDetails = { code: "ARCHIVED_DUPLICATE", customerId: same.id, language };
+    return new CustomerError(
+      409,
+      `This number is archived in the ${AI_CALL_LANGUAGE_NAMES[language]} list (pick "Archived" in the stage filter to restore it)`,
+      details,
+    );
   }
-  if (same) return `A customer with this phone number already exists in the ${AI_CALL_LANGUAGE_NAMES[language]} list`;
+  if (same) return new CustomerError(409, `A customer with this phone number already exists in the ${AI_CALL_LANGUAGE_NAMES[language]} list`);
   // Only until migration 0030 is applied: the database still allows a number in one list only.
   const other = await prisma.aiCallCustomer.findFirst({ where: { activePhone: phone }, select: { language: true } });
-  return other
-    ? `A customer with this phone number already exists in the ${AI_CALL_LANGUAGE_NAMES[asAiCallLanguage(other.language)]} list ` +
-        "(one number in several lists needs the database update: npm run prisma:deploy)"
-    : "A customer with this phone number already exists";
+  return new CustomerError(
+    409,
+    other
+      ? `A customer with this phone number already exists in the ${AI_CALL_LANGUAGE_NAMES[asAiCallLanguage(other.language)]} list ` +
+          "(one number in several lists needs the database update: npm run prisma:deploy)"
+      : "A customer with this phone number already exists",
+  );
 }
 
 /* ------------------------------------------------------------------ create / update / delete */
@@ -111,7 +128,7 @@ export async function createCustomer(
     logger.info({ customerId: c.id, phone: maskPhone(c.phone), language, by: actorEmail }, "ai call customer created");
     return c;
   } catch (err) {
-    if (isUniqueViolation(err)) throw new CustomerError(409, await duplicateMessage(data.phone, language));
+    if (isUniqueViolation(err)) throw await duplicateError(data.phone, language);
     throw err;
   }
 }
@@ -133,7 +150,7 @@ export async function updateCustomer(id: string, input: AiCallCustomerInput, act
     }
     return c;
   } catch (err) {
-    if (isUniqueViolation(err)) throw new CustomerError(409, await duplicateMessage(data.phone, asAiCallLanguage(existing.language)));
+    if (isUniqueViolation(err)) throw await duplicateError(data.phone, asAiCallLanguage(existing.language));
     throw err;
   }
 }
@@ -156,6 +173,22 @@ export async function softDeleteCustomers(ids: string[], actorEmail: string): Pr
   });
   logger.info({ count: live.length, by: actorEmail }, "ai call customers soft-deleted");
   return live.length;
+}
+
+/**
+ * Restore archived customers (0048) to their list, in the stage they had (archiving never changes the stage).
+ * Customers not archived (already restored, never archived) or deleted are left alone: repeating it is harmless.
+ * Returns the ids restored.
+ */
+export async function restoreCustomers(ids: string[], actorEmail: string): Promise<string[]> {
+  const restored: string[] = [];
+  for (const id of [...new Set(ids)]) {
+    if (!(await restoreCallCustomer(id))) continue;
+    await addCustomerEvent({ customerId: id, type: "restored", detail: "Restored to the list", actorEmail });
+    restored.push(id);
+  }
+  if (restored.length) logger.info({ count: restored.length, by: actorEmail }, "ai call customers restored from the archive");
+  return restored;
 }
 
 /* ------------------------------------------------------------------ stage (admin review) */
@@ -437,6 +470,8 @@ export interface AddToLanguageResult {
   status: "added" | "exists" | "failed";
   message: string | null;
   customerId: string | null;
+  /** "exists" because the number is archived in that list: the customer to restore. */
+  archivedCustomerId?: string;
 }
 
 /**
@@ -457,7 +492,8 @@ export async function addCustomerToLanguages(
       results.push({ language, status: "added", message: c.doNotCall ? "Saved as Do not call (the number is on the do-not-call list)" : null, customerId: c.id });
     } catch (err) {
       if (err instanceof CustomerError && err.status === 409) {
-        results.push({ language, status: "exists", message: err.message, customerId: null });
+        const archived = archivedDuplicateOf(err.details);
+        results.push({ language, status: "exists", message: err.message, customerId: null, ...(archived ? { archivedCustomerId: archived.customerId } : {}) });
       } else {
         logger.warn({ language, err: err instanceof Error ? err.message : String(err) }, "ai call customer: adding to a language list failed");
         results.push({ language, status: "failed", message: "Could not be saved — try again", customerId: null });

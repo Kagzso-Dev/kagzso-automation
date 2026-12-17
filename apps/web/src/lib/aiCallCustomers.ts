@@ -47,6 +47,8 @@ export interface AddToLanguageResult {
   status: "added" | "exists" | "failed";
   message: string | null;
   customerId: string | null;
+  /** "exists" because the number is archived in that list: the customer "Restore" brings back. */
+  archivedCustomerId?: string;
 }
 
 export interface CopyToLanguageResult {

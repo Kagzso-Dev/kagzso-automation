@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { aiCallGreetingDelay, isContactGender, normalizeContactGender, normalizePhoneE164, shortenedBySpreadsheet, type AiCallContactGender } from "./aiCalls.js";
 import { BUSINESS_HEADINGS, cleanName, detectNameColumns, EMAIL_HEADINGS, findHeading, PHONE_HEADINGS } from "./contactFields.js";
-import { aiCallLanguage, DEFAULT_AI_CALL_LANGUAGE } from "./aiCallLanguages.js";
+import { aiCallLanguage, DEFAULT_AI_CALL_LANGUAGE, type AiCallLanguage } from "./aiCallLanguages.js";
 
 /* ------------------------------------------------------------------ AI Call Customers (isolated) */
 // Saved customers for AI voice calls, their call stage and follow-up rules.
@@ -387,6 +387,24 @@ export const importAiCallCustomersInput = z.object({
 });
 
 export const bulkIdsInput = z.object({ ids: z.array(z.string().min(1).max(64)).min(1).max(500) });
+
+/**
+ * The `details` of the 409 "this number is archived in that list" (add / edit customer): the archived customer to
+ * restore, so the page offers "Restore this customer" without reading the message text.
+ */
+export interface ArchivedDuplicateDetails {
+  code: "ARCHIVED_DUPLICATE";
+  customerId: string;
+  language: AiCallLanguage;
+}
+
+/** The archived customer behind an error's details, or null for any other error. */
+export function archivedDuplicateOf(details: unknown): ArchivedDuplicateDetails | null {
+  const d = details as Partial<ArchivedDuplicateDetails> | null | undefined;
+  return d && typeof d === "object" && d.code === "ARCHIVED_DUPLICATE" && typeof d.customerId === "string" && typeof d.language === "string"
+    ? (d as ArchivedDuplicateDetails)
+    : null;
+}
 
 /* ------------------------------------------------------------------ several language lists (admin) */
 // The same number may be in each language's list. The server accepts only languages switched on in Settings.

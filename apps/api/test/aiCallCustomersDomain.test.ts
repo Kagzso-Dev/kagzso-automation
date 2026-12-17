@@ -603,3 +603,71 @@ describe("several language lists", () => {
     expect(res.problems).toEqual([{ row: 1, errors: ["Number already saved"] }]);
   });
 });
+
+describe("archived customers: restore, and the duplicate check per language list", () => {
+  /** A customer archived by "Remove contact after Interested" (0048): stage untouched, number kept. */
+  async function archivedCustomer(language: "en" | "ta" = "en") {
+    const c = await customers.createCustomer(input() as any, ADMIN, language);
+    Object.assign(cust(c.id), { stage: "INTERESTED", archivedAt: new Date(), archiveReason: "interested" });
+    return c;
+  }
+
+  it("adding an archived number to the same list: 409 with ARCHIVED_DUPLICATE details naming the customer and list", async () => {
+    const c = await archivedCustomer();
+    const err = await customers.createCustomer(input({ phone: "+91 98765 43210" }) as any, ADMIN).catch((e) => e);
+    expect(err).toMatchObject({ status: 409, details: { code: "ARCHIVED_DUPLICATE", customerId: c.id, language: "en" } });
+  });
+
+  it("an active duplicate keeps the plain error, without restore details", async () => {
+    await customers.createCustomer(input() as any, ADMIN);
+    const err = await customers.createCustomer(input() as any, ADMIN).catch((e) => e);
+    expect(err).toMatchObject({ status: 409, message: "A customer with this phone number already exists in the English list" });
+    expect(err.details).toBeUndefined();
+  });
+
+  it("archived in English blocks only English: the same number goes into Tamil", async () => {
+    const en = await archivedCustomer("en");
+    const ta = await customers.createCustomer(input() as any, ADMIN, "ta");
+    expect([ta.language, ta.phone]).toEqual(["ta", en.phone]);
+  });
+
+  it("add to several languages: the archived list says so (with its id), the other ticked lists are added", async () => {
+    const en = await archivedCustomer("en");
+    const results = await customers.addCustomerToLanguages(input() as any, ADMIN, ["en", "ta"]);
+    expect(results).toMatchObject([
+      { language: "en", status: "exists", archivedCustomerId: en.id },
+      { language: "ta", status: "added" },
+    ]);
+  });
+
+  it("restore brings it back in the stage it had, logs it once, and repeating it changes nothing", async () => {
+    const c = await archivedCustomer();
+    expect(await customers.restoreCustomers([c.id], ADMIN)).toEqual([c.id]);
+    expect(cust(c.id)).toMatchObject({ archivedAt: null, archiveReason: null, stage: "INTERESTED" });
+    const listed = await customers.listCustomers({ language: "en", page: 1, pageSize: 25 });
+    expect(listed.items.map((i) => i.id)).toEqual([c.id]);
+
+    expect(await customers.restoreCustomers([c.id], ADMIN)).toEqual([]); // not archived any more: a no-op
+    expect(T("aiCallCustomerEvent").filter((e) => e.type === "restored")).toHaveLength(1);
+  });
+
+  it("restore selected: only archived, not-deleted customers come back (ids repeated once)", async () => {
+    const a = await archivedCustomer();
+    const b = await customers.createCustomer(input({ phone: "9000000701" }) as any, ADMIN);
+    Object.assign(cust(b.id), { archivedAt: new Date(), archiveReason: "sent" });
+    const live = await customers.createCustomer(input({ phone: "9000000702" }) as any, ADMIN);
+    const gone = await customers.createCustomer(input({ phone: "9000000703" }) as any, ADMIN);
+    Object.assign(cust(gone.id), { archivedAt: new Date(), deletedAt: new Date() });
+
+    expect(await customers.restoreCustomers([a.id, b.id, a.id, live.id, gone.id, "missing"], ADMIN)).toEqual([a.id, b.id]);
+    expect(cust(gone.id).archivedAt).not.toBeNull();
+  });
+
+  it("after a restore the number is a normal duplicate again (no restore offered)", async () => {
+    const c = await archivedCustomer();
+    await customers.restoreCustomers([c.id], ADMIN);
+    const err = await customers.createCustomer(input() as any, ADMIN).catch((e) => e);
+    expect(err).toMatchObject({ status: 409, message: "A customer with this phone number already exists in the English list" });
+    expect(err.details).toBeUndefined();
+  });
+});

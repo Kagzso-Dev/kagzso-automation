@@ -10,6 +10,7 @@ import {
   AI_CALL_STAGE_LABELS,
   AI_CALL_STAGES,
   archiveReasonLabel,
+  archivedDuplicateOf,
   checkAiCallCustomerRow,
   formatPhoneDisplay,
   noAnswerLimitNote,
@@ -22,7 +23,7 @@ import {
   readFullName,
 } from "@dispatch/shared";
 import { LastNameColumn, useSavedRowNotes } from "./ImportPreview";
-import { api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useAiCallsConfig, type AiCallsConfig } from "../lib/aiCalls";
 import { isEnglish, useAiCallLanguage, useLanguageReady, withLanguage } from "../lib/aiCallLanguage";
@@ -42,7 +43,7 @@ import {
   type LanguageImportSummary,
 } from "../lib/aiCallCustomers";
 import { formatDateTime } from "../lib/schedule";
-import { Copy, PhoneCall, Plus, Trash2, Upload } from "lucide-react";
+import { ArchiveRestore, Copy, PhoneCall, Plus, Trash2, Upload } from "lucide-react";
 import { FILTER_ROW, FILTER_SELECT, PageHeader, ROW_ACTIONS_CELL, TABLE_ROW } from "./PageHeader";
 import { ListSearch, NoSearchResults, useListSearch } from "./ListSearch";
 import { BulkActionBar } from "./BulkActionBar";
@@ -105,8 +106,9 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
   useEffect(() => setSelected(new Set()), [term, gender, stage, page]);
 
   const items = query.data?.items ?? [];
-  // Archived customers (the "Archived" filter) can't be ticked for Call / Edit / Delete selected: Restore them first.
-  const selectable = items.filter((c) => !c.archivedAt);
+  // The "Archived" filter: ticked customers can only be restored (Call / Copy / Delete selected need them restored first).
+  const archivedView = stage === "ARCHIVED";
+  const selectable = archivedView ? items : items.filter((c) => !c.archivedAt);
   const allOnPage = selectable.length > 0 && selectable.every((c) => selected.has(c.id));
   const toggle = (id: string, on: boolean) =>
     setSelected((prev) => {
@@ -121,6 +123,16 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
     mutationFn: (id: string) => api<{ restored: boolean }>(`/api/ai-call-customers/${id}/restore`, { method: "POST", notify: false }),
     onSuccess: () => {
       toast.success("Customer restored to the list");
+      void qc.invalidateQueries({ queryKey: ["ai-call-customers"] });
+    },
+    onError: (err) => toast.fromError(err, "Could not restore"),
+  });
+  const restoreMany = useMutation({
+    mutationFn: (ids: string[]) =>
+      api<{ restored: number }>("/api/ai-call-customers/restore", { method: "POST", json: { ids }, notify: false }),
+    onSuccess: (r) => {
+      toast.success(`${r.restored} customer${r.restored === 1 ? "" : "s"} restored to the list`);
+      setSelected(new Set());
       void qc.invalidateQueries({ queryKey: ["ai-call-customers"] });
     },
     onError: (err) => toast.fromError(err, "Could not restore"),
@@ -212,7 +224,15 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
       <BulkActionBar
         count={selected.size}
         onClear={() => setSelected(new Set())}
-        actions={[
+        actions={archivedView ? [
+          {
+            label: `Restore (${selected.size})`,
+            icon: ArchiveRestore,
+            disabled: restoreMany.isPending,
+            title: "Bring the ticked customers back to the list, in the stage they had",
+            onClick: () => restoreMany.mutate([...selected]),
+          },
+        ] : [
           {
             label: `Start voice call (${selected.size})`,
             icon: PhoneCall,
@@ -292,8 +312,8 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
                     className="align-middle"
                     aria-label={`Select ${c.customerName ?? c.phone}`}
                     checked={selected.has(c.id)}
-                    disabled={!!c.archivedAt}
-                    title={c.archivedAt ? "Archived: restore it first" : undefined}
+                    disabled={!!c.archivedAt && !archivedView}
+                    title={c.archivedAt && !archivedView ? "Archived: restore it first" : undefined}
                     onChange={(e) => toggle(c.id, e.target.checked)}
                   />
                 </td>
@@ -484,10 +504,33 @@ function CustomerFormModal({ customer, onClose }: { customer: AiCallCustomer | "
   const emailOk = !form.email.trim() || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim());
   const valid = phoneInputOk(form.phone, true) && emailOk;
 
+  // The number is archived in this list (409 ARCHIVED_DUPLICATE): offer to restore that customer here. Adding only;
+  // an edit can't take the number either way.
+  const archived = !existing && save.error instanceof ApiError ? archivedDuplicateOf(save.error.details) : null;
+  const toast = useToast();
+  const [restoredIds, setRestoredIds] = useState<Set<string>>(new Set());
+  const restoreArchived = useMutation({
+    mutationFn: (id: string) => api<{ restored: boolean }>(`/api/ai-call-customers/${id}/restore`, { method: "POST", notify: false }),
+    onSuccess: (_r, id) => {
+      toast.success("Customer restored");
+      void qc.invalidateQueries({ queryKey: ["ai-call-customers"] });
+      void qc.invalidateQueries({ queryKey: ["ai-call-customer"] });
+      // Several lists: the other ticked lists were already added; mark this one restored. One list: done.
+      if (results) setRestoredIds((prev) => new Set(prev).add(id));
+      else onClose();
+    },
+    onError: (err) => toast.fromError(err, "Could not restore"),
+  });
+
   if (results) {
     return (
       <Modal open={customer !== null} onClose={onClose} title="Add customer">
-        <AddResults results={results} />
+        <AddResults
+          results={results}
+          restoredIds={restoredIds}
+          restoring={restoreArchived.isPending}
+          onRestore={(id) => restoreArchived.mutate(id)}
+        />
         <div className="mt-4 flex justify-end">
           <button className="btn-primary" onClick={onClose}>
             Done
@@ -555,7 +598,24 @@ function CustomerFormModal({ customer, onClose }: { customer: AiCallCustomer | "
         {!existing && isAdmin && offered.length > 1 && (
           <LanguageChecks label="Also add to these languages" current={language} offered={offered} value={also} onChange={setAlso} />
         )}
-        {save.error && <ErrorNote error={save.error} />}
+        {archived ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-crit-line bg-crit-soft px-3 py-2 text-sm text-crit">
+            <span>
+              This number is archived in the {AI_CALL_LANGUAGE_NAMES[archived.language]} list. Restoring brings that customer back with
+              its saved details and call history, in the stage it had.
+            </span>
+            <button
+              type="button"
+              className="btn-ghost py-1 text-xs"
+              disabled={restoreArchived.isPending}
+              onClick={() => restoreArchived.mutate(archived.customerId)}
+            >
+              {restoreArchived.isPending ? "Restoring…" : "Restore this customer"}
+            </button>
+          </div>
+        ) : (
+          save.error && <ErrorNote error={save.error} />
+        )}
         <div className="flex justify-end gap-2 pt-1">
           <button type="button" className="btn-ghost" onClick={onClose}>
             Cancel
@@ -986,16 +1046,47 @@ const ADD_STATUS: Record<AddToLanguageResult["status"], [string, BadgeTone]> = {
   failed: ["Failed", "crit"],
 };
 
-function AddResults({ results }: { results: AddToLanguageResult[] }) {
+function AddResults({
+  results,
+  restoredIds,
+  restoring,
+  onRestore,
+}: {
+  results: AddToLanguageResult[];
+  /** Archived customers restored from here (shown as Restored). */
+  restoredIds: Set<string>;
+  restoring: boolean;
+  onRestore: (customerId: string) => void;
+}) {
   return (
     <ul className="space-y-2 text-sm">
-      {results.map((r) => (
-        <li key={r.language} className="flex flex-wrap items-center gap-2">
-          <span className="w-20 font-medium">{AI_CALL_LANGUAGE_NAMES[r.language]}</span>
-          <Badge tone={ADD_STATUS[r.status][1]}>{ADD_STATUS[r.status][0]}</Badge>
-          {r.message && <span className="text-xs text-slate-550">{r.message}</span>}
-        </li>
-      ))}
+      {results.map((r) => {
+        const archivedId = r.archivedCustomerId;
+        const restored = !!archivedId && restoredIds.has(archivedId);
+        return (
+          <li key={r.language} className="flex flex-wrap items-center gap-2">
+            <span className="w-20 font-medium">{AI_CALL_LANGUAGE_NAMES[r.language]}</span>
+            {restored ? <Badge tone="ok">Restored</Badge> : <Badge tone={ADD_STATUS[r.status][1]}>{ADD_STATUS[r.status][0]}</Badge>}
+            {restored ? (
+              <span className="text-xs text-slate-550">Back in the list with its saved details, in the stage it had</span>
+            ) : archivedId ? (
+              <>
+                <span className="text-xs text-slate-550">Archived in this list</span>
+                <button
+                  type="button"
+                  className="text-xs font-medium text-accent-ink hover:underline disabled:opacity-50"
+                  disabled={restoring}
+                  onClick={() => onRestore(archivedId)}
+                >
+                  Restore this customer
+                </button>
+              </>
+            ) : (
+              r.message && <span className="text-xs text-slate-550">{r.message}</span>
+            )}
+          </li>
+        );
+      })}
     </ul>
   );
 }

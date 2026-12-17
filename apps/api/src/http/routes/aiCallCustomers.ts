@@ -9,6 +9,8 @@
 //   POST   /api/ai-call-customers               add one
 //   PUT    /api/ai-call-customers/:id           edit
 //   POST   /api/ai-call-customers/delete        soft delete { ids }
+//   POST   /api/ai-call-customers/:id/restore   bring one archived customer back to its list
+//   POST   /api/ai-call-customers/restore       restore selected archived customers { ids }
 //   GET    /api/ai-call-customers/:id           detail: calls, follow-ups, timeline
 //   POST   /api/ai-call-customers/:id/stage     review: approve / reject / change stage
 //   POST   /api/ai-call-customers/:id/followups add a follow-up (pending approval)
@@ -52,14 +54,14 @@ import {
   importCustomers,
   importCustomersToLanguages,
   listCustomers,
+  restoreCustomers,
   setCustomerStage,
   softDeleteCustomers,
   updateCustomer,
 } from "../../domain/aiCallCustomers.js";
 import { buildSampleCustomersWorkbook } from "../../domain/aiCallCustomerSample.js";
 import { flowHasIdentityOpening } from "../../domain/aiAgents.js";
-import { addCustomerEvent, createManualFollowup, FollowupError } from "../../domain/aiCallFollowups.js";
-import { restoreCallCustomer } from "../../domain/contactArchive.js";
+import { createManualFollowup, FollowupError } from "../../domain/aiCallFollowups.js";
 import { prisma } from "../../prisma.js";
 import { authRequired, requireRole } from "../middleware/auth.js";
 import { AppError, badRequest, wrap } from "../errors.js";
@@ -89,7 +91,7 @@ aiCallCustomersRouter.use(authRequired, featureGate, requireRole("ADMIN", "EDITO
 function toHttp(err: unknown): never {
   if (err instanceof CustomerError || err instanceof FollowupError) {
     const code = err.status === 404 ? "not_found" : err.status === 409 ? "conflict" : err.status >= 500 ? "unavailable" : "bad_request";
-    throw new AppError(err.status, err.message, code);
+    throw new AppError(err.status, err.message, code, err instanceof CustomerError ? err.details : undefined);
   }
   throw err;
 }
@@ -164,21 +166,29 @@ aiCallCustomersRouter.post(
   }),
 );
 
-// Restore: an archived customer goes back to the main list (0048). The call history is kept, so the schedule still
-// never calls it again with the same flow.
+// Restore: an archived customer goes back to the main list (0048), in the stage it had. The call history is kept, so
+// the schedule still never calls it again with the same flow. Not archived (e.g. restored already): { restored: false }.
 aiCallCustomersRouter.post(
   "/:id/restore",
   writeLimiter,
   wrap(async (req, res) => {
     const id = String(req.params.id ?? "");
-    const restored = await restoreCallCustomer(id);
-    if (restored) {
-      await addCustomerEvent({ customerId: id, type: "restored", detail: "Restored to the list", actorEmail: req.user!.email });
-    } else {
+    const restored = (await restoreCustomers([id], req.user!.email)).length > 0;
+    if (!restored) {
       const exists = await prisma.aiCallCustomer.findFirst({ where: { id, deletedAt: null }, select: { id: true } });
       if (!exists) throw new AppError(404, "Customer not found", "not_found");
     }
     res.json({ restored });
+  }),
+);
+
+// Restore selected (the "Archived" filter): { ids } → how many came back. Ids not archived are skipped.
+aiCallCustomersRouter.post(
+  "/restore",
+  writeLimiter,
+  wrap(async (req, res) => {
+    const { ids } = bulkIdsInput.parse(req.body);
+    res.json({ restored: (await restoreCustomers(ids, req.user!.email)).length });
   }),
 );
 
