@@ -59,7 +59,7 @@ import * as runs from "../../domain/linkedinInbox/runs.js";
 import { LINKEDIN_RUN_STEP_KEYS, LINKEDIN_RUN_STEPS } from "../../domain/linkedinInbox/runRules.js";
 import * as store from "../../domain/linkedinInbox/store.js";
 import { prisma } from "../../prisma.js";
-import { columnProblem, pickedColumns } from "../importColumns.js";
+import { columnProblem, pickedColumns, pickedGenders } from "../importColumns.js";
 import { authRequired, requireRole } from "../middleware/auth.js";
 import { AppError, badRequest, forbidden, notFound, unauthorized, wrap } from "../errors.js";
 
@@ -666,7 +666,7 @@ linkedinInboxRouter.post(
 );
 
 const IMPORT_MAX_BYTES = 20 * 1024 * 1024;
-const importUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: IMPORT_MAX_BYTES, files: 1, fields: 2 } });
+const importUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: IMPORT_MAX_BYTES, files: 1, fields: 3 } });
 linkedinInboxRouter.post(
   "/contacts/import",
   limiter(10),
@@ -678,8 +678,9 @@ linkedinInboxRouter.post(
     if (!req.file) throw badRequest("Choose a CSV or XLSX file");
     const format = formatFromFilename(req.file.originalname);
     if (!format) throw badRequest("Only .csv and .xlsx files can be imported.");
+    const genders = pickedGenders(req.body);
     const read = await parseLinkedInContactFile(req.file.buffer, format, undefined, pickedColumns(req.body)).catch(columnProblem);
-    const saved = await store.importContacts(read.contacts, read.source);
+    const saved = await store.importContacts(read.contacts, read.source, genders);
     res.json({
       source: read.source,
       totalRows: read.totalRows,

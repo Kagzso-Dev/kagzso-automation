@@ -30,6 +30,7 @@ import {
 } from "../../config/interestedLeads.js";
 import { logger } from "../../logger.js";
 import { prisma } from "../../prisma.js";
+import { voicecallPickedGender } from "../genderGuess.js";
 import { listSearchWhere } from "../listSearch.js";
 import { buildWhatsAppVars, missingTemplateVariables } from "../whatsappSend.js";
 import { industryNames } from "../callFollowups/catalog.js";
@@ -438,8 +439,8 @@ export async function recipientFor(lead: InterestedLead) {
   const businessName = await deps()
     .businessFor(lead.callLogId, lead.phone, lead.language)
     .catch(() => null);
-  const wa = lead.waPhone ? await prisma.whatsAppContact.findUnique({ where: { phone: lead.waPhone }, select: { id: true, status: true } }) : null;
-  return { phone: lead.waPhone, firstName, lastName, businessName, whatsappContactId: wa?.id ?? null, status: wa?.status ?? null };
+  const wa = lead.waPhone ? await prisma.whatsAppContact.findUnique({ where: { phone: lead.waPhone }, select: { id: true, status: true, gender: true } }) : null;
+  return { phone: lead.waPhone, firstName, lastName, businessName, gender: wa?.gender ?? (await voicecallPickedGender(lead.phone, lead.language)), whatsappContactId: wa?.id ?? null, status: wa?.status ?? null };
 }
 
 /** "The template needs {{business_name}}, which is empty for this customer" — null when every variable has a value. */

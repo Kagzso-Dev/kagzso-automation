@@ -120,6 +120,9 @@ export interface InboxContact {
   email: string | null;
   company: string | null;
   position: string | null;
+  gender?: string | null;
+  genderSource?: string | null;
+  genderConfidence?: number | null;
   connectedOn: string | null;
   source: string;
   isBusiness: boolean;

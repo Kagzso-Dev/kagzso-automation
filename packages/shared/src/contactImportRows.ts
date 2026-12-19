@@ -2,7 +2,7 @@
 // (WhatsApp Contacts, Email Contacts, LinkedIn) and by the preview in the browser, so both always agree.
 
 import { z } from "zod";
-import { shortenedBySpreadsheet } from "./aiCalls.js";
+import { AI_CALL_CONTACT_GENDERS, normalizeContactGender, shortenedBySpreadsheet, type AiCallContactGender } from "./aiCalls.js";
 import {
   BUSINESS_HEADINGS,
   cleanText,
@@ -10,6 +10,7 @@ import {
   EMAIL_HEADINGS,
   findHeading,
   findHeadings,
+  GENDER_HEADINGS,
   joinName,
   nameUpdate,
   PHONE_HEADINGS,
@@ -21,7 +22,7 @@ import { toContactPhone, toWhatsAppDigits } from "./phone.js";
 export const IMPORT_KINDS = ["whatsapp", "email", "linkedin_inbox", "linkedin_assistant", "data_quality"] as const;
 export type ImportKind = (typeof IMPORT_KINDS)[number];
 
-export const IMPORT_COLUMN_FIELDS = ["name", "last_name", "phone", "email", "business_name", "profile_url"] as const;
+export const IMPORT_COLUMN_FIELDS = ["name", "last_name", "phone", "email", "business_name", "profile_url", "gender"] as const;
 export type ImportColumnField = (typeof IMPORT_COLUMN_FIELDS)[number];
 /** Field → the file's column, or null when the file has none. */
 export type ImportColumns = Record<ImportColumnField, string | null>;
@@ -33,10 +34,10 @@ export const PROFILE_URL_HEADINGS = [
 
 /** The columns each import reads, in the order the column picker shows them; `key` identifies the contact (required). */
 export const IMPORT_FIELDS: Record<ImportKind, { key: ImportColumnField; fields: readonly ImportColumnField[] }> = {
-  whatsapp: { key: "phone", fields: ["phone", "name", "last_name", "business_name"] },
-  email: { key: "email", fields: ["email", "name", "last_name", "phone", "business_name"] },
-  linkedin_inbox: { key: "profile_url", fields: ["profile_url", "name", "last_name"] },
-  linkedin_assistant: { key: "profile_url", fields: ["profile_url", "name", "last_name"] },
+  whatsapp: { key: "phone", fields: ["phone", "name", "last_name", "business_name", "gender"] },
+  email: { key: "email", fields: ["email", "name", "last_name", "phone", "business_name", "gender"] },
+  linkedin_inbox: { key: "profile_url", fields: ["profile_url", "name", "last_name", "gender"] },
+  linkedin_assistant: { key: "profile_url", fields: ["profile_url", "name", "last_name", "gender"] },
   data_quality: { key: "phone", fields: ["phone", "name", "last_name", "business_name", "email"] },
 };
 
@@ -47,7 +48,7 @@ const EMAIL_BUSINESS_HEADINGS = ["business name", "business", "company name", "c
 
 /** Which column holds which field, from the headings (and, for a tie between name columns, from the rows). */
 export function detectImportColumns(kind: ImportKind, headers: readonly string[], rows: readonly Record<string, unknown>[] = []): ImportColumns {
-  const out: ImportColumns = { name: null, last_name: null, phone: null, email: null, business_name: null, profile_url: null };
+  const out: ImportColumns = { name: null, last_name: null, phone: null, email: null, business_name: null, profile_url: null, gender: null };
   const used = new Set<string>();
   const take = (field: ImportColumnField, aliases: readonly string[]) => {
     if (!IMPORT_FIELDS[kind].fields.includes(field)) return;
@@ -59,6 +60,7 @@ export function detectImportColumns(kind: ImportKind, headers: readonly string[]
   take("profile_url", PROFILE_URL_HEADINGS);
   take("email", EMAIL_HEADINGS);
   take("phone", kind === "whatsapp" ? WHATSAPP_PHONE_HEADINGS : [...PHONE_HEADINGS, "whatsapp"]);
+  take("gender", GENDER_HEADINGS);
   take("business_name", kind === "email" ? EMAIL_BUSINESS_HEADINGS : BUSINESS_HEADINGS);
   return { ...out, ...detectNameColumns(headers, used, rows) };
 }
@@ -66,9 +68,13 @@ export function detectImportColumns(kind: ImportKind, headers: readonly string[]
 const column = z.string().min(1).max(300).nullable();
 /** The columns picked in the preview, sent with the file as JSON. */
 export const importColumnsInput = z
-  .object({ name: column, last_name: column, phone: column, email: column, business_name: column, profile_url: column })
+  .object({ name: column, last_name: column, phone: column, email: column, business_name: column, profile_url: column, gender: column })
   .partial()
   .strict();
+
+/** Genders picked by hand in the preview, by contact key (ImportRow.key), sent with the file as JSON. Saved as manual. */
+export const importGendersInput = z.record(z.string().min(1).max(500), z.enum(AI_CALL_CONTACT_GENDERS)).refine((v) => Object.keys(v).length <= 5000, "Too many rows");
+export type ImportGenders = z.infer<typeof importGendersInput>;
 
 /** The columns to use: those picked in the preview, else detected. A picked column that the file doesn't have throws. */
 export function resolveImportColumns(
@@ -78,7 +84,7 @@ export function resolveImportColumns(
   picked?: Partial<ImportColumns> | null,
 ): ImportColumns {
   if (!picked) return detectImportColumns(kind, headers, rows);
-  const out: ImportColumns = { name: null, last_name: null, phone: null, email: null, business_name: null, profile_url: null };
+  const out: ImportColumns = { name: null, last_name: null, phone: null, email: null, business_name: null, profile_url: null, gender: null };
   for (const f of IMPORT_FIELDS[kind].fields) {
     const h = picked[f] ?? null;
     if (h && !headers.includes(h)) throw new ImportColumnError(`The file has no column named "${h.slice(0, 80)}"`);
@@ -132,6 +138,8 @@ export interface ImportRow {
   email: string | null;
   businessName: string | null;
   profileUrl: string | null;
+  /** From the file's gender column; "unspecified" = none, guessed from the name. */
+  gender: AiCallContactGender;
   /** What identifies the contact: its phone, email or profile link. Null when skipped. */
   key: string | null;
   /** Why the row is not imported; null = imported. */
@@ -207,6 +215,7 @@ export function readImportRows(
       email,
       businessName: cell("business_name").slice(0, 191) || null,
       profileUrl,
+      gender: normalizeContactGender(cell("gender")),
       key,
       skip,
       note: notes.join(". ") || null,

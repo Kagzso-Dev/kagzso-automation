@@ -113,7 +113,7 @@ const voiceList = () => screen.getByRole("radiogroup", { name: "Voice" });
 const names = () => within(voiceList()).getAllByRole("radio").map((r) => r.closest("label")!.textContent!);
 const checked = () => within(voiceList()).queryAllByRole("radio").filter((r) => (r as HTMLInputElement).checked).map((r) => r.closest("label")!.textContent!);
 const genderButton = (g: "Female" | "Male") => within(screen.getByRole("radiogroup", { name: "Voice gender" })).getByRole("radio", { name: new RegExp(`^${g}`) });
-const contactGender = () => screen.getByText("Gender (for sir / madam)").parentElement!.querySelector("select")!;
+const contactGender = () => screen.getByText("Gender (for Sir / Mam)").parentElement!.querySelector("select")!;
 const fill = (label: string, value: string) =>
   fireEvent.change(screen.getByText(label).parentElement!.querySelector("input, textarea")!, { target: { value } });
 

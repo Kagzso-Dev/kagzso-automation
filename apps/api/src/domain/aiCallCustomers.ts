@@ -22,10 +22,12 @@ import {
   type AiCallLanguage,
   type AiCallStage,
   cleanName,
+  normalizeMadamIn,
   skipReasons,
 } from "@dispatch/shared";
 import { prisma } from "../prisma.js";
 import { listSearchWhere } from "./listSearch.js";
+import { genderForWrite, knownGuesses, pickedIfChanged } from "./genderGuess.js";
 import { logger } from "../logger.js";
 import { aiCallsConfig } from "../config/aiCalls.js";
 import { DO_NOT_CALL_REMOVED, loadDoNotCallPhones, loadDoNotCallSources } from "./aiCalls.js";
@@ -55,11 +57,10 @@ function cleanInput(input: AiCallCustomerInput) {
   const check = checkAiCallCustomerRow(input, cc());
   if (check.errors.length > 0 || !check.phone) throw new CustomerError(400, check.errors.join("; ") || "Invalid phone");
   return {
-    customerName: input.customerName,
-    gender: check.gender,
+    customerName: normalizeMadamIn(input.customerName),
     phone: check.phone,
     businessName: input.businessName,
-    followUpDetail: input.followUpDetail,
+    followUpDetail: normalizeMadamIn(input.followUpDetail),
     email: check.email,
     whatsappOptIn: input.whatsappOptIn,
   };
@@ -111,6 +112,7 @@ export async function createCustomer(
     const c = await prisma.aiCallCustomer.create({
       data: {
         ...data,
+        ...genderForWrite({ name: data.customerName, picked: pickedIfChanged(input.gender, null), known: await knownGuesses([data.customerName]) }),
         // Only another language's customers carry the column value: English rows are written exactly as before.
         ...(language !== DEFAULT_AI_CALL_LANGUAGE ? { language } : {}),
         activePhone: data.phone,
@@ -140,7 +142,18 @@ export async function updateCustomer(id: string, input: AiCallCustomerInput, act
     throw new CustomerError(409, "This customer is on the do-not-call list — the phone number can't be changed");
   }
   try {
-    const c = await prisma.aiCallCustomer.update({ where: { id }, data: { ...data, activePhone: data.phone } });
+    const c = await prisma.aiCallCustomer.update({ where: { id }, data: {
+        ...data,
+        activePhone: data.phone,
+        // Only a gender that was changed counts as picked; a new name drops the guess made for the old one.
+        ...genderForWrite({
+          saved: { ...existing, name: existing.customerName ?? "" },
+          name: data.customerName,
+          picked: pickedIfChanged(input.gender, existing.gender),
+          known: await knownGuesses([data.customerName]),
+        }),
+      },
+    });
     await addCustomerEvent({ customerId: id, type: "edited", actorEmail });
     if (existing.whatsappOptIn && !c.whatsappOptIn) {
       await prisma.aiCallFollowup.updateMany({
@@ -380,7 +393,7 @@ export async function callableCustomers(language: AiCallLanguage = DEFAULT_AI_CA
     where: { deletedAt: null, archivedAt: null, language },
     orderBy: { createdAt: "desc" },
     take: 5000,
-    select: { id: true, customerName: true, gender: true, followUpDetail: true, phone: true, stage: true, doNotCall: true },
+    select: { id: true, customerName: true, gender: true, genderSource: true, followUpDetail: true, phone: true, stage: true, doNotCall: true },
   });
 }
 
@@ -408,6 +421,8 @@ export async function importCustomers(
   rows: {
     customerName?: string | null;
     gender?: string | null;
+    /** Picked by a person in the preview: saved as manual, "Not specified" too. */
+    genderEdited?: boolean;
     phone?: string | null;
     businessName?: string | null;
     followUpDetail?: string | null;
@@ -420,6 +435,7 @@ export async function importCustomers(
   const summary: ImportSummary = { imported: 0, skipped: 0, duplicates: 0, alreadyArchived: 0, doNotCall: 0, problems: [] };
   const valid: { row: number; data: Prisma.AiCallCustomerCreateManyInput }[] = [];
   const seen = new Set<string>();
+  const known = await knownGuesses(rows.map((r) => cleanName(r.customerName)));
   rows.forEach((r, i) => {
     const check = checkAiCallCustomerRow(r, cc());
     if (check.errors.length > 0 || !check.phone) {
@@ -434,15 +450,16 @@ export async function importCustomers(
     }
     seen.add(check.phone);
     const text = (v: string | null | undefined, max: number) => (v ?? "").trim().slice(0, max) || null;
+    const customerName = normalizeMadamIn(text(cleanName(r.customerName), 100));
     valid.push({
       row: i + 1,
       data: {
-        customerName: text(cleanName(r.customerName), 100),
-        gender: check.gender,
+        customerName,
+        ...genderForWrite({ name: customerName, picked: r.genderEdited ? (r.gender ?? "unspecified") : null, file: r.gender, known }),
         phone: check.phone,
         activePhone: check.phone,
         businessName: text(r.businessName, 160),
-        followUpDetail: text(r.followUpDetail, 500),
+        followUpDetail: normalizeMadamIn(text(r.followUpDetail, 500)),
         email: check.email,
         whatsappOptIn: typeof r.whatsappOptIn === "boolean" ? r.whatsappOptIn : parseOptIn(r.whatsappOptIn),
         createdByEmail: actorEmail,
@@ -457,7 +474,7 @@ export async function importCustomers(
     (
       await prisma.aiCallCustomer.findMany({
         where: { activePhone: { in: valid.map((v) => v.data.phone) }, language },
-        select: { id: true, phone: true, archivedAt: true, customerName: true },
+        select: { id: true, phone: true, archivedAt: true, customerName: true, gender: true, genderSource: true, genderConfidence: true },
       })
     ).map((c) => [c.phone, c] as const),
   );
@@ -473,7 +490,11 @@ export async function importCustomers(
       summary.duplicates++;
       const fill = !!v.data.customerName && !cleanName(saved.customerName);
       if (fill) {
-        await prisma.aiCallCustomer.update({ where: { id: saved.id }, data: { customerName: v.data.customerName } });
+        await prisma.aiCallCustomer.update({ where: { id: saved.id }, data: {
+            customerName: v.data.customerName,
+            ...genderForWrite({ saved: { ...saved, name: saved.customerName ?? "" }, name: v.data.customerName, known }),
+          },
+        });
         await addCustomerEvent({ customerId: saved.id, type: "edited", detail: "Name added from an imported file", actorEmail });
         summary.namesFilled = (summary.namesFilled ?? 0) + 1;
       }
@@ -611,6 +632,8 @@ export async function copyCustomersToLanguages(
           data: {
             customerName: s.customerName,
             gender: s.gender,
+            genderSource: s.genderSource,
+            genderConfidence: s.genderConfidence,
             phone: s.phone,
             activePhone: s.phone,
             businessName: s.businessName,

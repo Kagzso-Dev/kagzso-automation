@@ -21,6 +21,8 @@ export interface ParsedWhatsAppContact {
   firstName?: string;
   lastName?: string;
   businessName?: string;
+  /** From the file's gender column; absent = none given. */
+  gender?: "male" | "female";
 }
 
 export function formatFromFilename(filename: string): WhatsAppImportFormat | null {
@@ -52,6 +54,7 @@ export function readWhatsAppRows(
         ...(r.firstName ? { firstName: r.firstName } : {}),
         ...(r.lastName ? { lastName: r.lastName } : {}),
         ...(r.businessName ? { businessName: r.businessName } : {}),
+        ...(r.gender !== "unspecified" ? { gender: r.gender } : {}),
       })),
     skipped: skippedRows(read),
   };

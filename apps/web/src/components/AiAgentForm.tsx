@@ -375,9 +375,8 @@ export function AiAgentForm({ agent, onCreated }: { agent: AiAgentView | null; o
                 <span>
                   <span className="font-medium">Open every call with the fixed identity greeting</span>
                   <span className="block text-xs text-slate-550">
-                    Said word for word, e.g. “{identityLine}” Good morning / afternoon / evening follows India time; Sir or Madam follows the
-                    contact&apos;s gender, never guessed from the name (not specified: Sir, or no title at all on the{" "}
-                    {AI_CALL_LANGUAGE_NAMES[language]} agent-only backend). Without a customer name the question is left out. The AI never repeats the introduction. Takes effect once
+                    Said word for word, e.g. “{identityLine}” Good morning / afternoon / evening follows India time; Sir or Mam follows the
+                    contact&apos;s gender: set by hand, or guessed from the name when it is not specified (not known: no Sir or Mam). Without a customer name the question is left out. The AI never repeats the introduction. Takes effect once
                     the agent is published again.
                   </span>
                 </span>
@@ -387,7 +386,7 @@ export function AiAgentForm({ agent, onCreated }: { agent: AiAgentView | null; o
               <div className="space-y-2 pl-6">
                 <p className="text-xs text-slate-550">
                   Your own wording, spoken together as one line: greeting, then identity question. Leave one blank to use the default shown in
-                  it. Filled in on the call: {"{agent}"}, {"{company}"}, {"{{time_greeting}}"}, {"{{title_to_use}}"} (Sir / Madam) and{" "}
+                  it. Filled in on the call: {"{agent}"}, {"{company}"}, {"{{time_greeting}}"}, {"{{title_to_use}}"} (Sir / Mam) and{" "}
                   {"{{customer_name}}"} (the question must have it).
                 </p>
                 {AI_AGENT_IDENTITY_TEXT_KEYS.map((k) => (
@@ -513,7 +512,7 @@ function ContactFields({ f, set }: { f: Form; set: <K extends keyof Form>(k: K, 
       <Field label="Contact person's name">
         <input className="input" maxLength={100} value={f.contactName} onChange={(e) => set("contactName", e.target.value)} placeholder="e.g. Ragul" />
       </Field>
-      <Field label="Gender (for sir / madam)">
+      <Field label="Gender (for Sir / Mam)">
         <select className="input" value={f.contactGender} onChange={(e) => set("contactGender", e.target.value as Form["contactGender"])}>
           {AI_AGENT_GENDERS.map((g) => (
             <option key={g} value={g}>

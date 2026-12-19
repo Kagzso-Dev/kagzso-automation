@@ -75,14 +75,14 @@ def _preview(client, auth, flow, name="Priya"):
 
 def test_preview_shows_the_builtin_identity_lines(client, auth):
     body = _preview(client, auth, nila_copy())
-    assert body["identity_question"] == "Am I speaking with Priya, madam?"
+    assert body["identity_question"] == "Am I speaking with Priya, Mam?"
     assert body["identity_reask"] == "Sorry, am I speaking with Priya?"
 
 
 def test_preview_shows_the_flows_identity_lines(client, auth):
     body = _preview(client, auth, nila_copy(identity={"question": QUESTION, "reask": REASK}))
-    assert body["identity_question"] == "Am I speaking with Priya, madam? This is Thaara."
-    assert body["identity_reask"] == "Sorry madam, is this Priya?"
+    assert body["identity_question"] == "Am I speaking with Priya, Mam? This is Thaara."
+    assert body["identity_reask"] == "Sorry Mam, is this Priya?"
 
 
 def test_preview_no_identity_step_without_a_name_or_for_a_naming_opening(client, auth):

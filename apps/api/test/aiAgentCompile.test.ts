@@ -448,7 +448,7 @@ describe("what the compiled flow tells the AI", () => {
     expect(() => compileAgentFlow(input("en", { base: nila }))).toThrow(/Business executive/);
   });
 
-  it("defaults: Thaara, Kagzso Technology Services, 60 s target, 1 min 45 s maximum, Male", () => {
+  it("defaults: Thaara, Kagzso Technology Services, 60 s target, 1 min 45 s maximum, gender Not specified", () => {
     const min = { name: "x", objective: "o" };
     const d = aiAgentInput.parse(min);
     expect(d).toMatchObject({
@@ -456,7 +456,7 @@ describe("what the compiled flow tells the AI", () => {
       companyName: "Kagzso Technology Services",
       targetDurationSec: 60,
       maxDurationSec: 105,
-      contactGender: "male",
+      contactGender: "unspecified",
       mode: "autonomous",
     });
     expect(aiAgentInput.safeParse({ ...min, targetDurationSec: 110 }).success).toBe(false);

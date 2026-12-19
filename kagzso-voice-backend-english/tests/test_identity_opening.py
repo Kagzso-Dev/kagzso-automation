@@ -7,8 +7,8 @@ autonomous.fixed_greeting and its greeting is the user's line
 What the backend guarantees:
   * it is the call's first line, word for word and exactly once, rendered while the phone rings, whatever
     AGENT_FIXED_GREETING says; the LLM never writes an opening of its own;
-  * Good morning / afternoon / evening follows India time; Sir / Madam follows the GIVEN gender, Sir when there is
-    none (never guessed from the name, whatever CALL_DEFAULT_TITLE says);
+  * Good morning / afternoon / evening follows India time; Sir / Mam follows the GIVEN gender, no title when there is
+    none (this backend never guesses it from the name);
   * a contact without a name hears it without the question (never "Hello, good day." instead);
   * the LLM is told the greeting was said and the question asked, so it never introduces itself or asks again; the
     wrong-person, privacy and do-not-call rules stay;
@@ -92,21 +92,22 @@ def test_india_time_decides_the_time_of_day(now, time_greeting):
 
 @pytest.mark.parametrize("name,gender,expected", [
     ("Kumar", "male", f"Hello. Good morning, Sir. {INTRO} Am I speaking with Kumar, Sir?"),
-    ("Priya", "female", f"Hello. Good morning, Madam. {INTRO} Am I speaking with Priya, Madam?"),
-    ("Kumar", "unknown", f"Hello. Good morning, Sir. {INTRO} Am I speaking with Kumar, Sir?"),
-    ("Kumar", None, f"Hello. Good morning, Sir. {INTRO} Am I speaking with Kumar, Sir?"),
-    ("Priya", "unspecified", f"Hello. Good morning, Sir. {INTRO} Am I speaking with Priya, Sir?"),  # never guessed
-    (None, "female", f"Hello. Good morning, Madam. {INTRO}"),  # no name: no question
-    ("", None, f"Hello. Good morning, Sir. {INTRO}"),
+    ("Priya", "female", f"Hello. Good morning, Mam. {INTRO} Am I speaking with Priya, Mam?"),
+    ("Kumar", "unknown", f"Hello. Good morning. {INTRO} Am I speaking with Kumar?"),
+    ("Kumar", None, f"Hello. Good morning. {INTRO} Am I speaking with Kumar?"),
+    ("Priya", "unspecified", f"Hello. Good morning. {INTRO} Am I speaking with Priya?"),  # never guessed
+    (None, "female", f"Hello. Good morning, Mam. {INTRO}"),  # no name: no question
+    ("", None, f"Hello. Good morning. {INTRO}"),
     ("  ", "male", f"Hello. Good morning, Sir. {INTRO}"),
 ])
 def test_the_given_gender_and_the_customer_name(name, gender, expected):
     assert _opening(name, gender, _utc(3)) == expected
 
 
-def test_unknown_is_sir_whatever_call_default_title_says(monkeypatch):
-    monkeypatch.setattr(settings, "CALL_DEFAULT_TITLE", "")
-    assert _opening("Kumar", None).endswith("Am I speaking with Kumar, Sir?")
+def test_unknown_has_no_title_on_every_call(monkeypatch):
+    for only in (True, False):  # agent-only or not
+        monkeypatch.setattr(settings, "TAMIL_AGENT_ONLY", only)
+        assert _opening("Kumar", None).endswith("Am I speaking with Kumar?")
 
 
 def test_any_other_greeting_is_as_before_even_when_agent_fixed_greeting_makes_it_fixed():
@@ -214,5 +215,5 @@ def test_the_preview_shows_the_line_and_the_prompt_a_call_gets(client, auth, mon
                     json={"flow": flow, "sample": {"customer_name": "Kumar", "gender": "female"}})
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["greeting"].endswith(f", Madam. {INTRO} Am I speaking with Kumar, Madam?")
+    assert body["greeting"].endswith(f", Mam. {INTRO} Am I speaking with Kumar, Mam?")
     assert llm.GREETING_IDENTITY_RULES in body["system_prompt"]

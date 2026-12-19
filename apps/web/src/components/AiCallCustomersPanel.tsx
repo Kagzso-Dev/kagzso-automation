@@ -16,12 +16,14 @@ import {
   noAnswerLimitNote,
   parseOptIn,
   stageLabelWithAttempts,
+  type AiCallContactGender,
   type AiCallCustomerColumnMapping,
   type AiCallCustomerField,
   type AiCallLanguage,
   type AiCallStage,
   readFullName,
 } from "@dispatch/shared";
+import { GenderCell, GenderGuessNote, ImportGenderCell, useGenderGuesses } from "./Gender";
 import { LastNameColumn, useSavedRowNotes } from "./ImportPreview";
 import { api, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
@@ -60,7 +62,7 @@ import { SectionHardStopButton, SectionHardStopStatus } from "./HardStopButton";
 import { SendScheduleCard } from "./SendScheduleCard"; // renders nothing unless ENABLE_CALL_SCHEDULE
 import { ContactStatsBar } from "./ContactStatsBar";
 import { importFilterStepOn, useImportFilterStep } from "../lib/importFilter";
-import { VoicecallImportFilter } from "./ImportFilterFlows";
+import { VoicecallImportFilter, withPickedGender } from "./ImportFilterFlows";
 
 /**
  * "AI Call Customers" page (/ai-call-customers): saved customers for AI voice calls.
@@ -322,7 +324,9 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
                     {c.customerName || "—"}
                   </button>
                 </td>
-                <td className="px-4 py-2.5 text-slate-550">{genderLabel(c.gender)}</td>
+                <td className="px-4 py-2.5">
+                  <GenderCell list="voicecall" contact={c} name={c.customerName ?? ""} queryKey={["ai-call-customers"]} />
+                </td>
                 <td className="whitespace-nowrap px-4 py-2.5 font-mono text-xs">{formatPhoneDisplay(c.phone)}</td>
                 <td className="px-4 py-2.5">{c.businessName || "—"}</td>
                 <td className="max-w-[16rem] px-4 py-2.5">
@@ -669,6 +673,9 @@ function ImportFlow({ onClose }: { onClose: () => void }) {
   // step (the column screen shows only when no Phone or no Name column was found, or on "Change columns"). Off: as before.
   const filterStep = useImportFilterStep();
   const [filtering, setFiltering] = useState(false);
+  // Genders changed by hand in the preview, by row.
+  const [genders, setGenders] = useState<Record<number, AiCallContactGender>>({});
+  const pickGender = (i: number, g: AiCallContactGender) => setGenders((all) => ({ ...all, [i]: g }));
 
   const parse = useMutation({
     mutationFn: async (file: File) => {
@@ -681,6 +688,7 @@ function ImportFlow({ onClose }: { onClose: () => void }) {
     onSuccess: ({ sheet: s, filter }) => {
       setSheet(s);
       setMapping(s.mapping);
+      setGenders({});
       setFiltering(filter);
     },
   });
@@ -713,7 +721,13 @@ function ImportFlow({ onClose }: { onClose: () => void }) {
   const savedNotes = useSavedRowNotes("voicecall", phones, !!sheet && !filtering && !result && !perLanguage, language);
   const invalid = checks.filter((c) => c.errors.length > 0).length;
   const duplicates = checks.filter((c) => c.duplicate).length;
-  const validRows = rows.filter((_, i) => checks[i]!.errors.length === 0 && !checks[i]!.duplicate);
+  const validRows = rows.flatMap((r, i) => (checks[i]!.errors.length === 0 && !checks[i]!.duplicate ? [withPickedGender(r, genders[i])] : []));
+  // Guessed for the rows shown; the others are guessed after the import, in the background.
+  const toGuess = useMemo(
+    () => (filtering ? [] : rows.slice(0, IMPORT_PREVIEW).flatMap((r, i) => (r.customerName && checks[i]!.gender === "unspecified" && !checks[i]!.errors.length ? [r.customerName] : []))),
+    [rows, checks, filtering],
+  );
+  const guesses = useGenderGuesses(toGuess);
   // Rows after the import limit: never sent to the server, reported in the summary.
   const skippedOverLimit = sheet ? Math.max(0, sheet.totalRows - sheet.rows.length) : 0;
   const overLimit = sheet && skippedOverLimit > 0 && (
@@ -869,6 +883,8 @@ function ImportFlow({ onClose }: { onClose: () => void }) {
         headers={sheet.headers}
         rawRows={sheet.rows}
         rows={rows}
+        genders={genders}
+        onGender={pickGender}
         checks={checks}
         totalRows={sheet.totalRows}
         maxRows={sheet.maxRows}
@@ -956,7 +972,9 @@ function ImportFlow({ onClose }: { onClose: () => void }) {
                 >
                   <td className="px-2 py-1.5 text-slate-550">{i + 1}</td>
                   <td className="px-2 py-1.5">{r.customerName || "—"}</td>
-                  <td className={`px-2 py-1.5 ${c.errors.some((e) => e.startsWith("Unknown gender")) ? "text-crit" : ""}`}>{r.gender || "—"}</td>
+                  <td className="px-2 py-1.5">
+                    {bad ? r.gender || "—" : <ImportGenderCell name={r.customerName} given={r.gender} picked={genders[i]} guesses={guesses} disabled={doImport.isPending} onPick={(g) => pickGender(i, g)} />}
+                  </td>
                   <td className={`px-2 py-1.5 font-mono ${c.errors.some((e) => e.includes("phone")) || c.duplicate ? "text-crit" : ""}`}>
                     {c.phone ? formatPhoneDisplay(c.phone) : r.phone || "—"}
                   </td>
@@ -973,6 +991,7 @@ function ImportFlow({ onClose }: { onClose: () => void }) {
       {rows.length > IMPORT_PREVIEW && (
         <p className="-mt-2 mb-4 text-xs text-slate-550">Showing the first {IMPORT_PREVIEW} rows; every valid row is imported.</p>
       )}
+      <GenderGuessNote guesses={guesses} />
       {!mapping.customer_name && !mapping.last_name && (
         <p role="note" className="mb-3 text-sm text-warn">No name column was found. Pick it above, or import without names.</p>
       )}

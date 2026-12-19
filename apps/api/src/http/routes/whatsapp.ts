@@ -5,7 +5,9 @@ import {
   createWhatsAppContactInput,
   createWhatsAppTemplateInput,
   idParam,
+  joinName,
   listWhatsAppContactsQuery,
+  normalizeMadamIn,
   listWhatsAppInboundQuery,
   sendBatchHistoryQuery,
   parseTemplateLocation,
@@ -16,6 +18,7 @@ import {
   whatsAppCredentialsInput,
 } from "@dispatch/shared";
 import { prisma } from "../../prisma.js";
+import { genderForWrite, knownGuesses, pickedIfChanged } from "../../domain/genderGuess.js";
 import { whatsappConfig } from "../../config/whatsapp.js";
 import {
   clearWhatsAppCredentials,
@@ -33,7 +36,7 @@ import { mediaView } from "../../domain/whatsappMedia.js";
 import { ECOSYSTEM_LIMIT_CODE } from "../../domain/whatsappCooldown.js";
 import { formatFromFilename, parseWhatsAppContactUpload } from "../../domain/whatsappImport.js";
 import { exportWhatsAppContacts, saveWhatsAppImport } from "../../domain/whatsappContacts.js";
-import { pickedColumns } from "../importColumns.js";
+import { pickedColumns, pickedGenders } from "../importColumns.js";
 import { importFileProblem, importUpload, removeUpload } from "../importUpload.js";
 import {
   createWhatsAppSendBatch,
@@ -201,8 +204,12 @@ whatsappRouter.get(
 whatsappRouter.post(
   "/contacts",
   wrap(async (req, res) => {
-    const body = createWhatsAppContactInput.parse(req.body);
-    const contact = await prisma.whatsAppContact.create({ data: body });
+    const { gender, ...body } = createWhatsAppContactInput.parse(req.body);
+    const names = { firstName: normalizeMadamIn(body.firstName), lastName: normalizeMadamIn(body.lastName) };
+    const name = joinName(names.firstName, names.lastName);
+    const contact = await prisma.whatsAppContact.create({
+      data: { ...body, ...names, ...genderForWrite({ name, picked: pickedIfChanged(gender, null), known: await knownGuesses([name]) }) },
+    });
     res.status(201).json(contact);
   }),
 );
@@ -211,8 +218,24 @@ whatsappRouter.put(
   "/contacts/:id",
   wrap(async (req, res) => {
     const { id } = idParam.parse(req.params);
-    const body = updateWhatsAppContactInput.parse(req.body);
-    const contact = await prisma.whatsAppContact.update({ where: { id }, data: body });
+    const { gender, ...body } = updateWhatsAppContactInput.parse(req.body);
+    const saved = await prisma.whatsAppContact.findUnique({ where: { id }, select: { firstName: true, lastName: true, gender: true, genderSource: true, genderConfidence: true } });
+    if (!saved) throw notFound("WhatsApp contact");
+    const names = {
+      ...(body.firstName !== undefined ? { firstName: normalizeMadamIn(body.firstName) } : {}),
+      ...(body.lastName !== undefined ? { lastName: normalizeMadamIn(body.lastName) } : {}),
+    };
+    const after = { firstName: saved.firstName, lastName: saved.lastName, ...names };
+    const name = joinName(after.firstName, after.lastName);
+    const contact = await prisma.whatsAppContact.update({
+      where: { id },
+      data: {
+        ...body,
+        ...names,
+        // Only a gender that was changed counts as picked; a new name drops the guess made for the old one.
+        ...genderForWrite({ saved: { ...saved, name: joinName(saved.firstName, saved.lastName) }, name, picked: pickedIfChanged(gender, saved.gender), known: await knownGuesses([name]) }),
+      },
+    });
     res.json(contact);
   }),
 );
@@ -279,7 +302,9 @@ whatsappRouter.post(
     if (!req.file) throw badRequest("File required (multipart field 'file')");
     const file = req.file;
     let read;
+    let genders;
     try {
+      genders = pickedGenders(req.body);
       const format = formatFromFilename(file.originalname);
       if (!format) throw badRequest("Unsupported file type — upload a .csv or .xlsx file");
       // Only the first IMPORT_MAX_ROWS data rows are imported; `limit` counts the rest for the summary.
@@ -289,7 +314,7 @@ whatsappRouter.post(
       await removeUpload(file);
     }
     const { contacts, noPhone, limit, skipped } = read;
-    const counts = await saveWhatsAppImport(read);
+    const counts = await saveWhatsAppImport(read, genders);
     // created + updated + duplicates + alreadyArchived + failed = selectedRows. skipped = failed: rows without a usable
     // number; skippedRows says why, row by row (the first 200).
     res.json({ ...limit, ...counts, failed: noPhone, skipped: noPhone, total: contacts.length, skippedRows: skipped.slice(0, 200) });
@@ -501,6 +526,7 @@ whatsappRouter.post(
         firstName: r.firstName,
         lastName: r.lastName,
         businessName: r.businessName,
+        gender: r.gender,
         status: r.status,
       }));
     } else {
@@ -509,7 +535,7 @@ whatsappRouter.post(
       // triggers email logic.
       const rows = await prisma.contact.findMany({
         where: { id: { in: contactIds } },
-        select: { id: true, phone: true, firstName: true, lastName: true, businessName: true },
+        select: { id: true, phone: true, firstName: true, lastName: true, businessName: true, gender: true },
       });
       recipients = rows.map((r) => ({
         whatsappContactId: null,
@@ -517,6 +543,7 @@ whatsappRouter.post(
         firstName: r.firstName,
         lastName: r.lastName,
         businessName: r.businessName,
+        gender: r.gender,
       }));
     }
 

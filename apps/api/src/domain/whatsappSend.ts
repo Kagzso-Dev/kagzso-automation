@@ -4,7 +4,7 @@
 // tiny delay helper is duplicated here on purpose.
 
 import type { Prisma, WhatsAppTemplate } from "@prisma/client";
-import type { TemplateLocation } from "@dispatch/shared";
+import { greetingFor, normalizeMadam, type TemplateLocation } from "@dispatch/shared";
 import { logger } from "../logger.js";
 import { prisma } from "../prisma.js";
 import { whatsappConfig } from "../config/whatsapp.js";
@@ -28,6 +28,8 @@ export interface WhatsAppVarsInput {
   lastName?: string | null;
   businessName?: string | null;
   phone?: string | null;
+  /** For {{greeting}}: Sir / Mam, or neither when not known. */
+  gender?: string | null;
 }
 
 /** Greeting used for {{first_name}} when the recipient has no first name ("Hi there"). */
@@ -39,8 +41,8 @@ export const FIRST_NAME_FALLBACK = "there";
  * empty, so a template that uses it still skips that recipient.
  */
 export function buildWhatsAppVars(input: WhatsAppVarsInput): Record<string, string> {
-  const first = input.firstName ?? "";
-  const last = input.lastName ?? "";
+  const first = normalizeMadam(input.firstName ?? "");
+  const last = normalizeMadam(input.lastName ?? "");
   const full = [first, last].filter(Boolean).join(" ");
   return {
     first_name: first.trim() ? first : FIRST_NAME_FALLBACK,
@@ -51,12 +53,14 @@ export function buildWhatsAppVars(input: WhatsAppVarsInput): Record<string, stri
     customer_name: full,
     business_name: input.businessName ?? "",
     phone: input.phone ?? "",
+    // "Hi Priya Mam", "Hi Karthik Sir", "Hi Alex" (gender not known), "Hello" (no name): never empty.
+    greeting: greetingFor({ name: first || last, gender: input.gender }),
   };
 }
 
 const VAR_RE = /\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}/g;
 
-/** Logic-less {{name}} substitution for the stored preview body. */
+/** Logic-less {{name}} substitution for the stored preview body: the text Meta approved, word for word, as it is sent. */
 export function renderWhatsAppBody(body: string, vars: Record<string, string>): string {
   return body.replace(VAR_RE, (_m, name: string) =>
     Object.prototype.hasOwnProperty.call(vars, name) ? vars[name] : "",
@@ -96,6 +100,7 @@ export interface WhatsAppRecipient {
   firstName?: string | null;
   lastName?: string | null;
   businessName?: string | null;
+  gender?: string | null;
   /** WhatsAppContactStatus for a "whatsapp" recipient; omitted for "contacts". */
   status?: string | null;
 }

@@ -500,9 +500,13 @@ function TemplateEditor({
           + Add variable
         </button>
         <label className="label">Insert a field into the message</label>
+        <p className="text-xs text-slate-550">
+          <code>{"{{greeting}}"}</code> is “Hi Priya Mam”, “Hi Karthik Sir”, or “Hi Alex” when the gender is not known.
+        </p>
         <div className="mb-3 mt-1 flex flex-wrap gap-1">
           {[
             ...new Set([
+              "greeting",
               "first_name",
               "last_name",
               "email",

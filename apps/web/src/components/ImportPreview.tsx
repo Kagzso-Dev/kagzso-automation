@@ -1,8 +1,9 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { IMPORT_FIELDS, readImportRows, type ImportColumnField, type ImportColumns, type ImportKind, type ImportRow, type SkippedRow } from "@dispatch/shared";
+import { IMPORT_FIELDS, readImportRows, type AiCallContactGender, type ImportColumnField, type ImportColumns, type ImportGenders, type ImportKind, type ImportRow, type SkippedRow } from "@dispatch/shared";
 import { api } from "../lib/api";
 import { fullNumber } from "../lib/numberFormat";
+import { GenderGuessNote, ImportGenderCell, useGenderGuesses } from "./Gender";
 import { OverLimitNote } from "./ImportSummary";
 import { ErrorNote, Modal, Spinner } from "./ui";
 
@@ -26,6 +27,7 @@ const LABEL: Record<ImportColumnField, string> = {
   phone: "Phone",
   email: "Email",
   business_name: "Business name",
+  gender: "Gender",
   profile_url: "LinkedIn URL",
 };
 const SHOWN_ROWS = 300;
@@ -61,23 +63,25 @@ export interface ImportPreviewProps {
   file: File | null;
   title: string;
   onClose: () => void;
-  /** Import with these columns. The caller sends the same file with them (importForm). */
-  onConfirm: (file: File, columns: ImportColumns) => void;
+  /** Import with these columns and the genders changed by hand. The caller sends the same file with them (importForm). */
+  onConfirm: (file: File, columns: ImportColumns, genders: ImportGenders) => void;
   pending?: boolean;
   error?: unknown;
   /** Start with these columns (coming back from a later step). */
   initialColumns?: ImportColumns | null;
+  initialGenders?: ImportGenders | null;
   /** "Import" by default; "Next: filter" when another step follows. */
   confirmLabel?: string;
   /** More fields above the buttons (e.g. a template). */
   children?: ReactNode;
 }
 
-/** The file and the chosen columns as the importers read them. */
-export function importForm(file: File, columns: ImportColumns | null | undefined): FormData {
+/** The file, the chosen columns and the genders changed by hand (by contact: number, email or link) as the importers read them. */
+export function importForm(file: File, columns: ImportColumns | null | undefined, genders?: ImportGenders | null): FormData {
   const fd = new FormData();
   fd.append("file", file);
   if (columns) fd.append("columns", JSON.stringify(columns));
+  if (genders && Object.keys(genders).length) fd.append("genders", JSON.stringify(genders));
   return fd;
 }
 
@@ -91,7 +95,7 @@ export function ImportPreview(props: ImportPreviewProps) {
 
 const cellOf = (row: Record<string, string> | undefined, header: string | null) => (header && row?.[header]?.trim()) || "—";
 
-function PreviewBody({ kind, file, onClose, onConfirm, pending, error, initialColumns, confirmLabel = "Import", children }: ImportPreviewProps & { file: File }) {
+function PreviewBody({ kind, file, onClose, onConfirm, pending, error, initialColumns, initialGenders, confirmLabel = "Import", children }: ImportPreviewProps & { file: File }) {
   const [id] = useState(() => `${Date.now()}-${Math.random()}`);
   const preview = useQuery({
     queryKey: ["import-preview", kind, id],
@@ -108,6 +112,14 @@ function PreviewBody({ kind, file, onClose, onConfirm, pending, error, initialCo
   const keys = useMemo(() => [...new Set(rows.flatMap((r) => (r.key ? [r.key] : [])))], [rows]);
   const saved = useSavedRowNotes(kind, keys, CHECKED.includes(kind));
   const [onlySkipped, setOnlySkipped] = useState(false);
+  const hasGender = IMPORT_FIELDS[kind].fields.includes("gender");
+  const [genders, setGenders] = useState<Record<string, AiCallContactGender>>(initialGenders ?? {});
+  // Guessed for the rows shown; the others are guessed after the import, in the background.
+  const toGuess = useMemo(
+    () => (hasGender ? rows.filter((r) => !r.skip && r.name && r.gender === "unspecified").slice(0, SHOWN_ROWS).map((r) => r.name) : []),
+    [hasGender, rows],
+  );
+  const guesses = useGenderGuesses(toGuess);
 
   if (preview.isLoading) {
     return (
@@ -203,6 +215,7 @@ function PreviewBody({ kind, file, onClose, onConfirm, pending, error, initialCo
               <th className="px-2 py-2">Name</th>
               <th className="px-2 py-2">{LABEL[key]}</th>
               {kind === "email" && <th className="px-2 py-2">Phone</th>}
+              {hasGender && <th className="px-2 py-2">Gender</th>}
               <th className="px-2 py-2">Result</th>
             </tr>
           </thead>
@@ -215,6 +228,22 @@ function PreviewBody({ kind, file, onClose, onConfirm, pending, error, initialCo
                   <td className="px-2 py-1.5">{r.name || "—"}</td>
                   <td className={`px-2 py-1.5 font-mono ${key === "phone" && r.phone ? "whitespace-nowrap" : "break-all"}`}>{keyText(r)}</td>
                   {kind === "email" && <td className="whitespace-nowrap px-2 py-1.5 font-mono">{r.phone ? `+${r.phone}` : "—"}</td>}
+                  {hasGender && (
+                    <td className="px-2 py-1.5">
+                      {why || !r.key ? (
+                        "—"
+                      ) : (
+                        <ImportGenderCell
+                          name={r.name}
+                          given={r.gender}
+                          picked={genders[r.key]}
+                          guesses={guesses}
+                          disabled={pending}
+                          onPick={(g) => setGenders((all) => ({ ...all, [r.key!]: g }))}
+                        />
+                      )}
+                    </td>
+                  )}
                   <td className={`px-2 py-1.5 ${why ? "text-crit" : "text-slate-550"}`}>{why ? `Skipped: ${why}` : note(r) || "Will be imported"}</td>
                 </tr>
               );
@@ -223,13 +252,14 @@ function PreviewBody({ kind, file, onClose, onConfirm, pending, error, initialCo
         </table>
       </div>
       {list.length > SHOWN_ROWS && <p className="mb-3 text-xs text-slate-550">Showing the first {SHOWN_ROWS} rows; all rows are counted above.</p>}
+      {hasGender && <GenderGuessNote guesses={guesses} />}
       {children}
       {error ? <ErrorNote error={error} /> : null}
       <div className="mt-4 flex justify-end gap-2">
         <button type="button" className="btn-ghost" onClick={onClose}>
           Cancel
         </button>
-        <button type="button" className="btn-primary" disabled={!columns[key] || taken === 0 || pending} onClick={() => onConfirm(file, columns)}>
+        <button type="button" className="btn-primary" disabled={!columns[key] || taken === 0 || pending} onClick={() => onConfirm(file, columns, genders)}>
           {pending ? "Working…" : `${confirmLabel} ${plural(taken, "row")}`}
         </button>
       </div>

@@ -90,6 +90,9 @@ export interface AssistantContact {
   lastName: string | null;
   company: string | null;
   role: string | null;
+  gender?: string | null;
+  genderSource?: string | null;
+  genderConfidence?: number | null;
   notes: string | null;
   source: string;
   templateId: string | null;

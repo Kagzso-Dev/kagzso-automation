@@ -97,10 +97,10 @@ export type DqTableRow = Pick<
   | "review"
 >;
 
-/** An extra column (import filter step): its header and its whole cell, placed after Business or after Score. */
+/** An extra column (import filter step): its header and its whole cell, placed after Name, Business or Score. */
 export interface DqExtraColumn<R> {
   header: string;
-  after: "business" | "score";
+  after: "name" | "business" | "score";
   cell: (r: R) => ReactNode;
 }
 
@@ -142,6 +142,7 @@ export function DqRecordTable<R extends DqTableRow>({
   /** Extra classes for the row. */
   rowClassName?: (r: R) => string | undefined;
 }) {
+  const afterName = extraColumns.filter((c) => c.after === "name");
   const afterBusiness = extraColumns.filter((c) => c.after === "business");
   const afterScore = extraColumns.filter((c) => c.after === "score");
   return (
@@ -150,6 +151,7 @@ export function DqRecordTable<R extends DqTableRow>({
         <input key="all" type="checkbox" aria-label={selectAllLabel} disabled={!anyPickable} checked={allPicked} onChange={(e) => onPickAll(e.target.checked)} />,
         "Row",
         "Name",
+        ...afterName.map((c) => c.header),
         "Phone",
         "Business",
         ...afterBusiness.map((c) => c.header),
@@ -169,6 +171,9 @@ export function DqRecordTable<R extends DqTableRow>({
             </td>
             <td className="px-4 py-3 font-mono text-xs">{r.rowIndex + 2}</td>
             <td className="px-4 py-3">{r.name ?? <span className="text-slate-550">—</span>}</td>
+            {afterName.map((c) => (
+              <Fragment key={c.header}>{c.cell(r)}</Fragment>
+            ))}
             <td className="px-4 py-3 font-mono text-xs">{r.phone ?? r.phoneRaw ?? "—"}</td>
             <td className="px-4 py-3">
               {r.businessName ?? <span className="text-slate-550">—</span>}

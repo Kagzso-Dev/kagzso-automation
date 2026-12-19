@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { aiCallGreetingDelay, isContactGender, normalizeContactGender, normalizePhoneE164, shortenedBySpreadsheet, type AiCallContactGender } from "./aiCalls.js";
-import { BUSINESS_HEADINGS, cleanName, detectNameColumns, EMAIL_HEADINGS, findHeading, PHONE_HEADINGS } from "./contactFields.js";
+import { BUSINESS_HEADINGS, cleanName, detectNameColumns, EMAIL_HEADINGS, findHeading, GENDER_HEADINGS, PHONE_HEADINGS } from "./contactFields.js";
 import { aiCallLanguage, DEFAULT_AI_CALL_LANGUAGE, type AiCallLanguage } from "./aiCallLanguages.js";
 
 /* ------------------------------------------------------------------ AI Call Customers (isolated) */
@@ -85,7 +85,7 @@ export type AiCallCustomerColumnMapping = Record<AiCallCustomerField, string | n
 const CUSTOMER_HEADINGS: [Exclude<AiCallCustomerField, "customer_name">, readonly string[]][] = [
   ["phone", PHONE_HEADINGS],
   ["business_name", BUSINESS_HEADINGS],
-  ["gender", ["gender", "sex"]],
+  ["gender", GENDER_HEADINGS],
   ["follow_up_detail", ["follow up detail", "follow up details", "follow up", "notes", "note", "remarks", "details"]],
   ["email", EMAIL_HEADINGS],
   ["whatsapp_opt_in", ["whatsapp opt in", "whatsapp", "opt in"]],
@@ -141,7 +141,7 @@ export interface AiCallCustomerRowCheck {
 
 /**
  * Validate one customer row. Errors: missing / invalid phone, a gender value
- * that is missing or not recognised is saved as Not specified (a warning, never an error), invalid email.
+ * that is missing or not recognised is guessed from the name (a warning, never an error), invalid email.
  */
 export function checkAiCallCustomerRow(row: AiCallCustomerRowInput, defaultCountryCode = "91"): AiCallCustomerRowCheck {
   const errors: string[] = [];
@@ -151,12 +151,12 @@ export function checkAiCallCustomerRow(row: AiCallCustomerRowInput, defaultCount
   if (!rawPhone) errors.push("Missing phone");
   else if (!phone) errors.push(shortenedBySpreadsheet(rawPhone) ? "Invalid phone (shortened by Excel: save the column as text)" : "Invalid phone");
 
-  // Male, Female or Not specified: a missing or unrecognised gender is saved as Not specified, never guessed as Male
-  // (never an error). Not specified = no sir / madam on an AI Agent's call.
+  // Male, Female or Not specified: a missing or unrecognised gender is never an error and never a default. The API
+  // guesses it from the name (domain/genderGuess.ts); not known = no Sir / Mam.
   const rawGender = String(row.gender ?? "").trim();
   const gender = normalizeContactGender(rawGender);
   if (!isContactGender(rawGender)) {
-    warnings.push(rawGender ? `Gender "${rawGender.slice(0, 20)}" — saved as Not specified` : "No gender — saved as Not specified");
+    warnings.push(rawGender ? `Gender "${rawGender.slice(0, 20)}" not recognised — guessed from the name` : "No gender — guessed from the name");
   }
 
   const rawEmail = String(row.email ?? "").trim().toLowerCase();
@@ -375,6 +375,8 @@ export const importAiCallCustomersInput = z.object({
       z.object({
         customerName: z.string().max(200).optional().nullable(),
         gender: z.string().max(40).optional().nullable(),
+        /** Picked by a person in the preview ("Not specified" included): saved as manual, never guessed. */
+        genderEdited: z.boolean().optional(),
         phone: z.string().max(60).optional().nullable(),
         businessName: z.string().max(300).optional().nullable(),
         followUpDetail: z.string().max(2000).optional().nullable(),

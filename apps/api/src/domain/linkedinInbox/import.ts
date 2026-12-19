@@ -23,6 +23,8 @@ export interface ParsedLinkedInContact {
   email?: string;
   company?: string;
   position?: string;
+  /** From the file's gender column; absent = none given. */
+  gender?: "male" | "female";
   connectedOn?: string;
   connectionStatus?: ConnectionStatus;
 }
@@ -130,6 +132,7 @@ export function tableToContacts(table: LinkedInTable, format: LinkedInImportForm
     const c: ParsedLinkedInContact = { profileUrl: r.profileUrl! };
     if (r.firstName) c.firstName = r.firstName;
     if (r.lastName) c.lastName = r.lastName;
+    if (r.gender !== "unspecified") c.gender = r.gender;
     if (rec.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rec.email)) c.email = rec.email.slice(0, 255);
     if (rec.company) c.company = rec.company.slice(0, 255);
     if (rec.position) c.position = rec.position.slice(0, 255);

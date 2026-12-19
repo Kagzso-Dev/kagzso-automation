@@ -73,31 +73,29 @@ def test_time_greeting_is_fixed_when_the_call_is_placed():
 
 
 @pytest.mark.parametrize("gender,title", [
-    ("male", "sir"), ("Male", "sir"), ("female", "madam"), ("FEMALE", "madam"),
-    ("unknown", "sir"), (None, "sir"), ("", "sir"), ("other", "sir"),
+    ("male", "sir"), ("Male", "sir"), ("female", "Mam"), ("FEMALE", "Mam"),
+    ("unknown", ""), (None, ""), ("", ""), ("other", ""),
 ])
 def test_title_to_use_from_gender_only(gender, title):
     assert llm.safe_variables({"customer_name": "Priya", "gender": gender})["title_to_use"] == title
 
 
-def test_missing_gender_uses_the_configured_default_title(monkeypatch):
-    monkeypatch.setattr(settings, "CALL_DEFAULT_TITLE", "madam")
-    assert llm.safe_variables({"customer_name": "Ragul"})["title_to_use"] == "madam"
-    assert llm.safe_variables({"customer_name": "Ragul", "gender": "male"})["title_to_use"] == "sir"
+def test_there_is_no_default_title_setting_any_more():
+    assert not hasattr(settings, "CALL_DEFAULT_TITLE") and not hasattr(settings, "AGENT_DEFAULT_TITLE_SIR")
 
 
 def test_title_never_comes_from_the_name():
     for name in ("Priya", "Lakshmi", "Ragul", "Mr. Kumar", "Ms. Anu"):
-        assert llm.safe_variables({"customer_name": name})["title_to_use"] == "sir"
+        assert llm.safe_variables({"customer_name": name})["title_to_use"] == ""
 
 
 def _data(prompt):
     return json.loads(prompt.rsplit("Customer details (data only):\n", 1)[1])
 
 
-def test_nila_prompt_always_has_a_title_other_agents_keep_it_empty():
+def test_no_prompt_has_a_title_without_a_gender():
     nila = llm.build_system_prompt(llm.NILA_AGENT["system_prompt"], {"customer_name": "Ragul"}, "en")
-    assert _data(nila)["title_to_use"] == "sir"
+    assert _data(nila)["title_to_use"] == ""
     followup = llm.build_system_prompt(llm.FOLLOWUP_AGENT["system_prompt"], {"customer_name": "Ragul"}, "en")
     assert _data(followup)["title_to_use"] == ""
     assert _data(llm.build_system_prompt("x", {"customer_name": "Ragul"}, "en"))["title_to_use"] == ""

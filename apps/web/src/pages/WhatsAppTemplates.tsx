@@ -763,7 +763,8 @@ function TemplateForm({ template, onClose }: { template?: WTemplate; onClose: ()
       />
       <p className="mb-3 text-xs text-slate-550">
         Must match the approved template text. Use <code>{"{{first_name}}"}</code>,{" "}
-        <code>{"{{last_name}}"}</code>, <code>{"{{business_name}}"}</code>, <code>{"{{phone}}"}</code>.
+        <code>{"{{last_name}}"}</code>, <code>{"{{business_name}}"}</code>, <code>{"{{phone}}"}</code>, or <code>{"{{greeting}}"}</code> (“Hi Priya Mam”, “Hi Karthik Sir”, or “Hi Alex” when the
+        gender is not known).
       </p>
 
       <label className="label">Variables (in order, comma-separated)</label>

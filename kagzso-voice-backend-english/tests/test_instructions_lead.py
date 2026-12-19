@@ -38,7 +38,7 @@ REMOVED = {
     "screening business rule": "Never ask the customer for a missing company name or business type",
     "priority order": "this order decides",
     "persona pace / length": "Pace: steady and unhurried",
-    "persona title frequency": "Add sir or madam now and then",
+    "persona title frequency": "Add sir or Mam now and then",
     "language register": "Avoid formal, bookish or literary",
     "language mix style": "code-mixed with English the way people actually talk",
 }

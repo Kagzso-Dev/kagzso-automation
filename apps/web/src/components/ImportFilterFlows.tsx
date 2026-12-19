@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AI_CALL_LANGUAGE_NAMES, type AiCallLanguage, type ImportColumns } from "@dispatch/shared";
+import { AI_CALL_LANGUAGE_NAMES, normalizeContactGender, readImportRows, type AiCallContactGender, type AiCallLanguage, type ImportColumns, type ImportGenders } from "@dispatch/shared";
 import { api } from "../lib/api";
 import { withLanguage } from "../lib/aiCallLanguage";
 import type { ImportSummary, LanguageImportSummary } from "../lib/aiCallCustomers";
@@ -17,6 +17,7 @@ import {
 import { useDraftAiScoring } from "../lib/importFilterAi";
 import { fullNumber } from "../lib/numberFormat";
 import { saveUploadHistory } from "../lib/uploadHistory";
+import { GenderGuessNote, ImportGenderCell, useGenderGuesses } from "./Gender";
 import { ImportCountsSummary } from "./ImportSummary";
 import { ImportFilterStep } from "./ImportFilterStep";
 import { importForm } from "./ImportPreview";
@@ -103,6 +104,9 @@ interface WhatsAppImportResult {
 interface WhatsAppFilterProps {
   /** The columns picked in the preview; none = found from the headings. */
   columns?: ImportColumns | null;
+  /** Genders changed by hand, by number (kept by the page while going back and forth). */
+  genders?: ImportGenders;
+  onGenders?: (g: ImportGenders) => void;
   onClose: () => void;
   onBack: () => void;
   /** Back to the preview's column choice. */
@@ -129,7 +133,7 @@ interface WhatsAppDone {
   historyWarning: string | null;
 }
 
-function WhatsAppFlow({ file, columns, onClose, onBack, onChangeColumns }: WhatsAppFilterProps & { file: File }) {
+function WhatsAppFlow({ file, columns, genders = {}, onGenders, onClose, onBack, onChangeColumns }: WhatsAppFilterProps & { file: File }) {
   const qc = useQueryClient();
   const [draftId] = useState(newDraftId);
   const preview = useQuery({
@@ -154,12 +158,18 @@ function WhatsAppFlow({ file, columns, onClose, onBack, onChangeColumns }: Whats
     () => (preview.data?.extraColumns ? draftFacets(preview.data.headers, preview.data.rows, preview.data.extraColumns) : undefined),
     [preview.data],
   );
+  // The rows as the importer reads them: the name and gender per row, for the guess.
+  const read = useMemo(() => {
+    const used = columns ?? preview.data?.columns;
+    return preview.data && used ? readImportRows("whatsapp", preview.data.rows, used, null) : [];
+  }, [preview.data, columns]);
+  const guesses = useGenderGuesses(useMemo(() => read.filter((r) => r.name && r.gender === "unspecified").map((r) => r.name), [read]));
   const [done, setDone] = useState<WhatsAppDone | null>(null);
   const doImport = useMutation({
     mutationFn: async (sel: ImportSelection): Promise<WhatsAppDone> => {
       const p = preview.data!;
       const csv = rowsToCsv(p.headers, sel.rowIndexes.map((i) => p.rows[i]!));
-      const fd = importForm(new File([csv], selectedFileName(p.filename), { type: "text/csv" }), columns ?? p.columns);
+      const fd = importForm(new File([csv], selectedFileName(p.filename), { type: "text/csv" }), columns ?? p.columns, genders);
       const result = await api<WhatsAppImportResult>("/api/whatsapp/contacts/import", { method: "POST", body: fd, notify: false });
 
       // Every row read is counted once: excluded (already used) → no WhatsApp number → filtered out → sent.
@@ -253,6 +263,19 @@ function WhatsAppFlow({ file, columns, onClose, onBack, onChangeColumns }: Whats
       onBack={onBack}
       onChangeColumns={onChangeColumns}
       onImport={(sel) => doImport.mutate(sel)}
+      genderCell={
+        read.length && onGenders
+          ? (i) => {
+              const r = read[i];
+              return r?.key ? (
+                <ImportGenderCell name={r.name} given={r.gender} picked={genders[r.key]} guesses={guesses} disabled={doImport.isPending} onPick={(g) => onGenders({ ...genders, [r.key!]: g })} />
+              ) : (
+                "—"
+              );
+            }
+          : undefined
+      }
+      beforeImport={<GenderGuessNote guesses={guesses} />}
     />
   );
 }
@@ -268,7 +291,13 @@ export interface VoicecallImportRow {
   followUpDetail: string;
   email: string;
   whatsappOptIn: boolean;
+  /** The gender was changed by hand in the preview. */
+  genderEdited?: boolean;
 }
+
+/** The row as it is sent: a gender changed by hand replaces the file's and is never guessed again. */
+export const withPickedGender = <T extends { gender?: string | null }>(row: T, picked: AiCallContactGender | undefined): T & { genderEdited?: boolean } =>
+  picked === undefined ? row : { ...row, gender: picked, genderEdited: true };
 
 export interface VoicecallImportFilterProps {
   filename: string;
@@ -276,6 +305,9 @@ export interface VoicecallImportFilterProps {
   headers: string[];
   rawRows: Record<string, string>[];
   rows: VoicecallImportRow[];
+  /** Genders changed by hand, by row. */
+  genders: Record<number, AiCallContactGender>;
+  onGender: (rowIndex: number, g: AiCallContactGender) => void;
   /** The page's own row check, per row (rows with errors or a repeated number are not sent today). */
   checks: { errors: string[]; duplicate: boolean }[];
   totalRows: number;
@@ -319,6 +351,8 @@ export function VoicecallImportFilter({
   headers,
   rawRows,
   rows,
+  genders,
+  onGender,
   checks,
   totalRows,
   maxRows,
@@ -356,10 +390,11 @@ export function VoicecallImportFilter({
     () => (check.data?.extraColumns ? draftFacets(headers, rawRows, check.data.extraColumns) : undefined),
     [check.data, headers, rawRows],
   );
+  const guesses = useGenderGuesses(useMemo(() => rows.filter((r, i) => r.customerName && !rowProblem(checks[i]) && normalizeContactGender(r.gender) === "unspecified").map((r) => r.customerName), [rows, checks]));
   const [done, setDone] = useState<VoicecallDone | null>(null);
   const doImport = useMutation({
     mutationFn: async (sel: ImportSelection): Promise<VoicecallDone> => {
-      const chosen = sel.rowIndexes.map((i) => rows[i]!);
+      const chosen = sel.rowIndexes.map((i) => withPickedGender(rows[i]!, genders[i]));
       let one: ImportSummary | undefined;
       let many: LanguageImportSummary[] | undefined;
       if (also.length === 0) {
@@ -498,7 +533,15 @@ export function VoicecallImportFilter({
       onBack={onBack}
       onImport={(sel) => doImport.mutate(sel)}
       onChangeColumns={onChangeColumns}
-      beforeImport={beforeImport}
+      genderCell={(i) =>
+        rows[i] ? <ImportGenderCell name={rows[i]!.customerName} given={rows[i]!.gender} picked={genders[i]} guesses={guesses} disabled={doImport.isPending} onPick={(g) => onGender(i, g)} /> : null
+      }
+      beforeImport={
+        <>
+          <GenderGuessNote guesses={guesses} />
+          {beforeImport}
+        </>
+      }
     />
   );
 }

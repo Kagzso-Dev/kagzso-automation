@@ -31,7 +31,6 @@ import { aiCallsConfig } from "../config/aiCalls.js";
 import { getNoAnswerRetry, type NoAnswerRetry } from "./aiCallNoAnswerRetry.js";
 import { callsCountedTowardDailyCap } from "./aiCalls.js";
 import { syncCustomerFromLog } from "./aiCallCustomerSync.js";
-import { flowHasIdentityOpening } from "./aiAgents.js";
 import { DeferJobError } from "../queue/engine.js";
 import {
   checkBeforeItem,
@@ -78,7 +77,7 @@ async function notCalledCustomers(channel: string, retry: NoAnswerRetry) {
     where: { deletedAt: null, archivedAt: null, language: languageOf(channel), doNotCall: false, ...pendingStageWhere(retry) },
     orderBy: { createdAt: "asc" },
     take: 5000,
-    select: { id: true, customerName: true, gender: true, followUpDetail: true, phone: true, stage: true, lastAttemptAt: true },
+    select: { id: true, customerName: true, gender: true, genderSource: true, followUpDetail: true, phone: true, stage: true, lastAttemptAt: true },
   });
 }
 
@@ -215,7 +214,8 @@ export const callScheduleAdapter: ScheduleChannelAdapter = {
     const cutByLimit = pending.length > cap.n;
     if (picked.length === 0) return endRunNow(run.id, "nothing_to_do", "No customers waiting to be called");
 
-    const rows = picked.map((c) => ({ customerName: c.customerName, gender: c.gender, followUpDetail: c.followUpDetail, phone: c.phone }));
+    // genderEdited: the saved gender is final ("Not specified" too); only one nobody looked at yet is guessed.
+    const rows = picked.map((c) => ({ customerName: c.customerName, gender: c.gender, genderEdited: c.genderSource != null, followUpDetail: c.followUpDetail, phone: c.phone }));
     const body = startAiCallsInput.parse({
       rows,
       mode: "all",
@@ -224,10 +224,6 @@ export const callScheduleAdapter: ScheduleChannelAdapter = {
       flowId: cfg.templateId,
       language,
     });
-    // Same as the Voicecall Contact "Call" button: an AI Agent with the identity opening calls "Not specified" as unknown.
-    const neutral = (await flowHasIdentityOpening(cfg.templateId))
-      ? new Set(rows.flatMap((r, i) => (r.gender === "unspecified" ? [i] : [])))
-      : undefined;
     // Loaded when used: the route module pulls in the whole AI call stack.
     const { planAndStartAiCallRun } = await import("../http/routes/aiCalls.js");
     let out: { status: number; json: Record<string, unknown> };
@@ -236,7 +232,6 @@ export const callScheduleAdapter: ScheduleChannelAdapter = {
         body,
         { id: `${SCHEDULE_CREATOR}${run.id}`, email: cfg.savedBy ?? "scheduled sending" },
         picked.map((c) => c.id),
-        neutral?.size ? { neutralGenderRows: neutral } : undefined,
       );
     } catch (err) {
       // Another run calling, voice backend unreachable, language switched off, …: nothing was created.

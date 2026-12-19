@@ -1,4 +1,5 @@
 import type { Contact } from "@prisma/client";
+import { greetingFor, titleFor } from "@dispatch/shared";
 import type { RenderVars } from "../render/render.js";
 
 /** Flattens a contact + optional event payload into template variables. */
@@ -12,6 +13,9 @@ export function buildVars(contact: Contact, payload?: Record<string, unknown>): 
     phone: contact.phone ?? "",
     business_name: contact.businessName ?? "",
     status: contact.status,
+    // "Hi Priya Mam", "Hi Karthik Sir", "Hi Alex" (gender not known), "Hello" (no name); {{title}} = Sir / Mam / nothing.
+    greeting: greetingFor({ name: contact.firstName || contact.lastName, gender: contact.gender }),
+    title: titleFor(contact.gender),
   };
   for (const [k, v] of Object.entries(custom)) {
     if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") vars[k] = v;

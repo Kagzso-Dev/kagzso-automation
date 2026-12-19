@@ -22,7 +22,7 @@ import { agentReplySpeedInput } from "./aiCallVoiceTuning.js";
 export const AI_AGENT_MODES = ["guided", "autonomous"] as const;
 export type AiAgentMode = (typeof AI_AGENT_MODES)[number];
 
-/** Contact gender. "unspecified" = a neutral greeting (no sir / madam); never guessed from the name. */
+/** Contact gender. "unspecified" = guessed from the contact's name when the call is placed, else a greeting without Sir / Mam. */
 export const AI_AGENT_GENDERS = ["male", "female", "unspecified"] as const;
 export type AiAgentGender = (typeof AI_AGENT_GENDERS)[number];
 export const AI_AGENT_GENDER_LABELS: Record<AiAgentGender, string> = { male: "Male", female: "Female", unspecified: "Not specified" };
@@ -47,7 +47,7 @@ export const AI_AGENT_DEFAULTS = {
   executiveName: "Thaara",
   companyName: "Kagzso Technology Services",
   personality: "professional" as AiAgentPersonality,
-  contactGender: "male" as AiAgentGender,
+  contactGender: "unspecified" as AiAgentGender,
   /** Target call length: the agent is told to wrap up after it (never cutting the customer off). */
   targetDurationSec: 60,
   /** Hard stop: the Plivo / Twilio time limit of every call this agent places. */
@@ -61,7 +61,7 @@ const MAX_DURATION_RULE = `Enter whole seconds from ${AI_AGENT_DURATION_LIMITS.m
 
 /**
  * The AI's own voice (Settings → AI Voice, autonomous agents). It has nothing to do with the contact's gender:
- * the customer is addressed by contactGender (sir / madam) whatever voice speaks. Only voices the language's voice
+ * the customer is addressed by contactGender (Sir / Mam) whatever voice speaks. Only voices the language's voice
  * backend offers WITH a gender (GET /api/flows/builtin → voices, app/core/voices.py) can be picked; the API stores
  * the backend's own id, name and gender, never one typed in the browser.
  */
@@ -351,7 +351,7 @@ export const aiAgentInput = z
     replySpeed: agentReplySpeedInput.nullable().default(null),
     /**
      * Autonomous, in a language with an identity opening (AI_AGENT_IDENTITY_OPENINGS: Tamil): the call opens with that
-     * one fixed line, word for word (time of day, sir / madam, the agent, the company, "am I speaking with <name>?").
+     * one fixed line, word for word (time of day, Sir / Mam, the agent, the company, "am I speaking with <name>?").
      * Absent / false = the opening as before. Only this agent changes, and only once it is published again.
      */
     identityOpening: z.boolean().optional(),
@@ -538,8 +538,8 @@ export function knowledgeTextIssues(text: string, { policy = true }: { policy?: 
 
 /* ------------------------------------------------------------------ spoken openings per language */
 // greeting: required by the flow schema but never spoken: an autonomous agent's LLM opens the call in its own words
-// (autonomous.natural_lines). {agent} / {company} are filled in when the agent is compiled, {{title}} (sir / madam
-// from a GIVEN gender, empty when not specified) when the call is placed.
+// (autonomous.natural_lines). {agent} / {company} are filled in when the agent is compiled, {{title}} (Sir / Mam
+// from the contact's gender, empty when not known) when the call is placed.
 // Only the standard languages have lines: an agent can't be compiled for another language (never translated).
 // dnc: the do-not-call line, spoken word for word when the backend detects a do-not-call request (autonomous
 // agents always enforce it), in the call's language. Hindi lines avoid gendered verbs (रहा / रही): the executive
@@ -575,8 +575,7 @@ export const AI_AGENT_OPENINGS: Partial<Record<AiCallLanguage, AiAgentOpening>> 
  * The identity opening an agent can switch on (identityOpening), per language: spoken word for word as the call's
  * first line (the flow's greeting, with autonomous.fixed_greeting). {agent} / {company} are filled in when the agent
  * is compiled; when the call is placed the voice backend fills {{time_greeting}} (Good morning / afternoon / evening,
- * India time), {{title_to_use}} (sir / madam from a GIVEN gender, sir when it is not specified: never guessed from the
- * name) and {{customer_name}}. A contact without a name gets the line without its last sentence (the question).
+ * India time), {{title_to_use}} (Sir / Mam from the contact's gender; not known: no title) and {{customer_name}}. A contact without a name gets the line without its last sentence (the question).
  * Tamil: the user's own wording (2026-11-27).
  */
 export const AI_AGENT_IDENTITY_PARTS: Partial<Record<AiCallLanguage, Record<AiAgentIdentityTextKey, string>>> = {

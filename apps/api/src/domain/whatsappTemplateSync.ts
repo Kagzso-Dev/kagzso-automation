@@ -14,6 +14,7 @@ import {
   buildMetaTemplatePayload,
   createWhatsAppTemplateInput,
   dispatchRowForCreated,
+  normalizeMadamDeep,
   planMetaImport,
   planMetaUpdate,
   type CreateMetaTemplateInput,
@@ -219,6 +220,8 @@ export async function createTemplateInMeta(
     handle = await uploadTemplateExample({ data: file.data, mimeType: v.mimeType, filename: v.filename });
   }
 
+  // "Madam" in any spelling goes to Meta as "Mam": an approved template's text can't be changed when it is sent.
+  input = normalizeMadamDeep(input);
   const meta = await createMessageTemplate(buildMetaTemplatePayload(input, handle));
   const row = await prisma.whatsAppTemplate.create({ data: createWhatsAppTemplateInput.parse(dispatchRowForCreated(input)) });
   if (media && file) await setTemplateHeaderMedia(row.id, file, actorEmail);

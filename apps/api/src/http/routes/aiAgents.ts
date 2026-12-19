@@ -521,12 +521,8 @@ aiAgentsRouter.post(
       language,
       dryRun: body.dryRun,
     });
-    const out = await planAndStartAiCallRun(
-      start,
-      req.user!,
-      undefined,
-      gender === "unspecified" ? { neutralGenderRows: new Set([0]) } : undefined,
-    );
+    // Not specified: guessed from the name, else "unknown" (a greeting without Sir / Mam).
+    const out = await planAndStartAiCallRun(start, req.user!);
     res.status(out.status).json(out.json);
   }),
 );

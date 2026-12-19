@@ -112,7 +112,7 @@ def test_the_customer_is_addressed_by_the_contact_gender_whatever_the_voice(clie
     flow = {**_flow("ta", monkeypatch), "voice_id": voice}
     systems = _capture_systems(fakes)
     _talk(client, auth, fakes, flow, contact, flow_id=f"agent_{contact}_{voice}")
-    title, other = ("sir", "madam") if contact == "male" else ("madam", "sir")  # llm_service: male → sir, female → madam
+    title, other = ("sir", "Mam") if contact == "male" else ("Mam", "sir")  # llm_service: male → sir, female → Mam
     # The agent greets in its own words (natural_lines): every reply is told how to address the customer, by the
     # contact's gender - never by the voice's.
     assert systems

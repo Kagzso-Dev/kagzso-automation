@@ -3,7 +3,9 @@ import { randomUUID } from "node:crypto";
 import multer from "multer";
 import {
   createTemplateInput,
+  greetingFor,
   idParam,
+  normalizeMadamDeep,
   previewTemplateInput,
   sendTestInput,
   updateTemplateInput,
@@ -40,6 +42,9 @@ function deriveHtmlBody<T extends { bodyText?: string; signature?: string; htmlB
   }
   return body;
 }
+
+/** A preview or test has no contact: {{greeting}} is made from the sample name, unless a greeting was typed. */
+const withGreeting = (v: Record<string, string | number | boolean>) => ({ greeting: greetingFor({ name: String(v.first_name ?? v.full_name ?? "") }), ...v });
 
 /**
  * `images` / `videos` are nullable JSON columns, and Prisma won't accept a bare
@@ -107,7 +112,7 @@ templatesRouter.post(
   "/",
   requireRole("ADMIN"), // editors: view only
   wrap(async (req, res) => {
-    const parsed = deriveHtmlBody(createTemplateInput.parse(req.body));
+    const parsed = deriveHtmlBody(normalizeMadamDeep(createTemplateInput.parse(req.body)));
     // superRefine guarantees bodyText or htmlBody; deriveHtmlBody fills htmlBody
     // from bodyText, so at this point it is always set.
     const htmlBody = parsed.htmlBody!;
@@ -139,7 +144,7 @@ templatesRouter.put(
   requireRole("ADMIN"), // editors: view only
   wrap(async (req, res) => {
     const { id } = idParam.parse(req.params);
-    const body = deriveHtmlBody(updateTemplateInput.parse(req.body));
+    const body = deriveHtmlBody(normalizeMadamDeep(updateTemplateInput.parse(req.body)));
     res.json(
       await prisma.template.update({
         where: { id },
@@ -174,7 +179,7 @@ templatesRouter.post(
         htmlBody: tpl.htmlBody,
         textBody: tpl.textBody,
         declaredVariables: declared,
-        vars: variables,
+        vars: withGreeting(variables),
         unsubscribeUrl: `${env.PUBLIC_API_URL}/api/unsubscribe/preview`,
         kind: tpl.kind,
         links: tpl.links as RenderInput["links"],
@@ -206,7 +211,7 @@ templatesRouter.post(
       htmlBody: tpl.htmlBody,
       textBody: tpl.textBody,
       declaredVariables: declared,
-      vars: variables,
+      vars: withGreeting(variables),
       emailLogId: fakeLogId,
       unsubscribeUrl: `${env.PUBLIC_API_URL}/api/unsubscribe/preview`,
       kind: tpl.kind,

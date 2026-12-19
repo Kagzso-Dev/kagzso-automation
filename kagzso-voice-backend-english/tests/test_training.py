@@ -73,11 +73,11 @@ def test_persona_and_tone_compile_into_the_expected_text():
         "- Role: Nila, a calm AI assistant from Kexo",
         "- Manner: friendly but professional, warm and friendly, calm, very polite.",
         "- Pace: steady and unhurried. Sentences: short.",
-        "- Add sir or madam now and then, only as given by title_to_use.",
+        "- Add sir or Mam now and then, only as given by title_to_use.",
         "- Avoid: slang, exaggeration, pushiness.",
     ]
     mixed = tr.persona_lines({**payload()["persona"], "english_mix": "light", "title_use": "never"}, mixed=True)
-    assert "- Do not add sir or madam to your replies." in mixed
+    assert "- Do not add sir or Mam to your replies." in mixed
     assert "- English mix: keep only very common English words in English." in mixed
 
 

@@ -20,6 +20,8 @@ export interface ParsedContact {
   lastName?: string;
   phone?: string;
   businessName?: string;
+  /** From the file's gender column; absent = none given. */
+  gender?: "male" | "female";
   customFields: Record<string, string>;
 }
 
@@ -61,7 +63,8 @@ export function readContactRows(
   headers: string[] = headersOf(rows),
 ): { contacts: ParsedContact[]; skipped: SkippedRow[] } {
   const columns = resolveImportColumns("email", headers, rows, picked);
-  const taken = new Set(Object.values(columns).filter(Boolean));
+  // The gender column stays a custom field as well, so templates that use it keep working.
+  const taken = new Set(Object.entries(columns).flatMap(([field, h]) => (h && field !== "gender" ? [h] : [])));
   const read = readImportRows("email", rows, columns);
   const contacts: ParsedContact[] = [];
   read.forEach((r, i) => {
@@ -77,6 +80,7 @@ export function readContactRows(
       ...(r.lastName ? { lastName: r.lastName } : {}),
       ...(r.phone ? { phone: r.phone } : {}),
       ...(r.businessName ? { businessName: r.businessName } : {}),
+      ...(r.gender !== "unspecified" ? { gender: r.gender } : {}),
       customFields,
     });
   });

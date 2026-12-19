@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { aiCallLanguage, DEFAULT_AI_CALL_LANGUAGE } from "./aiCallLanguages.js";
-import { cleanName, cleanText, detectNameColumns, findHeading, PHONE_HEADINGS } from "./contactFields.js";
+import { cleanName, cleanText, detectNameColumns, findHeading, GENDER_HEADINGS, PHONE_HEADINGS } from "./contactFields.js";
 
 /* ------------------------------------------------------------------ AI calls (isolated) */
 // Parsing / validation helpers for the "AI Call" flow on the Contacts page.
@@ -27,7 +27,7 @@ export function detectAiCallColumns(headers: string[]): AiCallColumnMapping {
   return {
     customer_name: name,
     ...(last_name ? { last_name } : {}),
-    gender: findHeading(headers, ["gender", "sex"]),
+    gender: findHeading(headers, GENDER_HEADINGS),
     follow_up_detail: findHeading(headers, FOLLOW_UP_HEADINGS),
     phone,
   };
@@ -85,26 +85,12 @@ export function normalizePhoneE164(raw: unknown, defaultCountryCode = "91"): str
   return `+${digits}`;
 }
 
-export type AiCallGender = "male" | "female";
-
-/** Default when the gender is missing or not male / female. */
-export const AI_CALL_DEFAULT_GENDER: AiCallGender = "male";
-
-/** "m" / "male" and "f" / "female" in any case; anything else (incl. blank) is Male. */
-export function normalizeAiCallGender(raw: unknown): AiCallGender {
-  const v = String(raw ?? "").trim().toLowerCase().replace(/\./g, "");
-  if (v === "f" || v === "female") return "female";
-  return AI_CALL_DEFAULT_GENDER;
-}
-
-/** True when `raw` is a recognised gender (anything else is saved as Male). */
-export function isAiCallGender(raw: unknown): boolean {
-  return ["m", "male", "f", "female"].includes(String(raw ?? "").trim().toLowerCase().replace(/\./g, ""));
-}
+/** A call's gender. "unknown" = greeted without Sir or Mam: there is no default gender. */
+export type AiCallGender = "male" | "female" | "unknown";
 
 /**
- * A Voicecall Contact's gender: Male, Female or Not specified. Not specified (added 2026-11-26) is never guessed as
- * either: an AI Agent then greets with the name alone, without sir or madam. Contacts saved before keep their value.
+ * A contact's gender, in every contact list: Male, Female or Not specified. Where it is not given, the API guesses it
+ * from the name (apps/api domain/genderGuess.ts); not known = the name alone, without Sir or Mam (salutation.ts).
  */
 export const AI_CALL_CONTACT_GENDERS = ["male", "female", "unspecified"] as const;
 export type AiCallContactGender = (typeof AI_CALL_CONTACT_GENDERS)[number];
@@ -114,6 +100,12 @@ export const AI_CALL_CONTACT_GENDER_LABELS: Record<AiCallContactGender, string> 
   unspecified: "Not specified",
 };
 const UNSPECIFIED_WORDS = ["unspecified", "not specified", "notspecified", "unknown", "other", "na", "n/a", "-"];
+
+/** Where a saved gender came from: a person (or a file's own gender column), the AI's guess, or no name to guess from. */
+export const GENDER_SOURCES = ["manual", "llm", "no_name"] as const;
+export type GenderSource = (typeof GENDER_SOURCES)[number];
+/** Names sent to the AI in one request. */
+export const GENDER_GUESS_BATCH = 50;
 
 /** A contact's gender: "m" / "male", "f" / "female" in any case; anything else (incl. blank) is Not specified. */
 export function normalizeContactGender(raw: unknown): AiCallContactGender {
@@ -126,7 +118,7 @@ export function normalizeContactGender(raw: unknown): AiCallContactGender {
 /** True when `raw` names a contact gender on purpose (Male, Female or a Not specified word); blank is false. */
 export function isContactGender(raw: unknown): boolean {
   const v = String(raw ?? "").trim().toLowerCase().replace(/\./g, "");
-  return isAiCallGender(raw) || UNSPECIFIED_WORDS.includes(v);
+  return ["m", "male", "f", "female", ...UNSPECIFIED_WORDS].includes(v);
 }
 
 /** "+919876543210" → "+91******3210". For logs and anywhere a full number isn't needed. */
@@ -147,8 +139,8 @@ export interface AiCallRowInput {
 export interface AiCallRowCheck {
   phone: string | null;
   gender: AiCallGender;
-  /** The row had no recognised gender: Male is used. */
-  genderDefaulted: boolean;
+  /** The row has no Male / Female: guessed from the name when the call is planned, else a greeting without Sir or Mam. */
+  genderMissing: boolean;
   /** Blocking problems — the row can't be called. */
   errors: string[];
   /** Non-blocking — the row is called, but with a fallback (e.g. neutral greeting). */
@@ -162,17 +154,20 @@ export function checkAiCallRow(row: AiCallRowInput, defaultCountryCode = "91"): 
   const phone = rawPhone ? normalizePhoneE164(rawPhone, defaultCountryCode) : null;
   if (!rawPhone) errors.push("Missing phone");
   else if (!phone) errors.push(shortenedBySpreadsheet(rawPhone) ? "Invalid phone (shortened by Excel: save the column as text)" : "Invalid phone");
-  const gender = normalizeAiCallGender(row.gender);
-  const genderDefaulted = !isAiCallGender(row.gender);
-  if (genderDefaulted) warnings.push("No gender — Male");
+  const given = normalizeContactGender(row.gender);
+  const gender: AiCallGender = given === "unspecified" ? "unknown" : given;
+  const genderMissing = gender === "unknown";
+  if (genderMissing) warnings.push("No gender — guessed from the name, else a greeting without Sir or Mam");
   if (!cleanName(row.customerName)) warnings.push("No name — greeting without a name");
-  return { phone, gender, genderDefaulted, errors, warnings };
+  return { phone, gender, genderMissing, errors, warnings };
 }
 
 /** Values as read from the file, already mapped to fields by the browser. */
 export const aiCallRow = z.object({
   customerName: z.string().trim().max(100).optional().nullable(),
   gender: z.string().trim().max(20).optional().nullable(),
+  /** The gender was picked by a person in the preview ("Not specified" included): it is never guessed. */
+  genderEdited: z.boolean().optional(),
   followUpDetail: z.string().trim().max(500).optional().nullable(),
   phone: z.string().trim().max(40).optional().nullable(),
 });

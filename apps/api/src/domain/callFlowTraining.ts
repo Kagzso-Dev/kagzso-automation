@@ -34,7 +34,7 @@ export function parseTranscript(transcript: string | null | undefined): Transcri
 }
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const NOT_NAMES = new Set(["kagzso", "kexo", "sir", "madam", "the", "from", "here", "speaking", "calling"]);
+const NOT_NAMES = new Set(["kagzso", "kexo", "sir", "madam", "mam", "the", "from", "here", "speaking", "calling"]);
 const INTRO_RE = /\b(my name is|name is|this is|i am|i'm|call me)\s+([A-Z][a-z'-]+)/gi;
 const isName = (word: string) => !NOT_NAMES.has(word.toLowerCase()) && word[0] === word[0]!.toUpperCase();
 

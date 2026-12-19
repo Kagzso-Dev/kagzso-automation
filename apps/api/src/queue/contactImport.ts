@@ -2,11 +2,12 @@
 // email (design §13). Only the first IMPORT_MAX_ROWS data rows of a file are imported; the rest
 // are counted (skippedOverLimit) for the Contacts page summary, never dropped silently.
 
-import { nameUpdate, skipReasons, type SkippedRow } from "@dispatch/shared";
+import { joinName, nameUpdate, normalizeMadamDeep, normalizeMadamIn, skipReasons, type SkippedRow } from "@dispatch/shared";
 import { logger } from "../logger.js";
 import { prisma } from "../prisma.js";
 import { checkEmailDomain, loadDomainPolicy } from "../domain/sendingDomainPolicy.js";
 import { parseContactFile } from "../domain/contactImport.js";
+import { genderForWrite, knownGuesses, pickedInPreview } from "../domain/genderGuess.js";
 import { IMPORT_MAX_ROWS, type ImportLimit } from "../domain/importLimit.js";
 import { isHardStopEnabled } from "../config/hardStop.js";
 import { HARD_STOP_IMPORT_BATCH, recordImportRowsNotImported, stopAllSince } from "../domain/hardStop.js";
@@ -69,7 +70,9 @@ export async function processContactImport(
   const startedAt = new Date();
   let index = 0;
   let stoppedBy: ContactImportResult["hardStop"];
-  for (const row of contacts) {
+  const known = await knownGuesses(contacts.map((c) => joinName(c.firstName, c.lastName)));
+  for (const file of contacts) {
+    const row = { ...file, firstName: normalizeMadamIn(file.firstName), lastName: normalizeMadamIn(file.lastName) };
     if (hardStop && index > 0 && index % HARD_STOP_IMPORT_BATCH === 0) {
       const stop = await stopAllSince(startedAt);
       if (stop) {
@@ -95,7 +98,7 @@ export async function processContactImport(
     const data = {
       phone: row.phone || undefined,
       businessName: row.businessName || undefined,
-      customFields: row.customFields,
+      customFields: normalizeMadamDeep(row.customFields),
     };
     if (archivedEmails.has(email)) {
       alreadyArchived++;
@@ -103,16 +106,25 @@ export async function processContactImport(
     }
     const repeated = seen.has(email);
     seen.add(email);
-    const existing = await prisma.contact.findUnique({ where: { email }, select: { id: true, archivedAt: true, firstName: true, lastName: true } });
+    const existing = await prisma.contact.findUnique({ where: { email }, select: { id: true, archivedAt: true, firstName: true, lastName: true, gender: true, genderSource: true, genderConfidence: true } });
     if (existing?.archivedAt) {
       archivedEmails.add(email);
       alreadyArchived++;
       continue;
     }
+    const name = { firstName: existing?.firstName, lastName: existing?.lastName, ...nameUpdate(existing, row) };
+    // Picked in the preview, else the file's gender column, else guessed from the name (now or by the worker).
+    const gender = genderForWrite({
+      saved: existing ? { ...existing, name: joinName(existing.firstName, existing.lastName) } : null,
+      name: joinName(name.firstName, name.lastName),
+      picked: pickedInPreview(job.genders, email),
+      file: row.gender,
+      known,
+    });
     const contact = await prisma.contact.upsert({
       where: { email },
-      create: { email, ...data, ...nameUpdate(null, row) },
-      update: { ...data, ...nameUpdate(existing, row) }, // a blank name never replaces a saved one; import = upsert on email (design §13)
+      create: { email, ...data, ...nameUpdate(null, row), ...gender },
+      update: { ...data, ...nameUpdate(existing, row), ...gender }, // a blank name never replaces a saved one; import = upsert on email (design §13)
     });
     if (repeated) duplicates++;
     else if (existing) updated++;

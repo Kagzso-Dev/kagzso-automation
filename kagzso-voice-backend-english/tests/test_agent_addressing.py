@@ -61,14 +61,14 @@ def test_address_as_in_every_language(lang):
                ["Ragul ji", "Priya ji", "Ragul ji"]
     else:
         assert [a("Ragul", "male", lang), a("Priya", "female", lang), a("Ragul", "unknown", lang)] == \
-               ["Ragul sir", "Priya madam", "Ragul"]
+               ["Ragul sir", "Priya Mam", "Ragul"]
     assert a("", "male", lang) == "" and a(None, "female", lang) == ""
     assert a("R. Karthick", "male", lang).startswith("Karthick")  # spoken name, initials dropped
 
 
 # ------------------------------------------------------------------ every LLM turn of an agent call
 @pytest.mark.parametrize("lang", AGENT_LANGUAGES)
-@pytest.mark.parametrize("gender,expected", [("male", "sir"), ("female", "madam"), ("unknown", "")])
+@pytest.mark.parametrize("gender,expected", [("male", "sir"), ("female", "Mam"), ("unknown", "")])
 def test_agent_turns_get_address_as_and_the_rules(lang, gender, expected, monkeypatch):
     monkeypatch.setattr(settings, "CALL_LANGUAGE", lang)
     name = "Priya" if gender == "female" else "Ragul"
@@ -79,7 +79,7 @@ def test_agent_turns_get_address_as_and_the_rules(lang, gender, expected, monkey
     assert data["customer_name"] == name and data["gender"] == gender
     assert ls.AGENT_ADDRESS_RULES in p and ls.AGENT_IDENTITY_RULES in p
     assert ls.IDENTITY_RULES not in p  # "continue with whoever answered" is replaced for agent calls
-    for rule in ("never one in every sentence", "asks to be addressed differently", "never translate sir or madam",
+    for rule in ("never one in every sentence", "asks to be addressed differently", "never translate sir or Mam",
                  "is available to speak", "never explain the products", "Never assume that whoever answered"):
         assert rule.lower() in p.lower()
 

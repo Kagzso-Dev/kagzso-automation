@@ -5,7 +5,10 @@ import { z } from "zod";
 import {
   createContactInput,
   idParam,
+  joinName,
   listContactsQuery,
+  normalizeMadamDeep,
+  normalizeMadamIn,
   sendBatchHistoryQuery,
   sendManualBulkInput,
   sendManualEmailInput,
@@ -14,7 +17,8 @@ import {
 import { prisma } from "../../prisma.js";
 import { enqueueContactImport } from "../../queue/queues.js";
 import { CONTACT_FILE_IN_MEMORY_BYTES, formatFromFilename, parseContactUpload } from "../../domain/contactImport.js";
-import { pickedColumns } from "../importColumns.js";
+import { pickedColumns, pickedGenders } from "../importColumns.js";
+import { genderForWrite, knownGuesses, pickedIfChanged } from "../../domain/genderGuess.js";
 import { importUpload, removeUpload, unreadableFile } from "../importUpload.js";
 import { isEmailDomainAllowed } from "../../domain/allowedDomains.js";
 import { domainRefusedMessage } from "../../domain/sendingDomainPolicy.js";
@@ -67,13 +71,23 @@ contactsRouter.get(
 contactsRouter.post(
   "/",
   wrap(async (req, res) => {
-    const body = createContactInput.parse(req.body);
+    const { gender, ...body } = createContactInput.parse(req.body);
     const email = body.email.toLowerCase();
     if (!(await isEmailDomainAllowed(email))) {
       throw badRequest(await domainRefusedMessage(email));
     }
+    const firstName = normalizeMadamIn(body.firstName);
+    const lastName = normalizeMadamIn(body.lastName);
+    const name = joinName(firstName, lastName);
     const contact = await prisma.contact.create({
-      data: { ...body, email, customFields: body.customFields ?? {} },
+      data: {
+        ...body,
+        firstName,
+        lastName,
+        email,
+        customFields: normalizeMadamDeep(body.customFields ?? {}),
+        ...genderForWrite({ name, picked: pickedIfChanged(gender, null), known: await knownGuesses([name]) }),
+      },
     });
     res.status(201).json(contact);
   }),
@@ -100,14 +114,29 @@ contactsRouter.put(
   "/:id",
   wrap(async (req, res) => {
     const { id } = idParam.parse(req.params);
-    const body = updateContactInput.parse(req.body);
+    const { gender, ...body } = updateContactInput.parse(req.body);
     const email = body.email?.toLowerCase();
     if (email && !(await isEmailDomainAllowed(email))) {
       throw badRequest(await domainRefusedMessage(email));
     }
+    const saved = await prisma.contact.findUnique({ where: { id }, select: { firstName: true, lastName: true, gender: true, genderSource: true, genderConfidence: true } });
+    if (!saved) throw notFound("Contact");
+    const names = {
+      ...(body.firstName !== undefined ? { firstName: normalizeMadamIn(body.firstName) } : {}),
+      ...(body.lastName !== undefined ? { lastName: normalizeMadamIn(body.lastName) } : {}),
+    };
+    const after = { firstName: saved.firstName, lastName: saved.lastName, ...names };
+    const name = joinName(after.firstName, after.lastName);
     const contact = await prisma.contact.update({
       where: { id },
-      data: { ...body, ...(email ? { email } : {}) },
+      data: {
+        ...body,
+        ...names,
+        ...(body.customFields ? { customFields: normalizeMadamDeep(body.customFields) } : {}),
+        ...(email ? { email } : {}),
+        // Only a gender that was changed counts as picked; a new name drops the guess made for the old one.
+        ...genderForWrite({ saved: { ...saved, name: joinName(saved.firstName, saved.lastName) }, name, picked: pickedIfChanged(gender, saved.gender), known: await knownGuesses([name]) }),
+      },
     });
     res.json(contact);
   }),
@@ -267,6 +296,7 @@ contactsRouter.post(
       if (!format) throw badRequest("Unsupported file type — upload a .csv, .xlsx, or .pdf file");
       const listId = typeof req.body.listId === "string" && req.body.listId ? req.body.listId : undefined;
       const columns = pickedColumns(req.body); // picked in the preview; none = detected from the headings
+      const genders = pickedGenders(req.body);
       // Up to 10 MB the worker reads the file, as before. A bigger one is read here row by row and
       // the job gets only the rows to import (the first IMPORT_MAX_ROWS) and the counts.
       const jobId =
@@ -277,12 +307,14 @@ contactsRouter.post(
               format,
               listId,
               ...(columns ? { columns } : {}),
+              ...(genders ? { genders } : {}),
             })
           : await enqueueContactImport({
               parsed: await parseContactUpload(file.path, file.size, format, undefined, columns).catch(unreadableFile),
               filename: file.originalname,
               format,
               listId,
+              ...(genders ? { genders } : {}),
             });
       res.status(202).json({ jobId, status: "queued" });
     } finally {

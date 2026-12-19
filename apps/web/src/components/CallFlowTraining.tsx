@@ -408,14 +408,14 @@ function PersonaEditor({ form, training, set, errors }: EditorProps & { form: Ca
           </select>
         </div>
         <div>
-          <label className="label">“Sir” / “madam”</label>
+          <label className="label">“Sir” / “Mam”</label>
           <select className="input" value={persona.title_use} onChange={(e) => put("title_use", e.target.value as TrainingPersona["title_use"])}>
             <option value="never">Never add</option>
             <option value="rarely">Rarely</option>
             <option value="sometimes">Now and then</option>
             <option value="often">In most replies</option>
           </select>
-          <span className="mt-1 block text-[11px] text-slate-550">Always only as given by the customer's gender (never guessed).</span>
+          <span className="mt-1 block text-[11px] text-slate-550">Follows the customer's gender: set by hand, or guessed from the name. Not known: never said.</span>
         </div>
         {mixed && (
           <div>
@@ -462,7 +462,7 @@ function PhrasesEditor({ form, training, set, errors }: EditorProps & { form: Ca
       <p className="mb-3 text-xs text-slate-550">
         Short approved phrases per situation. Each reply is offered the phrases that fit what the customer just said; the
         phrase used in the previous reply is never offered again, so it isn't repeated twice in a row. Use{" "}
-        {"{{title_to_use}}"} for sir / madam. If “thinking” acknowledgements (THINKING_ACK) are on, avoid telling the agent
+        {"{{title_to_use}}"} for Sir / Mam. If “thinking” acknowledgements (THINKING_ACK) are on, avoid telling the agent
         to <i>start</i> every reply with one, or it may be said twice.
         {!english && " Phrases need a native speaker's review before you make them Active."}
       </p>

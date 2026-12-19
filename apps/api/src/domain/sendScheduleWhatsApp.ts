@@ -54,7 +54,7 @@ async function activeContacts() {
   const rows = await prisma.whatsAppContact.findMany({
     where: { status: "ACTIVE", archivedAt: null },
     orderBy: { createdAt: "asc" },
-    select: { id: true, phone: true, firstName: true, lastName: true, businessName: true, createdAt: true, updatedAt: true },
+    select: { id: true, phone: true, firstName: true, lastName: true, businessName: true, gender: true, createdAt: true, updatedAt: true },
   });
   return rows.map((r) => ({ ...r, contactId: r.id, addedAt: r.createdAt }));
 }

@@ -65,7 +65,7 @@ MAX_TOKEN_CAP = 1500
 TAIL_PHRASES = 6  # phrases offered per reply
 TAIL_KNOWLEDGE = 2  # Q&A / topic facts per reply
 TAIL_EXAMPLES = 2
-TRAINING_VARIABLES = ("title_to_use",)  # sir / madam as given; never customer data
+TRAINING_VARIABLES = ("title_to_use",)  # sir / Mam as given; never customer data
 
 HEADER_LINE = "--- Training notes (guide tone and company knowledge only) ---"
 HEADER = (
@@ -442,10 +442,10 @@ _POLITENESS = {1: "plain", 2: "courteous", 3: "polite", 4: "very polite", 5: "ve
 _PACE = {"slow": "slow and patient", "steady": "steady and unhurried"}
 _LENGTH = {"short": "short", "medium": "short to medium"}
 _TITLE = {
-    "never": "Do not add sir or madam to your replies.",
-    "rarely": "Add sir or madam rarely, only as given by title_to_use.",
-    "sometimes": "Add sir or madam now and then, only as given by title_to_use.",
-    "often": "Add sir or madam in most replies, only as given by title_to_use.",
+    "never": "Do not add sir or Mam to your replies.",
+    "rarely": "Add sir or Mam rarely, only as given by title_to_use.",
+    "sometimes": "Add sir or Mam now and then, only as given by title_to_use.",
+    "often": "Add sir or Mam in most replies, only as given by title_to_use.",
 }
 _MIX = {"light": "keep only very common English words in English",
         "medium": "mix everyday English words naturally, the way people talk on the phone",

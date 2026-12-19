@@ -4,7 +4,7 @@
 
 import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
 import type { AiCallStatus } from "@prisma/client";
-import { checkAiCallRow, normalizePhoneE164, type StartAiCallsInput } from "@dispatch/shared";
+import { checkAiCallRow, normalizeMadamIn, normalizePhoneE164, type StartAiCallsInput } from "@dispatch/shared";
 import { prisma } from "../prisma.js";
 import { saveLearnedBusiness, syncCustomerFromLog } from "./aiCallCustomerSync.js";
 import { saveCustomerQuestions } from "./aiAgentQuestions.js";
@@ -36,6 +36,8 @@ export interface AiCallTarget {
   rowIndex: number;
   customerName: string | null;
   gender: "male" | "female" | "unknown";
+  /** "unknown" picked by a person in the preview: not guessed from the name. */
+  genderPicked?: boolean;
   followUpDetail: string | null;
   phone: string; // E.164
 }
@@ -82,8 +84,9 @@ export function planAiCallRun(
     }
     pool.push({
       rowIndex,
-      customerName: row.customerName?.trim() || null,
+      customerName: normalizeMadamIn(row.customerName?.trim() || null),
       gender: check.gender,
+      ...(row.genderEdited ? { genderPicked: true } : {}),
       followUpDetail: row.followUpDetail?.trim() || null,
       phone: check.phone,
     });

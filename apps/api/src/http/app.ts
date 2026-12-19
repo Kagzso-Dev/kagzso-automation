@@ -45,6 +45,7 @@ import { sendQueueHistoryRouter } from "./routes/sendQueueHistory.js";
 import { dataQualityRouter } from "./routes/dataQuality.js";
 import { importFilterRouter } from "./routes/importFilter.js";
 import { importPreviewRouter } from "./routes/importPreview.js";
+import { genderRouter } from "./routes/gender.js";
 import { uploadHistoryRouter } from "./routes/uploadHistory.js";
 import { imageSizeControlsRouter } from "./routes/imageSizeControls.js";
 import { templateDraftsRouter } from "./routes/templateDrafts.js";
@@ -135,6 +136,7 @@ export function createApp() {
   app.use("/api/send-queue/filter", historyFilterRouter); // read-only "filter new data"
   app.use("/api/send-queue/history", sendQueueHistoryRouter); // read-only "download all history"
   app.use("/api/data-quality", dataQualityRouter); // admin only; staging tables + local Ollama only
+  app.use("/api/gender", genderRouter); // contact genders: set by hand, and the import preview's guesses (migration 0062)
   app.use("/api/import-preview", importPreviewRouter); // read-only preview before every contact import
   app.use("/api/import-filter", importFilterRouter); // read-only checks before an import; 404 unless ENABLE_IMPORT_FILTER_STEP
   app.use("/api/upload-history", uploadHistoryRouter); // upload_history table only (migration 0037); 404 unless ENABLE_IMPORT_FILTER_STEP

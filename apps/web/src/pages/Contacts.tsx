@@ -17,13 +17,14 @@ import { SendWhatsApp } from "../components/SendWhatsApp";
 import { useWhatsAppConfig, WHATSAPP_NOT_CONFIGURED_HINT } from "../lib/whatsapp";
 import { AiCallModal } from "../components/AiCallModal";
 import { useAiCallsConfig } from "../lib/aiCalls";
-import { archiveReasonLabel, formatPhoneDisplay, type ImportColumns, type SkippedRow } from "@dispatch/shared";
+import { archiveReasonLabel, formatPhoneDisplay, type ImportColumns, type ImportGenders, type SkippedRow } from "@dispatch/shared";
 import { PhoneInput, phoneInputOk } from "../components/PhoneInput";
 import { importForm, ImportPreview, SkippedRowsList } from "../components/ImportPreview";
+import { GenderCell, type GenderValue } from "../components/Gender";
 import { ImportCountsSummary, ImportSummaryCard } from "../components/ImportSummary";
 import { fullNumber } from "../lib/numberFormat";
 
-interface Contact {
+interface Contact extends GenderValue {
   id: string;
   email: string;
   firstName?: string | null;
@@ -219,8 +220,8 @@ export function ContactsPage() {
   // The import runs as a queued job; ContactImportStatus follows it and shows the summary.
   const [importJob, setImportJob] = useState<{ jobId: string; filename: string } | null>(null);
   const importMut = useMutation({
-    mutationFn: async ({ file, columns }: { file: File; columns: ImportColumns }) => {
-      const { jobId } = await api<{ jobId: string }>("/api/contacts/import", { method: "POST", body: importForm(file, columns) });
+    mutationFn: async ({ file, columns, genders }: { file: File; columns: ImportColumns; genders: ImportGenders }) => {
+      const { jobId } = await api<{ jobId: string }>("/api/contacts/import", { method: "POST", body: importForm(file, columns, genders) });
       return { jobId, filename: file.name };
     },
     onMutate: () => setImportJob(null),
@@ -288,7 +289,7 @@ export function ContactsPage() {
         onClose={() => setPreviewFile(null)}
         pending={importMut.isPending}
         error={importMut.error}
-        onConfirm={(file, columns) => importMut.mutate({ file, columns })}
+        onConfirm={(file, columns, genders) => importMut.mutate({ file, columns, genders })}
       />
       {importJob && (
         <ContactImportStatus key={importJob.jobId} {...importJob} onDismiss={() => setImportJob(null)} />
@@ -409,6 +410,7 @@ export function ContactsPage() {
               />,
               "Email",
               "Name",
+              "Gender",
               "Business",
               "Phone",
               "Status",
@@ -432,6 +434,9 @@ export function ContactsPage() {
                 <td className="px-4 py-2.5 font-mono text-xs">{c.email}</td>
                 <td className="px-4 py-2.5">
                   {[c.firstName, c.lastName].filter(Boolean).join(" ") || "—"}
+                </td>
+                <td className="px-4 py-2.5">
+                  <GenderCell list="email" contact={c} name={[c.firstName, c.lastName].filter(Boolean).join(" ")} queryKey={["contacts"]} />
                 </td>
                 <td className="px-4 py-2.5">{c.businessName || "—"}</td>
                 <td className="whitespace-nowrap px-4 py-2.5">{showPhone(c.phone)}</td>

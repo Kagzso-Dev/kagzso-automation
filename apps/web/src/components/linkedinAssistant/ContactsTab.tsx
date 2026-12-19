@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import type { ImportColumns } from "@dispatch/shared";
+import type { ImportColumns, ImportGenders } from "@dispatch/shared";
+import { GenderCell } from "../Gender";
 import { importForm, ImportPreview } from "../ImportPreview";
 import { api } from "../../lib/api";
 import {
@@ -88,10 +89,13 @@ export function ContactsTab({ config }: { config: AssistantConfig }) {
         <EmptyState title="No contacts">Import a CSV (or Connections.csv), copy people from LinkedIn Inbox, or add one by hand.</EmptyState>
       ) : (
         <>
-          <Table head={["Name", "Role · Company", "Status", "Template", "Note", ""]}>
+          <Table head={["Name", "Gender", "Role · Company", "Status", "Template", "Note", ""]}>
             {q.data!.items.map((c) => (
               <tr key={c.id} className="border-b border-line/60">
                 <td className="px-4 py-2 font-medium text-ink">{c.name}</td>
+                <td className="px-4 py-2">
+                  <GenderCell list="linkedin_assistant" contact={c} name={[c.firstName, c.lastName].filter(Boolean).join(" ")} queryKey={KEY} />
+                </td>
                 <td className="px-4 py-2 text-slate-600">{[c.role, c.company].filter(Boolean).join(" · ") || "—"}</td>
                 <td className="px-4 py-2">
                   <Badge tone={TONE[c.status]}>{STATUS_LABEL[c.status]}</Badge>
@@ -270,8 +274,8 @@ function ImportFile({ open, onClose, templates }: { open: boolean; onClose: () =
   const [file, setFile] = useState<File | null>(null);
   const [templateId, setTemplateId] = useState("");
   const run = useMutation({
-    mutationFn: (columns: ImportColumns) => {
-      const fd = importForm(file!, columns);
+    mutationFn: ({ columns, genders }: { columns: ImportColumns; genders: ImportGenders }) => {
+      const fd = importForm(file!, columns, genders);
       if (templateId) fd.append("templateId", templateId);
       return api<AddResult & { totalRows: number }>(`${LINKEDIN_ASSISTANT_API}/contacts/import`, { method: "POST", body: fd, notify: false });
     },
@@ -308,7 +312,7 @@ function ImportFile({ open, onClose, templates }: { open: boolean; onClose: () =
           onClose();
         }}
         pending={run.isPending}
-        onConfirm={(_file, columns) => run.mutate(columns)}
+        onConfirm={(_file, columns, genders) => run.mutate({ columns, genders })}
       >
         <Field label="Template for these people" htmlFor="la-import-template">
           <TemplateSelect id="la-import-template" value={templateId} onChange={setTemplateId} templates={templates} />

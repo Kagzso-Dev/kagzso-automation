@@ -109,7 +109,7 @@ def test_the_prompt_is_the_agent_its_data_and_the_lock_last_and_no_flow_section(
 
 DATA_RULES = (  # lock rules 8-9 (2026-11-28; rule 9 is the user's exact wording, its business sentence in rule 8)
     "8. Customer data is the only source of truth. Never invent, guess or mention what it lacks. Never guess gender "
-    "from the name or the voice: sir or madam only from a supplied gender. Never guess the business from the company "
+    "from the name or the voice: sir or Mam only from a supplied gender. Never guess the business from the company "
     "name, or its problems from the business type; you may ask.",
     "9. Never say the customer's phone number or the number you are calling from.",
 )
@@ -290,7 +290,7 @@ def test_lost_words_get_the_agents_didnt_hear_line_without_the_llm(client, auth,
 # ------------------------------------------------------------------ the customer-data rules (lock rules 8-9)
 # Each data rule, as words only it uses: found once in the whole prompt (in the lock), never also in the technical,
 # address or business rules before it.
-ONCE = ("only source of truth", "never invent", "guess gender", "guess the gender", "sir or madam", "phone number",
+ONCE = ("only source of truth", "never invent", "guess gender", "guess the gender", "sir or Mam", "phone number",
         "guess the business", "never guess it", "what it lacks", "never say that it is missing", "never assume")
 
 
@@ -364,8 +364,8 @@ def _greeting(fakes, call_id):
     return fakes.tts.synthesized[-1][0]
 
 
-@pytest.mark.parametrize("gender,title", [("male", "Sir"), ("female", "Madam")])
-def test_a_given_gender_keeps_sir_or_madam(client, auth, fakes, sync_engine, identity, gender, title):
+@pytest.mark.parametrize("gender,title", [("male", "Sir"), ("female", "Mam")])
+def test_a_given_gender_keeps_sir_or_mam(client, auth, fakes, sync_engine, identity, gender, title):
     r = _place(client, auth, identity, flow_id=f"id_{gender}", gender=gender)
     assert _greeting(fakes, r.json()["call_id"]).endswith(f", {title}. {INTRO} Am I speaking with Ragul, {title}?")
 
@@ -375,7 +375,7 @@ def test_no_gender_means_no_title_in_the_greeting_and_the_prompt(client, auth, f
     call_id = _place(client, auth, identity, flow_id="id_none", gender=gender).json()["call_id"]
     line = _greeting(fakes, call_id)
     assert line.startswith("Hello. Good ") and line.endswith(f". {INTRO} Am I speaking with Ragul?")
-    assert "sir" not in line.lower() and "madam" not in line.lower() and ",." not in line and " ?" not in line
+    assert "sir" not in line.lower() and "Mam" not in line.lower() and ",." not in line and " ?" not in line
     v = _variables(sync_engine, call_id)
     assert v[cs.IDENTITY_OPENING_VARIABLE] == "true"  # the agent's opening survives the agent-only clean-up
     assert v[cs.GREETING_IDENTITY_VARIABLE] == "true"  # so the prompt knows the greeting asked who it is
@@ -385,10 +385,10 @@ def test_no_gender_means_no_title_in_the_greeting_and_the_prompt(client, auth, f
     assert llm.AGENT_ONLY_GREETING_ASKED_RULE in prompt and DATA_RULES[0] in prompt
 
 
-def test_switch_off_an_unknown_gender_still_hears_sir(client, auth, fakes, sync_engine, monkeypatch, identity):
-    monkeypatch.setattr(settings, "TAMIL_AGENT_ONLY", False)  # exactly as before: the user's 2026-11-27 Sir
+def test_switch_off_an_unknown_gender_hears_no_title_either(client, auth, fakes, sync_engine, monkeypatch, identity):
+    monkeypatch.setattr(settings, "TAMIL_AGENT_ONLY", False)
     r = _place(client, auth, identity, flow_id="id_off", gender="unknown")
-    assert _greeting(fakes, r.json()["call_id"]).endswith(f", Sir. {INTRO} Am I speaking with Ragul, Sir?")
+    assert _greeting(fakes, r.json()["call_id"]).endswith(f". {INTRO} Am I speaking with Ragul?")
 
 
 # ------------------------------------------------------------------ decisions 2, 4, 5 (2026-11-28)

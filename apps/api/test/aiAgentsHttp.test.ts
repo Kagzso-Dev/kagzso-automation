@@ -486,14 +486,12 @@ describe("publish and call", () => {
     const { flowId } = (await (await req("POST", `/api/ai-agents/${a.id}/publish`)).json()) as { flowId: string };
     const r = await req("POST", `/api/ai-agents/${a.id}/call`, { dryRun: true }, "EDITOR");
     expect(r.status).toBe(200);
-    const [input, user, , opts] = runCalls[0] as [Record<string, unknown>, { email: string }, unknown, { neutralGenderRows: Set<number> }];
+    const [input, user] = runCalls[0] as [Record<string, unknown>, { email: string }];
     expect(input).toMatchObject({ flowId, language: "en", maxCalls: 1, dryRun: true, rows: [{ phone: "+919876543210", customerName: "Ragul", gender: null }] });
     expect(user.email).toBe("editor@test");
-    expect([...opts.neutralGenderRows]).toEqual([0]);
     // Another number and gender for this call only.
     await req("POST", `/api/ai-agents/${a.id}/call`, { phone: "+919811122233", customerName: "Priya", gender: "female", dryRun: true });
     expect(runCalls[1]![0]).toMatchObject({ rows: [{ phone: "+919811122233", customerName: "Priya", gender: "female" }] });
-    expect(runCalls[1]![3]).toBeUndefined();
   });
 
   it("preview: rendered by the voice backend with the agent's contact as the sample", async () => {
@@ -689,7 +687,7 @@ describe("Identity opening (2026-11-27): one Tamil agent's own switch, followed 
     expect(await get(a.id)).toMatchObject({ identityOpening: false, unpublishedChanges: false });
   });
 
-  it("Voicecall Contacts: a Not specified contact is called as unknown (never Male) with this agent only", async () => {
+  it("Voicecall Contacts: a Not specified contact goes on as Not specified (never Male), with every agent", async () => {
     const on = await createAgent("ta", { ...AGENT, identityOpening: true });
     const off = await createAgent("ta", { ...AGENT, name: "Other Tamil agent" });
     const flowOf = async (id: string) => ((await (await req("POST", `/api/ai-agents/${id}/publish`)).json()) as { flowId: string }).flowId;
@@ -704,8 +702,7 @@ describe("Identity opening (2026-11-27): one Tamil agent's own switch, followed 
     };
     const withIt = await call(onFlow);
     expect((withIt[0] as { rows: { gender: string }[] }).rows.map((r) => r.gender)).toEqual(["male", "unspecified", "female"]);
-    expect(withIt[3]).toEqual({ neutralGenderRows: new Set([1]) }); // only the Not specified row
-    expect((await call(offFlow))[3]).toBeUndefined(); // another agent: exactly as before
+    expect((await call(offFlow))[0]).toMatchObject({ rows: [{ gender: "male" }, { gender: "unspecified" }, { gender: "female" }] });
   });
 
   it("speak only Tamil: its own switch in Settings, published as the pure style; off keeps the hash", async () => {

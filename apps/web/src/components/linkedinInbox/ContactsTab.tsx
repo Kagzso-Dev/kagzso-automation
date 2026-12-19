@@ -4,7 +4,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ImportColumns } from "@dispatch/shared";
+import type { ImportColumns, ImportGenders } from "@dispatch/shared";
+import { GenderCell } from "../Gender";
 import { importForm, ImportPreview, SkippedRowsList } from "../ImportPreview";
 import { api } from "../../lib/api";
 import {
@@ -177,6 +178,7 @@ export function ContactsTab({ config, importOpen, onImportClose }: { config: Lin
                 }
               />,
               "Name",
+              "Gender",
               "Company · Position",
               "Connection",
               "Message",
@@ -209,6 +211,9 @@ export function ContactsTab({ config, importOpen, onImportClose }: { config: Lin
                     </span>
                   )}
                   {c.email && <div className="text-xs text-slate-550">{c.email}</div>}
+                </td>
+                <td className="px-4 py-2.5">
+                  <GenderCell list="linkedin_inbox" contact={c} name={[c.firstName, c.lastName].filter(Boolean).join(" ")} queryKey={["automation", "linkedin-inbox", "contacts"]} />
                 </td>
                 <td className="px-4 py-2.5 text-slate-600">
                   <div>{c.company ?? "—"}</div>
@@ -315,8 +320,8 @@ function AddToQueueModal({ ids, max, onClose, onDone }: { ids: string[]; max: nu
 function ImportModal({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const [file, setFile] = useState<File | null>(null);
   const run = useMutation({
-    mutationFn: (v: { file: File; columns: ImportColumns }) =>
-      api<ImportResult>(`${LINKEDIN_INBOX_API}/contacts/import`, { method: "POST", body: importForm(v.file, v.columns), notify: false }),
+    mutationFn: (v: { file: File; columns: ImportColumns; genders: ImportGenders }) =>
+      api<ImportResult>(`${LINKEDIN_INBOX_API}/contacts/import`, { method: "POST", body: importForm(v.file, v.columns, v.genders), notify: false }),
     onSuccess: onDone,
   });
   const r = run.data;
@@ -331,7 +336,7 @@ function ImportModal({ onClose, onDone }: { onClose: () => void; onDone: () => v
         onClose={onClose}
         pending={run.isPending}
         error={run.error}
-        onConfirm={(f, columns) => run.mutate({ file: f, columns })}
+        onConfirm={(f, columns, genders) => run.mutate({ file: f, columns, genders })}
       />
     );
   }

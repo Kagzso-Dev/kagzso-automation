@@ -181,7 +181,7 @@ def test_the_business_line_is_only_for_lead_agents():
 
 # ------------------------------------------------------------------ gender in every agent language
 @pytest.mark.parametrize("lang", LANGUAGES)
-@pytest.mark.parametrize("gender,title", [("male", "sir"), ("female", "madam"), ("unspecified", "")])
+@pytest.mark.parametrize("gender,title", [("male", "sir"), ("female", "Mam"), ("unspecified", "")])
 def test_the_configured_gender_decides_the_title_never_a_guess(monkeypatch, lang, gender, title):
     data = _data(_prompt(lang, monkeypatch, gender=gender))
     assert data["gender"] == normalize_gender(gender)

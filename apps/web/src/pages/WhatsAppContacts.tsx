@@ -16,12 +16,13 @@ import { useConfirm } from "../components/confirm";
 import { useToast } from "../components/toast";
 import { SendWhatsApp, type WhatsAppRecipient } from "../components/SendWhatsApp";
 import { useWhatsAppConfig, WHATSAPP_NOT_CONFIGURED_HINT } from "../lib/whatsapp";
-import { archiveReasonLabel, formatPhoneDisplay, type ImportColumns, type SkippedRow } from "@dispatch/shared";
+import { archiveReasonLabel, formatPhoneDisplay, type ImportColumns, type ImportGenders, type SkippedRow } from "@dispatch/shared";
 import { PhoneInput, phoneInputOk } from "../components/PhoneInput";
 import { ImportCountsSummary, ImportSummaryCard } from "../components/ImportSummary";
 import { fullNumber } from "../lib/numberFormat";
 import { importFilterStepOn } from "../lib/importFilter";
 import { WhatsAppImportFilter } from "../components/ImportFilterFlows";
+import { GenderCell, type GenderValue } from "../components/Gender";
 import { importForm, ImportPreview, SkippedRowsList } from "../components/ImportPreview";
 import { ContactTagBadges, ContactTagFilter } from "../components/interestedLeads/ContactTags";
 import type { ContactTag } from "../lib/interestedLeads";
@@ -47,7 +48,7 @@ interface WhatsAppImportResult {
   skippedRows?: SkippedRow[];
 }
 
-interface WContact {
+interface WContact extends GenderValue {
   id: string;
   phone: string;
   firstName?: string | null;
@@ -294,10 +295,10 @@ export function WhatsAppContactsPage() {
   // The summary card below replaces the old "Contacts imported" toast: it also says what wasn't imported.
   const [importResult, setImportResult] = useState<{ filename: string; result: WhatsAppImportResult } | null>(null);
   const importMut = useMutation({
-    mutationFn: async ({ file, columns }: { file: File; columns: ImportColumns }) => {
+    mutationFn: async ({ file, columns, genders }: { file: File; columns: ImportColumns; genders: ImportGenders }) => {
       const result = await api<WhatsAppImportResult>("/api/whatsapp/contacts/import", {
         method: "POST",
-        body: importForm(file, columns),
+        body: importForm(file, columns, genders),
         notify: false,
       });
       return { filename: file.name, result };
@@ -315,10 +316,12 @@ export function WhatsAppContactsPage() {
   const [filterNext, setFilterNext] = useState(false);
   const [filterFile, setFilterFile] = useState<{ file: File; columns: ImportColumns | null } | null>(null);
   const [pickedColumns, setPickedColumns] = useState<ImportColumns | null>(null);
+  const [pickedGenders, setPickedGenders] = useState<ImportGenders>({}); // kept while going back and forth
   const startImport = async (f: File) => {
     const filter = await importFilterStepOn(qc);
     setFilterNext(filter);
     setPickedColumns(null);
+    setPickedGenders({});
     importMut.reset();
     if (filter) setFilterFile({ file: f, columns: null });
     else setPreviewFile(f);
@@ -530,7 +533,7 @@ export function WhatsAppContactsPage() {
       />
 
       {query.isLoading ? (
-        <TableSkeleton cols={scheduleOn ? 9 : 7} />
+        <TableSkeleton cols={scheduleOn ? 10 : 8} />
       ) : query.error ? (
         <ErrorNote error={query.error} />
       ) : items.length === 0 && term ? (
@@ -560,6 +563,7 @@ export function WhatsAppContactsPage() {
               />,
               "Phone",
               "Name",
+              "Gender",
               "Business",
               "Status",
               ...(scheduleOn ? ["Schedule"] : []),
@@ -588,6 +592,9 @@ export function WhatsAppContactsPage() {
                 <td className="px-4 py-2.5">
                   {[c.firstName, c.lastName].filter(Boolean).join(" ") || "—"}
                   <ContactTagBadges tags={c.tags} />
+                </td>
+                <td className="px-4 py-2.5">
+                  <GenderCell list="whatsapp" contact={c} name={[c.firstName, c.lastName].filter(Boolean).join(" ")} queryKey={["whatsapp-contacts"]} />
                 </td>
                 <td className="px-4 py-2.5">{c.businessName || "—"}</td>
                 <td className="px-4 py-2.5">
@@ -671,12 +678,14 @@ export function WhatsAppContactsPage() {
         title="Import WhatsApp contacts"
         onClose={() => setPreviewFile(null)}
         initialColumns={pickedColumns}
+        initialGenders={pickedGenders}
         confirmLabel={filterNext ? "Next: filter" : "Import"}
         pending={importMut.isPending}
         error={importMut.error}
-        onConfirm={(file, columns) => {
-          if (!filterNext) return importMut.mutate({ file, columns });
+        onConfirm={(file, columns, genders) => {
+          if (!filterNext) return importMut.mutate({ file, columns, genders });
           setPickedColumns(columns);
+          setPickedGenders(genders);
           setPreviewFile(null);
           setFilterFile({ file, columns });
         }}
@@ -684,6 +693,8 @@ export function WhatsAppContactsPage() {
       <WhatsAppImportFilter
         file={filterFile?.file ?? null}
         columns={filterFile?.columns ?? null}
+        genders={pickedGenders}
+        onGenders={setPickedGenders}
         onClose={() => setFilterFile(null)}
         onChangeColumns={() => {
           setPreviewFile(filterFile?.file ?? null);

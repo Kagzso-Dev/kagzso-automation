@@ -53,7 +53,6 @@ from app.services.llm_service import (
     LLMProvider,
     SentenceChunker,
     agent_call,
-    agent_default_sir,
     CUSTOMER_HISTORY_VARIABLE,
     build_call_variables,
     calm_spoken_text,
@@ -120,7 +119,7 @@ AGENT_GREETING_INSTRUCTION = (
 # the opening (AGENT_FIXED_GREETING off); the published Tamil greeting already ends with the verb.
 AGENT_OPENING_ORDER = {
     "ta": (" (In Tamil, end the sentence with the verb, as people do on the phone: your name and where you are calling "
-           "from come first, and the verb for speaking comes last. Add sir / madam only as title_to_use gives it.)"),
+           "from come first, and the verb for speaking comes last. Add sir / Mam only as title_to_use gives it.)"),
 }
 
 
@@ -550,27 +549,16 @@ def greets_by_name(first_message: str) -> bool:
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 _TITLE_TO_USE_RE = re.compile(r"\{\{\s*title_to_use\s*\}\}")
-# The title slot with the comma and spaces before it ("Good morning, {{title_to_use}}." -> "Good morning.").
-_TITLE_SLOT_RE = re.compile(r"[ \t]*,?[ \t]*\{\{\s*title_to_use\s*\}\}")
-# The identity opening's title, as the user wrote it (2026-11-27): from the contact's given gender only, Sir when it is
-# not specified or unknown (never guessed from the name), whatever CALL_DEFAULT_TITLE says. Under TAMIL_AGENT_ONLY an
-# unknown gender gets no title instead (2026-11-28, identity_opening_text).
-IDENTITY_OPENING_TITLES = {"male": "Sir", "female": "Madam"}
-IDENTITY_OPENING_DEFAULT_TITLE = "Sir"
 
 
 def identity_opening_text(first_message: str, variables: Mapping[str, Any]) -> str:
-    """An agent's identity opening before rendering: its own title in place of {{title_to_use}}, and without the
-    sentences that name the customer when there is no name (the greeting stays, the question goes)."""
+    """An agent's identity opening before rendering: its title with a capital ("Good morning, Sir."), and without the
+    sentences that name the customer when there is no name (the greeting stays, the question goes). No given gender: the
+    title slots stay empty and rendering drops them with their comma ("Hello. Good morning. ... with Ragul?")."""
     safe = safe_variables(variables)
-    if (variables.get(tao.VARIABLE) == "true" and safe["gender"] not in IDENTITY_OPENING_TITLES
-            and not agent_default_sir()):
-        # TAMIL_AGENT_ONLY with no gender given (2026-11-28): no title at all, as the prompt's data and lock rule 8 say
-        # ("Hello. Good morning. ... Am I speaking with Ragul?"), never Sir by default. AGENT_DEFAULT_TITLE_SIR: Sir.
-        text = _TITLE_SLOT_RE.sub("", first_message.strip()).strip()
-    else:
-        title = IDENTITY_OPENING_TITLES.get(safe["gender"], IDENTITY_OPENING_DEFAULT_TITLE)
-        text = _TITLE_TO_USE_RE.sub(title, first_message.strip())
+    text = first_message.strip()
+    if safe["title"]:
+        text = _TITLE_TO_USE_RE.sub(safe["title"].capitalize(), text)
     if not safe["customer_name"]:
         text = " ".join(p for p in _SENTENCE_SPLIT_RE.split(text) if not greets_by_name(p))
     return text
@@ -624,7 +612,7 @@ def identity_lines(variables: Mapping[str, Any], question: Optional[str] = None,
     if not name:
         return None, None
     q = (render_first_message(question, variables) if question
-         else render_first_message(IDENTITY_QUESTION.format(name=name, title=safe["title_to_use"]), {}))
+         else render_first_message(IDENTITY_QUESTION.format(name=name, title="{{title_to_use}}"), variables))
     r = render_first_message(reask, variables) if reask else IDENTITY_REASK.format(name=name)
     return q or None, r or None
 

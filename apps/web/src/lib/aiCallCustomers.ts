@@ -14,7 +14,9 @@ import type { BadgeTone } from "../components/ui";
 export interface AiCallCustomer {
   id: string;
   customerName: string | null;
-  gender: "male" | "female" | "unknown" | string;
+  gender: "male" | "female" | "unspecified" | string;
+  genderSource?: string | null;
+  genderConfidence?: number | null;
   phone: string;
   businessName: string | null;
   followUpDetail: string | null;

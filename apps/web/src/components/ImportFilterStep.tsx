@@ -61,6 +61,8 @@ export interface ImportFilterStepProps {
   onImport: (selection: ImportSelection) => void;
   /** Voicecall: back to the column matching (only when the user asks for it). */
   onChangeColumns?: () => void;
+  /** The Gender cell of a row (its index in the file): the guess, changeable by hand. */
+  genderCell?: (rowIndex: number) => ReactNode;
   /** Shown just above the Import button (Voicecall admins: "Also import into other languages"). */
   beforeImport?: ReactNode;
 }
@@ -98,6 +100,7 @@ export function ImportFilterStep({
   onBack,
   onImport,
   onChangeColumns,
+  genderCell,
   beforeImport,
 }: ImportFilterStepProps) {
   const confirm = useConfirm();
@@ -171,6 +174,7 @@ export function ImportFilterStep({
     });
 
   const extraColumns: DqExtraColumn<DraftRow>[] = [
+    ...(genderCell ? [{ header: "Gender", after: "name" as const, cell: (r: DraftRow) => <td className="px-4 py-3">{genderCell(r.rowIndex)}</td> }] : []),
     { header: "Language", after: "business", cell: (r) => <td className="px-4 py-3 text-xs">{LANGUAGE_LABELS[r.language]}</td> },
     {
       header: "Already used",

@@ -130,7 +130,7 @@ def test_speaking_first_greets_once_and_the_delay_never_greets_again(client, aut
         time.sleep(2.0)  # past the delay: it must not greet a second time
         _send(ws, silence_mulaw(100))
     lines = _agent_lines(sync_engine, call_id)
-    assert len(lines) == 1 and lines[0].startswith("Hi sir")
+    assert len(lines) == 1 and lines[0].startswith("Hi, ")
     assert sum(len(s.texts) for s in fakes.tts.streams) == 1
 
 

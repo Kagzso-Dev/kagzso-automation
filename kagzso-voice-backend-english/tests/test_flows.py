@@ -100,7 +100,7 @@ def test_name_alias_renders_like_customer_name():
     assert llm.render_prompt("Talk to {{name}}.", {}) == "Talk to the customer."
 
 
-@pytest.mark.parametrize("gender,expected", [("male", "Thank you sir."), ("female", "Thank you madam."), ("unknown", "Thank you.")])
+@pytest.mark.parametrize("gender,expected", [("male", "Thank you sir."), ("female", "Thank you Mam."), ("unknown", "Thank you.")])
 def test_title_variable_only_from_the_given_gender(gender, expected):
     assert llm.render_first_message("Thank you {{title}}.", {"customer_name": "Priya", "gender": gender}) == expected
 
@@ -314,7 +314,7 @@ def test_preview_renders_like_a_call(client, auth):
     sample = {"customer_name": "Priya", "gender": "female", "follow_up_detail": "the quotation"}
     r = client.post("/api/flows/preview", headers=auth, json={"flow": nila_copy(), "sample": sample})
     body = r.json()
-    assert body["valid"] and body["greeting"] == "Hi madam, Good morning."
+    assert body["valid"] and body["greeting"] == "Hi Mam, Good morning."
     assert body["system_prompt"] == llm.build_system_prompt(llm.NILA_AGENT["system_prompt"], {
         "customer_name": "Priya", "contact_name": "Priya", "gender": "female", "phone_number": "+910000000000",
         "follow_up_detail": "the quotation", "company_name": None, "business_type": None})

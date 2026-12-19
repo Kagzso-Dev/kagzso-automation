@@ -56,6 +56,12 @@ model Contact {
   status       ContactStatus    @default(ACTIVE)
   createdAt    DateTime         @default(now())
   updatedAt    DateTime         @updatedAt
+  // Gender (0062): who is addressed as Sir / Mam. genderSource: null = not asked yet, "manual" = set by a person or a file's
+  // gender column (never changed by the AI), "llm" = the AI's answer (not known = unspecified; never asked again),
+  // "no_name" = nothing to guess from. Written only through apps/api/src/domain/genderGuess.ts.
+  gender           String  @default("unspecified") @db.VarChar(16) // male | female | unspecified
+  genderSource     String? @db.VarChar(16)
+  genderConfidence Float?
   memberships  ListMembership[]
   emailLogs    EmailLog[]
   unsubscribe  Unsubscribe?
@@ -65,6 +71,7 @@ model Contact {
   archivedAt   DateTime?
   archiveReason String? @db.VarChar(16) // sent | interested | not_interested
 
+  @@index([genderSource])
   @@index([archivedAt])
 }
 
@@ -364,6 +371,12 @@ model WhatsAppContact {
   status       WhatsAppContactStatus @default(ACTIVE)
   createdAt    DateTime              @default(now())
   updatedAt    DateTime              @updatedAt
+  // Gender (0062): who is addressed as Sir / Mam. genderSource: null = not asked yet, "manual" = set by a person or a file's
+  // gender column (never changed by the AI), "llm" = the AI's answer (not known = unspecified; never asked again),
+  // "no_name" = nothing to guess from. Written only through apps/api/src/domain/genderGuess.ts.
+  gender           String  @default("unspecified") @db.VarChar(16) // male | female | unspecified
+  genderSource     String? @db.VarChar(16)
+  genderConfidence Float?
   sends        WhatsAppSend[]
   inbound      WhatsAppInboundMessage[]
   // Auto-remove after send (0048): set when the schedule's "Remove contact" switch archived this contact.
@@ -372,6 +385,7 @@ model WhatsAppContact {
   archivedAt   DateTime?
   archiveReason String? @db.VarChar(16) // sent | interested | not_interested
 
+  @@index([genderSource])
   @@index([archivedAt])
   @@map("whatsapp_contacts")
 }
@@ -719,6 +733,9 @@ model AiCallCustomer {
   id             String              @id @default(cuid())
   customerName   String?             @db.VarChar(100)
   gender         String              @default("unspecified") @db.VarChar(16) // male | female | unspecified (CHECK in migrations 0026, 0042)
+  // Where the gender came from and the AI's confidence (0062): as in Contact.
+  genderSource     String? @db.VarChar(16)
+  genderConfidence Float?
   phone          String              @db.VarChar(20) // E.164, e.g. +919876543210
   // Same as `phone` while the row is live, null once soft-deleted: unique with `language`
   // = "one live customer per number in each language list" (MySQL has no partial index).
@@ -754,6 +771,7 @@ model AiCallCustomer {
   lastAttemptAt DateTime? @map("last_attempt_at") // when the last counted no-answer came in (the retry gap runs from here)
   noAnswerLogId String?   @db.VarChar(191) @map("no_answer_log_id") // the call last counted: one call is never counted twice
 
+  @@index([genderSource])
   @@unique([activePhone, language])
   @@index([language, archivedAt])
   @@index([deletedAt, stage])
@@ -1102,7 +1120,7 @@ model AiAgent {
   businessName      String                 @default("") @db.VarChar(160)
   objective         String?                @db.Text
   contactName       String?                @db.VarChar(100)
-  contactGender     String                 @default("male") @db.VarChar(16) // male | female | unspecified (CHECK in 0031)
+  contactGender     String                 @default("unspecified") @db.VarChar(16) // male | female | unspecified (CHECK in 0031)
   contactPhone      String?                @db.VarChar(20) // E.164
   executiveName     String                 @default("Thaara") @db.VarChar(40)
   companyName       String                 @default("Kagzso Technology Services") @db.VarChar(100)
@@ -1587,9 +1605,16 @@ model LinkedInInboxContact {
   requestSentAt    DateTime?
   connectedAt      DateTime?
   repliedAt        DateTime?
+  // Gender (0062): who is addressed as Sir / Mam. genderSource: null = not asked yet, "manual" = set by a person or a file's
+  // gender column (never changed by the AI), "llm" = the AI's answer (not known = unspecified; never asked again),
+  // "no_name" = nothing to guess from. Written only through apps/api/src/domain/genderGuess.ts.
+  gender           String  @default("unspecified") @db.VarChar(16) // male | female | unspecified
+  genderSource     String? @db.VarChar(16)
+  genderConfidence Float?
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
+  @@index([genderSource])
   @@index([company])
   @@index([connectionStatus])
   @@index([messageStatus])
@@ -1798,9 +1823,16 @@ model LinkedInAssistantContact {
   followUps       Int       @default(0)
   lastFollowUpAt  DateTime?
   addedByEmail    String    @db.VarChar(191)
+  // Gender (0062): who is addressed as Sir / Mam. genderSource: null = not asked yet, "manual" = set by a person or a file's
+  // gender column (never changed by the AI), "llm" = the AI's answer (not known = unspecified; never asked again),
+  // "no_name" = nothing to guess from. Written only through apps/api/src/domain/genderGuess.ts.
+  gender           String  @default("unspecified") @db.VarChar(16) // male | female | unspecified
+  genderSource     String? @db.VarChar(16)
+  genderConfidence Float?
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
+  @@index([genderSource])
   @@index([status, createdAt])
   @@index([templateId])
   @@index([sentAt])
@@ -2173,4 +2205,15 @@ model FollowUpTemplateCopy {
   @@index([kind, industryId, language])
   @@index([sourceTemplateId])
   @@map("followup_template_copies")
+}
+
+// The AI's gender answer for a name (0062), so a name is asked once for every list, import and preview.
+// Not known is stored too (gender "unknown"). The key is a hash: the name itself is not kept here.
+model NameGender {
+  nameKey    String   @id @db.VarChar(64) // sha-256 of the cleaned, lower-case name
+  gender     String   @db.VarChar(16) // male | female | unknown
+  confidence Float
+  createdAt  DateTime @default(now())
+
+  @@map("name_genders")
 }

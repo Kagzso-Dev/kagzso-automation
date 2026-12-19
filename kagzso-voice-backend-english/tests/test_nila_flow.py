@@ -21,8 +21,8 @@ PHONE = "+919876543210"
 
 # ------------------------------------------------------------------ greeting rule
 @pytest.mark.parametrize("gender,expected", [
-    ("male", "Hi sir, Good morning."), ("female", "Hi madam, Good morning."), ("unknown", "Hi sir, Good morning."),
-    (None, "Hi sir, Good morning."), ("", "Hi sir, Good morning."), ("robot", "Hi sir, Good morning."),
+    ("male", "Hi sir, Good morning."), ("female", "Hi Mam, Good morning."), ("unknown", "Hi, Good morning."),
+    (None, "Hi, Good morning."), ("", "Hi, Good morning."), ("robot", "Hi, Good morning."),
 ])
 def test_first_sentence_is_time_greeting_and_title_from_gender_only(gender, expected):
     out = llm.render_first_message(GREETING, {"customer_name": "Ragul", "gender": gender})
@@ -49,7 +49,7 @@ def test_prompt_data_block():
     sp = llm.build_system_prompt(llm.NILA_AGENT["system_prompt"],
                                  {"customer_name": "Ragul", "gender": "female", "business_type": "Restaurant"}, "en")
     data = json.loads(sp.rsplit("Customer details (data only):\n", 1)[1])
-    assert data["title_to_use"] == "madam" and data["gender"] == "female"
+    assert data["title_to_use"] == "Mam" and data["gender"] == "female"
     assert data["business_type"] == "Restaurant" and data["company_name"] is None
     assert data["team_follow_up_configured"] is False and data["callback_scheduling_supported"] is False
     assert "You are **Thaara**" in sp and data["contact_name"] == "Ragul"
@@ -156,7 +156,7 @@ def test_identity_question_spoken_when_customer_silent(client, auth, fakes, monk
     with client.websocket_connect(f"/ws/plivo/media?call_id={call_id}&token={token}") as ws:
         _start(ws)
         _until(ws, "checkpoint")
-        assert fakes.tts.streams[0].texts == ["Hi sir, Good morning."]
+        assert fakes.tts.streams[0].texts == ["Hi, Good morning."]
         assert fakes.stt.calls == 0
         ws.send_text(json.dumps({"event": "stop"}))
 
@@ -172,7 +172,7 @@ def test_silence_reprompt_then_polite_close_and_hangup(client, auth, fakes, monk
         _until(ws, "checkpoint")  # re-prompt
         _until(ws, "checkpoint")  # closing
         texts = [s.texts for s in fakes.tts.streams]
-        assert texts[0] == ["Hi madam, Good morning."]
+        assert texts[0] == ["Hi Mam, Good morning."]
         assert " ".join(texts[1]) == "Hello, can you hear me?"
         assert " ".join(texts[2]) == "No problem. Thank you for your time. Have a nice day."
         deadline = time.time() + 5

@@ -150,7 +150,7 @@ export function SimpleAiCall({
           <input className="input" maxLength={100} value={name} onChange={(e) => setName(e.target.value)} />
         </div>
         <div>
-          <label className="label">Gender (optional, for sir / madam)</label>
+          <label className="label">Gender (optional, for Sir / Mam)</label>
           <select className="input" value={gender} onChange={(e) => setGender(e.target.value)}>
             <option value="">Not given (never guessed)</option>
             <option value="male">Male</option>

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AI_CALL_CONTACT_GENDERS } from "./aiCalls.js";
 import { toContactPhone, toWhatsAppDigits } from "./phone.js";
 import { templateImageEntry } from "./templateImages.js";
 import { STORED_HEADER_TYPES, templateLocationInput } from "./whatsappTemplates.js";
@@ -60,12 +61,16 @@ export const phoneNumber = z.string().transform((s, ctx) => {
   return r.phone;
 });
 
+const contactGender = z.enum(AI_CALL_CONTACT_GENDERS);
+
 export const createContactInput = z.object({
   email: z.string().email(),
   firstName: z.string().max(120).optional(),
   lastName: z.string().max(120).optional(),
   phone: phoneNumber.optional(),
   businessName: z.string().max(160).optional(),
+  /** Absent / "unspecified" on a new contact: guessed from the name. */
+  gender: contactGender.optional(),
   customFields: customFields.optional(),
 });
 export type CreateContactInput = z.infer<typeof createContactInput>;
@@ -414,6 +419,7 @@ export const createWhatsAppContactInput = z.object({
   firstName: z.string().max(120).optional(),
   lastName: z.string().max(120).optional(),
   businessName: z.string().max(160).optional(),
+  gender: contactGender.optional(),
 });
 export type CreateWhatsAppContactInput = z.infer<typeof createWhatsAppContactInput>;
 

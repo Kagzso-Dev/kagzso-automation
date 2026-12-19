@@ -6,7 +6,8 @@
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { LinkedInInboxAction, LinkedInInboxContact, LinkedInInboxSettings, Prisma } from "@prisma/client";
-import { nameUpdate } from "@dispatch/shared";
+import { joinName, nameUpdate, normalizeMadam, normalizeMadamIn, type ImportGenders } from "@dispatch/shared";
+import { genderForWrite, knownGuesses, pickedInPreview } from "../genderGuess.js";
 import { prisma } from "../../prisma.js";
 import {
   CLAIM_STALE_MS,
@@ -282,16 +283,19 @@ export async function getTemplate(id: string) {
   return t;
 }
 
+/** "Madam" in any spelling is saved as "Mam" (shared salutation.ts). */
+const mamTemplate = <T extends { body: string; connectionNote: string | null }>(t: T): T => ({ ...t, body: normalizeMadam(t.body), connectionNote: normalizeMadamIn(t.connectionNote) });
+
 export async function createTemplate(input: { name: string; body: string; connectionNote: string | null }, actor: { id: string; email: string }) {
   return prisma.linkedInInboxTemplate.create({
-    data: { ...input, createdById: actor.id, createdByEmail: actor.email },
+    data: { ...mamTemplate(input), createdById: actor.id, createdByEmail: actor.email },
     include: templateInclude,
   });
 }
 
 export async function updateTemplate(id: string, input: { name: string; body: string; connectionNote: string | null }) {
   await getTemplate(id);
-  const t = await prisma.linkedInInboxTemplate.update({ where: { id }, data: input, include: templateInclude });
+  const t = await prisma.linkedInInboxTemplate.update({ where: { id }, data: mamTemplate(input), include: templateInclude });
   // Queued rows keep the name the log shows in step with the template.
   await prisma.linkedInInboxAction.updateMany({ where: { templateId: id, status: { in: [...OPEN_STATUSES] } }, data: { templateName: input.name } });
   return t;
@@ -358,7 +362,9 @@ const STATUS_RANK: Record<string, number> = { unknown: 0, not_connected: 1, requ
  * (unknown → not connected → pending → connected), so an old file can't undo an accepted request; becoming
  * connected releases any DM waiting for that person.
  */
-export async function importContacts(rows: ParsedLinkedInContact[], source: string) {
+export async function importContacts(parsed: ParsedLinkedInContact[], source: string, genders?: ImportGenders | null) {
+  const rows = parsed.map((r) => ({ ...r, firstName: normalizeMadamIn(r.firstName), lastName: normalizeMadamIn(r.lastName) }));
+  const known = await knownGuesses(rows.map((r) => joinName(r.firstName, r.lastName)));
   let created = 0;
   let updated = 0;
   let unchanged = 0;
@@ -383,6 +389,7 @@ export async function importContacts(rows: ParsedLinkedInContact[], source: stri
               source,
               connectionStatus: r.connectionStatus ?? "unknown",
               connectedAt: r.connectionStatus === "connected" ? new Date() : null,
+              ...genderForWrite({ name: joinName(r.firstName, r.lastName), picked: pickedInPreview(genders, r.profileUrl), file: r.gender, known }),
             },
           });
           created++;
@@ -397,6 +404,15 @@ export async function importContacts(rows: ParsedLinkedInContact[], source: stri
         if (r[k] && r[k] !== old[k]) data[k] = r[k];
       }
       Object.assign(data, nameUpdate(old, r)); // a blank name never replaces a saved one
+      const name = { firstName: old.firstName, lastName: old.lastName, ...nameUpdate(old, r) };
+      const gender = genderForWrite({
+        saved: { ...old, name: joinName(old.firstName, old.lastName) },
+        name: joinName(name.firstName, name.lastName),
+        picked: pickedInPreview(genders, r.profileUrl),
+        file: r.gender,
+        known,
+      });
+      if (Object.entries(gender).some(([k, v]) => old[k as "gender" | "genderSource" | "genderConfidence"] !== v)) Object.assign(data, gender);
       const becomesConnected = r.connectionStatus === "connected" && old.connectionStatus !== "connected";
       if (r.connectionStatus && (STATUS_RANK[r.connectionStatus] ?? 0) > (STATUS_RANK[old.connectionStatus] ?? 0)) {
         data.connectionStatus = r.connectionStatus;

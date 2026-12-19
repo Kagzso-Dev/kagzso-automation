@@ -330,13 +330,8 @@ class Settings(BaseSettings):
     NO_PROVIDER_CALLBACK_SECONDS: int = 120
     # Time zone for the opening "Good morning / afternoon / evening" ({{time_greeting}}).
     CALL_GREETING_TIMEZONE: str = "Asia/Kolkata"
-    # {{title_to_use}} when the contact's gender is missing or not male/female (never guessed).
-    CALL_DEFAULT_TITLE: str = "sir"
-    # AI Agent calls (2026-12-17): male = sir, female = madam, and sir when the gender is not given (not specified or
-    # unknown) - in the identity opening, the AI's title_to_use / address_as and the rules that tell it how to use
-    # them. False = as before: no title without a given gender (the identity opening says Sir, except with
-    # TAMIL_AGENT_ONLY / ENGLISH_AGENT_ONLY, where it says none).
-    AGENT_DEFAULT_TITLE_SIR: bool = False
+    # There is no default title (2026-12-19): male = sir, female = Mam, no given gender = no title (app/core/salutation.py).
+    # CALL_DEFAULT_TITLE and AGENT_DEFAULT_TITLE_SIR are gone; still in an env file, they are ignored (extra="ignore").
     # After a time-of-day opening ("Hi sir, Good morning."), wait this long after it finishes
     # playing before asking "Am I speaking with ...?". Any reply from the customer asks it at once.
     GREETING_WAIT_SECONDS: float = 1.0

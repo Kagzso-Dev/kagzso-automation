@@ -136,7 +136,7 @@ const varCounts = (text: string) => {
 /** Variables Live preview fills with sample values, and what such a value may look like. */
 const RESTORABLE: Record<string, RegExp> = {
   customer_name: /^[\p{L}][\p{L} .'-]{0,59}$|^$/u,
-  title_to_use: /^(sir|madam)?$/i,
+  title_to_use: /^(sir|madam|mam)?$/i,
   time_greeting: /^(good (morning|afternoon|evening))?$/i,
 };
 const PER_GENDER_HEADING = /^[ \t]*#{1,6}[ \t]*(male|female|unknown)\b/i;

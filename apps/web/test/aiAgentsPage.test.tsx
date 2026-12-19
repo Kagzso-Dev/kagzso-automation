@@ -127,7 +127,7 @@ describe("AI Agents page", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Create agent" }));
     expect(field("AI executive name").value).toBe("Thaara");
     expect(field("Calling on behalf of").value).toBe("Kagzso Technology Services");
-    expect(field("Gender (for sir / madam)").value).toBe("male");
+    expect(field("Gender (for Sir / Mam)").value).toBe("unspecified"); // guessed from the name, never Male by default
     expect(screen.getByText("Target duration (1 min)")).toBeTruthy();
     expect(screen.getByText("Maximum duration (1 min 45 s, hard stop)")).toBeTruthy();
     expect(screen.getByText("AI Conversation Instructions")).toBeTruthy();
@@ -137,7 +137,7 @@ describe("AI Agents page", () => {
     fireEvent.change(field("Agent name"), { target: { value: "ABC Hospital - Thaara" } });
     fireEvent.change(field("Calling objective"), { target: { value: "Introduce AI and automation." } });
     fireEvent.change(field("Contact person's name"), { target: { value: "Ragul" } });
-    fireEvent.change(field("Gender (for sir / madam)"), { target: { value: "unspecified" } });
+    fireEvent.change(field("Gender (for Sir / Mam)"), { target: { value: "male" } });
     fireEvent.change(field("AI Conversation Instructions"), { target: { value: "Do not discuss pricing." } });
     await waitFor(() => expect(create.disabled).toBe(false));
     fireEvent.click(create);
@@ -149,7 +149,7 @@ describe("AI Agents page", () => {
         name: "ABC Hospital - Thaara",
         objective: "Introduce AI and automation.",
         contactName: "Ragul",
-        contactGender: "unspecified",
+        contactGender: "male",
         executiveName: "Thaara",
         companyName: "Kagzso Technology Services",
         instructions: "Do not discuss pricing.",

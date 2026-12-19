@@ -61,7 +61,7 @@ describe("checkAiCallCustomerRow", () => {
     expect(checkAiCallCustomerRow({ phone: "123" }).errors).toContain("Invalid phone");
     const other = checkAiCallCustomerRow({ phone: "9876543210", gender: "xyz" });
     expect(other).toMatchObject({ gender: "unspecified", errors: [] });
-    expect(other.warnings.join()).toMatch(/saved as Not specified/);
+    expect(other.warnings.join()).toMatch(/not recognised — guessed from the name/);
     expect(checkAiCallCustomerRow({ phone: "9876543210", email: "nope" }).errors).toContain("Invalid email");
   });
 
@@ -70,7 +70,7 @@ describe("checkAiCallCustomerRow", () => {
       const c = checkAiCallCustomerRow({ phone: "9876543210", gender });
       expect(c.errors).toEqual([]);
       expect(c.gender).toBe("unspecified");
-      expect(c.warnings.join()).toMatch(/No gender — saved as Not specified/);
+      expect(c.warnings.join()).toMatch(/No gender — guessed from the name/);
     }
     for (const gender of ["unknown", "Unknown", "Not specified"]) {
       const c = checkAiCallCustomerRow({ phone: "9876543210", gender });

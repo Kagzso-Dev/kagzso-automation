@@ -1,12 +1,12 @@
 // LinkedIn Outreach (manual assistant) — the pure rules: filling a template, the note limit, which status change is
 // allowed from where, when a follow-up is due, the WhatsApp link and "today" in a time zone. No database, no network.
 
-import { linkedInCharCount } from "@dispatch/shared";
+import { greetingFor, linkedInCharCount, normalizeMadam } from "@dispatch/shared";
 import { ASSISTANT_NOTE_MAX, ASSISTANT_NOTE_WARN, FOLLOW_UP_MAX_DAYS, FOLLOW_UP_MIN_DAYS, MAX_FOLLOW_UPS } from "../../config/linkedinAssistant.js";
 
 /* ------------------------------------------------------------------ variables */
 
-export const ASSISTANT_VARIABLES = ["first_name", "last_name", "company", "role"] as const;
+export const ASSISTANT_VARIABLES = ["first_name", "last_name", "company", "role", "greeting"] as const;
 export type AssistantVariable = (typeof ASSISTANT_VARIABLES)[number];
 /** Also accepted, as another name for {{role}} (LinkedIn Inbox templates say {{position}}). */
 const ALIASES: Record<string, AssistantVariable> = { position: "role" };
@@ -33,6 +33,8 @@ export interface ContactValues {
   lastName?: string | null;
   company?: string | null;
   role?: string | null;
+  /** For {{greeting}}: Sir / Mam, or neither when not known. */
+  gender?: string | null;
 }
 
 export interface Filled {
@@ -47,13 +49,14 @@ export const missingMarker = (v: AssistantVariable) => `[${v.replace("_", " ")} 
 
 export function fillTemplate(text: string, c: ContactValues): Filled {
   const values: Record<AssistantVariable, string> = {
-    first_name: (c.firstName ?? "").trim(),
-    last_name: (c.lastName ?? "").trim(),
+    first_name: normalizeMadam((c.firstName ?? "").trim()),
+    last_name: normalizeMadam((c.lastName ?? "").trim()),
     company: (c.company ?? "").trim(),
     role: (c.role ?? "").trim(),
+    greeting: greetingFor({ name: c.firstName || c.lastName, gender: c.gender }),
   };
   const missing = new Set<AssistantVariable>();
-  const filled = text.replace(VAR_RE, (whole, raw: string) => {
+  const filled = normalizeMadam(text).replace(VAR_RE, (whole, raw: string) => {
     const v = variableOf(raw);
     if (!v) return whole;
     if (!values[v]) {
@@ -83,7 +86,7 @@ export function noteCheck(text: string): NoteCheck {
 }
 
 /** The longest a template's note can get once filled: every variable as a long sample value. */
-const LONG_SAMPLE: ContactValues = { firstName: "Alexandra", lastName: "Krishnamurthy", company: "Northwind Consulting Group", role: "Head of Business Development" };
+const LONG_SAMPLE: ContactValues = { firstName: "Alexandra", lastName: "Krishnamurthy", company: "Northwind Consulting Group", role: "Head of Business Development", gender: "male" };
 
 /** Problems that stop a template being saved (field → message). */
 export function templateProblems(t: { name: string; note: string; followUp1?: string | null; followUp2?: string | null }): Record<string, string> {
@@ -94,7 +97,7 @@ export function templateProblems(t: { name: string; note: string; followUp1?: st
     const text = t[key];
     if (!text || out[key]) continue;
     const unknown = unknownVariables(text);
-    if (unknown.length) out[key] = `Unknown variable${unknown.length > 1 ? "s" : ""}: ${unknown.map((u) => `{{${u}}}`).join(", ")}. Use {{first_name}}, {{last_name}}, {{company}} or {{role}}.`;
+    if (unknown.length) out[key] = `Unknown variable${unknown.length > 1 ? "s" : ""}: ${unknown.map((u) => `{{${u}}}`).join(", ")}. Use {{first_name}}, {{last_name}}, {{company}}, {{role}} or {{greeting}}.`;
     else if (hasStrayBraces(text)) out[key] = "There is a stray “{{” or “}}” that isn't a variable.";
   }
   if (!out.note) {

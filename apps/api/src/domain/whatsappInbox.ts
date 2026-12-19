@@ -8,7 +8,7 @@
 // updates them like any other send.
 
 import { Prisma, type WhatsAppSend } from "@prisma/client";
-import { classifyButtonReply, type ButtonReplyIntent } from "@dispatch/shared";
+import { classifyButtonReply, normalizeMadam, type ButtonReplyIntent } from "@dispatch/shared";
 import { prisma } from "../prisma.js";
 import { logger } from "../logger.js";
 import { sendMediaMessage, sendTextMessage, WhatsAppSendError } from "../services/whatsapp.js";
@@ -348,7 +348,7 @@ export async function sendReply(
   actorEmail: string,
 ): Promise<ThreadMessage> {
   const phone = digits(phoneRaw);
-  const text = (input.text ?? "").trim();
+  const text = normalizeMadam((input.text ?? "").trim());
   if (!text && !input.file) throw new ReplyError(400, "Type a message or attach a file");
 
   const lastInbound = await prisma.whatsAppInboundMessage.findFirst({

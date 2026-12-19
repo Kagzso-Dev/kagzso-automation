@@ -4,7 +4,6 @@ import {
   checkAiCallCustomerRow,
   isContactGender,
   listAiCallCustomersQuery,
-  normalizeAiCallGender,
   normalizeContactGender,
 } from "@dispatch/shared";
 
@@ -225,8 +224,8 @@ describe("E: a callback the customer asked for", () => {
 describe("B: a contact's gender can be Not specified, never a silent Male", () => {
   it("blank or unrecognised is Not specified, with a warning; Male and Female as before", () => {
     expect(checkAiCallCustomerRow({ phone: "9876543210", gender: "" }).gender).toBe("unspecified");
-    expect(checkAiCallCustomerRow({ phone: "9876543210", gender: "" }).warnings).toContain("No gender — saved as Not specified");
-    expect(checkAiCallCustomerRow({ phone: "9876543210", gender: "Mrs." }).warnings).toContain('Gender "Mrs." — saved as Not specified');
+    expect(checkAiCallCustomerRow({ phone: "9876543210", gender: "" }).warnings).toContain("No gender — guessed from the name");
+    expect(checkAiCallCustomerRow({ phone: "9876543210", gender: "Mrs." }).warnings).toContain('Gender "Mrs." not recognised — guessed from the name');
     expect(checkAiCallCustomerRow({ phone: "9876543210", gender: "M" }).gender).toBe("male");
     expect(checkAiCallCustomerRow({ phone: "9876543210", gender: "Female" }).gender).toBe("female");
     for (const word of ["unspecified", "Not specified", "unknown", "N/A"]) {
@@ -237,9 +236,8 @@ describe("B: a contact's gender can be Not specified, never a silent Male", () =
     expect(normalizeContactGender(undefined)).toBe("unspecified");
   });
 
-  it("the form and the list filter accept it; the upload-file AI Call rows keep their own rule", () => {
+  it("the form and the list filter accept it", () => {
     expect(aiCallCustomerInput.parse({ phone: "9876543210", gender: "unspecified" }).gender).toBe("unspecified");
     expect(listAiCallCustomersQuery.parse({ gender: "unspecified" }).gender).toBe("unspecified");
-    expect(normalizeAiCallGender("")).toBe("male"); // unchanged for the other callers
   });
 });

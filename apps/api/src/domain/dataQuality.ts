@@ -68,7 +68,7 @@ export interface DqCounts {
 
 const PLACEHOLDER_NAMES = new Set([
   "test", "testing", "na", "n a", "none", "null", "nil", "unknown", "xxx", "xx", "x", "abc", "asdf",
-  "customer", "client", "sir", "madam", "mr", "mrs", "ms", "name", "no name", "nobody",
+  "customer", "client", "sir", "madam", "mam", "mr", "mrs", "ms", "name", "no name", "nobody",
 ]);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 // Compared without dots, dashes and underscores: "no-email", "n.a", "not_available" match too.

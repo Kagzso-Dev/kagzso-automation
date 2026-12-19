@@ -10,6 +10,7 @@ import { startSendScheduler } from "./queue/sendScheduler.js";
 import { initSentry } from "./observability/sentry.js";
 import { productionConfigWarnings } from "./config/productionChecks.js";
 import { startInterestedLeadsTicker } from "./queue/interestedLeadsTicker.js";
+import { startGenderGuessTicker } from "./queue/genderGuessTicker.js";
 
 initSentry("worker");
 for (const warning of productionConfigWarnings()) logger.warn({ check: "production-config" }, warning);
@@ -24,6 +25,8 @@ const scheduleFlags = sendScheduleFlags();
 const sendScheduler = scheduleFlags.email || scheduleFlags.whatsapp || scheduleFlags.calls ? startSendScheduler() : null;
 // Interested leads (migration 0053): one settings read per tick while its mode is Off (the default) — nothing is read or sent.
 const interestedLeads = startInterestedLeadsTicker();
+// Contact genders (migration 0062): contacts without one are guessed from the name, in the background.
+const genderGuess = startGenderGuessTicker();
 logger.info({ workers: workers.length }, "queue workers + scheduler started (MySQL-backed)");
 
 async function shutdown(signal: string) {
@@ -31,6 +34,7 @@ async function shutdown(signal: string) {
   hardStopFinalizer?.stop();
   sendScheduler?.stop();
   interestedLeads.stop();
+  genderGuess.stop();
   await scheduler.stop();
   await Promise.allSettled(workers.map((w) => w.stop()));
   await prisma.$disconnect();

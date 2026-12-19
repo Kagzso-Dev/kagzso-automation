@@ -27,6 +27,7 @@ export * from "./contactStats.js";
 export * from "./contactArchive.js";
 export * from "./linkedinInbox.js";
 export * from "./contactFields.js";
+export * from "./salutation.js";
 export * from "./contactImportRows.js";
 export * from "./linkedinProfileUrl.js";
 export * from "./listSearch.js";

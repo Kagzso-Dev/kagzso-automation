@@ -234,7 +234,7 @@ Calls run the voice backend's standard **Nila** flow (`VOICE_AGENT_NAME=Nila`, t
 `Radhi` and `Kayal` also still work): *"Hi sir, Good afternoon."* → after a 1-second pause, or as soon as the customer
 says anything, *"Am I speaking with Raagul, sir?"* → *"Thank you, sir. This is Nila from Kexo AI and
 Automation… one minute?"* → short intro → the repetitive-work question → *"useful for your business?"* →
-close (sir / madam from the given gender, otherwise `CALL_DEFAULT_TITLE`; do-not-call always wins). Nila
+close (Sir / Mam from the gender, no title when it is not known; do-not-call always wins). Nila
 needs a `customer_name` — rows without one fail with a clear error. Set `VOICE_AGENT_NAME=Follow-up`
 instead to use the follow-up agent, which greets *"Hello Mr. Ragul, this is Nila from Kagzso AI and
 Automation…"* and opens with
@@ -306,7 +306,7 @@ flag off (or the picker left on *Default flow*), calls go out exactly as before.
   do-not-call ends the call, no false claims, never ask for OTPs / card details), unanswered /
   busy / voicemail handling, do-not-call lists, caps, auth and webhook signatures.
 - **Variables:** `{{customer_name}}` (or `{{name}}`), `{{honorific}}` (Mr./Ms.), `{{title}}`
-  (sir/madam), `{{gender}}`, `{{addressed_name}}`, `{{follow_up_detail}}`, `{{company_name}}`,
+  (Sir / Mam, empty when the gender is not known), `{{gender}}`, `{{addressed_name}}`, `{{follow_up_detail}}`, `{{company_name}}`,
   `{{business_type}}`. Anything else, including `{{phone_number}}`, is rejected.
 - **Versions:** saving creates or updates the flow's single draft; **Publish** freezes it as
   version *n* (published versions are never edited; *Restore into draft* copies an old one back).
@@ -346,7 +346,7 @@ leaves it out of what they get). It teaches that flow's agent who it is, its ton
 
 - **Entries:** *Agent & tone* — the **agent profile** (agent name, company, business type, business
   objective, why we call, who we call, approved company introduction, good outcome) plus role,
-  formality, warmth, energy, politeness, pace, sentence length, how often to say sir / madam, English
+  formality, warmth, energy, politeness, pace, sentence length, how often to say Sir / Mam, English
   mix for mixed flows and what to avoid (defaults are read from the flow's script); *Expressions*
   (short approved phrases per situation — greeting, acknowledge, agree, empathy, busy, unsure, clarification,
   re-ask, transition, price question, objection, polite refusal, who is calling, AI disclosure, thanks,
@@ -422,6 +422,14 @@ With `ENABLE_AI_CALLS=true`, admins get an **AI Call Customers** page in the sid
   imported, then a summary of imported / skipped / duplicates). *Download sample file* gives
   `scripts/sample-ai-call-customers.xlsx`. *Delete* is a soft delete: the row leaves the list, but its
   call history and do-not-call status are kept.
+- **Gender (Sir / Mam, every contact list):** set by hand (or by a file's gender column) always wins and is never
+  changed. Not given: the worker asks the Data Quality AI for it from the name, 50 names per request, each contact and
+  each name once (`genderSource` = `manual` / `llm`; `.env.example`, `GENDER_GUESS_*`). Not known or not sure, AI off or
+  down: a greeting without Sir / Mam. The guess is shown in the lists and the import previews; changing it there makes it
+  manual. "Madam" in any spelling is saved and sent as "Mam" (`packages/shared/src/salutation.ts`, and
+  `app/core/salutation.py` in the voice backend). In templates use `{{greeting}}`: "Hi Priya Mam", "Hi Karthik Sir",
+  "Hi Alex", "Hello". Older data: `npm run contacts:mam:plan` and `npm run contacts:reguess:plan` list, the same without
+  `:plan` writes.
 - **Phone numbers (+91 default):** every customer phone goes through the shared
   `normalizePhoneE164`. A 10-digit number, `91XXXXXXXXXX`, `0XXXXXXXXXX` and `+91 XXXXX XXXXX` all
   become `+91XXXXXXXXXX`. A number with another explicit country code (`+44 …`) is kept. Customers

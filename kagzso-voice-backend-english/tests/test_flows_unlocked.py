@@ -23,6 +23,8 @@ RENDER_SHA256 = {
     "thaara-natural.json": "0a48c7de5705074657c6cf2e1c3fdb213026e4bda6ee62286d1ac9010b102536",
     "pooja.json": "c90228a700f7eba5028606c26f0bc512c4b91abd67b66f4f2d3647e6db8cbb2c",
 }
+# The built-in Nila after its wording changed on purpose: "Mam", and no title when the gender is not known.
+BUILTIN_NILA_SHA256 = "c083b62fb1355ac0d16eea8407fad84901de4c9288c8a90d41b77912006bf3e2"
 VARS = {"customer_name": "Ragul", "gender": "male", "phone_number": "+919876543210"}
 
 
@@ -55,7 +57,7 @@ def test_the_builtin_nila_has_the_five_as_editable_text_and_renders_the_same():
     blocks = {b.id: b for b in flow.blocks}
     for block_id, key in FIVE.items():
         assert not hasattr(blocks[block_id], "locked") and blocks[block_id].text == LOCKED_BLOCKS[key]
-    assert _sha(render_blocks(flow)) == RENDER_SHA256["nila.json"]
+    assert _sha(render_blocks(flow)) == BUILTIN_NILA_SHA256
 
 
 def test_only_runtime_data_and_data_safety_stay_locked_exactly_once():

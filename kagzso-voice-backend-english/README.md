@@ -319,7 +319,7 @@ $h = @{ "X-API-Key" = "<your ADMIN_API_KEY>" }
 $body = @{
   phone_number  = "+919876543210"    # your own verified number, E.164
   customer_name = "Ragul"            # required: first sentence is "Hi, is this Ragul?"
-  gender        = "male"             # male | female | unknown  -> sir / madam / no title
+  gender        = "male"             # male | female | unknown  -> Sir / Mam / no title
   company_name  = "ABC Restaurant"   # optional
   business_type = "Restaurant"       # optional
   agent_id      = 2                  # 2 = Nila (check GET /api/agents)
@@ -396,7 +396,7 @@ WS /ws/plivo/media   "start" event (callId, streamId)                    status:
 ```
 
 - **Nila agent (id 2; `agent_name` "Radhi" or "Kayal" also finds it):** Kagzso outbound screening + handoff, then a 1-minute Tamil/Tanglish conversation. The script lives in [app/flows/builtin/nila.json](app/flows/builtin/nila.json) as blocks that join into the prompt; edit a block's text and restart (it is synced into MySQL on startup). Admins can also edit copies in Dispatch's **Call Flows** page.
-- **Screening flow:** `Hi sir, Good afternoon.` (spoken verbatim by the system, never via the LLM; time of day from `CALL_GREETING_TIMEZONE`, title from the `gender` field, otherwise `CALL_DEFAULT_TITLE`) → after `GREETING_WAIT_SECONDS` (1.0), or at once when the customer says anything, `Am I speaking with Ragul, sir?` (also scripted; a do-not-call request or an "are you a bot?" question goes to the script instead) → identity confirmed → `Thank you, sir. This is Nila from Kexo AI and Automation… Is that okay?` → permission → business conversation. Busy / not interested / do-not-call / wrong person end the call immediately. `customer_name` is required for Nila (422 otherwise). The first sentence is spoken ~`GREETING_DELAY_MS` after answer, or right after the customer's "Hello?".
+- **Screening flow:** `Hi sir, Good afternoon.` (spoken verbatim by the system, never via the LLM; time of day from `CALL_GREETING_TIMEZONE`, title from the `gender` field, none when it is not known) → after `GREETING_WAIT_SECONDS` (1.0), or at once when the customer says anything, `Am I speaking with Ragul, sir?` (also scripted; a do-not-call request or an "are you a bot?" question goes to the script instead) → identity confirmed → `Thank you, sir. This is Nila from Kexo AI and Automation… Is that okay?` → permission → business conversation. Busy / not interested / do-not-call / wrong person end the call immediately. `customer_name` is required for Nila (422 otherwise). The first sentence is spoken ~`GREETING_DELAY_MS` after answer, or right after the customer's "Hello?".
 - **Start of the call (time-of-day openings):** after answer the agent listens for `FIRST_SPEECH_WAIT_SECONDS` (3.0, range 2.0-4.0). The customer's first words play the greeting at once - they are not answered or carried into the conversation, except do-not-call / "are you a bot?", which the script answers and the greeting is skipped. Silence plays it when the wait ends; it never starts while the customer is talking (waits up to 2 s for them to stop). Only the greeting is spoken at `GREETING_TTS_SPEED` (0.95, Sarvam pace 0.5-2.0); the pre-rendered greeting is cached per text and speed. A `greeting_started` event logs the time from answer to greeting.
 - **Silence:** after the agent speaks, `SILENCE_REPROMPT_SECONDS` of silence triggers "Hello, கேக்குதா? Hear பண்றீங்களா?" (once); more silence gets "No problem. Thank you for your time. Have a nice day." and a hangup.
 - **Silence after the identity question** (`Am I speaking with …?`): `IDENTITY_SILENCE_WAIT_SECONDS` (2.0, counted from the end of its audio) → the question is asked once more → the same wait → the silence re-prompt → the normal silence flow above closes the call. Any words from the customer cancel this, and words spoken over the repeat or the re-prompt stop it at once.
@@ -417,8 +417,8 @@ WS /ws/plivo/media   "start" event (callId, streamId)                    status:
   - **One agent's identity opening (`autonomous.fixed_greeting`):** a Tamil agent with "Open every call with the fixed
     identity greeting" ticked in Dispatch is published with this flag, and its greeting ("Hello. Good morning, Sir. நான்
     …, …-ல இருந்து பேசுறேன். Am I speaking with <name>, Sir?") opens its calls word for word whatever
-    `AGENT_FIXED_GREETING` says. Time of day = India time; Sir / Madam from the given gender, Sir when none (its own
-    rule, not `CALL_DEFAULT_TITLE`); without a name the question is left out. The LLM is told the question was asked, so
+    `AGENT_FIXED_GREETING` says. Time of day = India time; Sir / Mam from the given gender, no title when it is
+    not known; without a name the question is left out. The LLM is told the question was asked, so
     it never asks it again. Other agents, and greetings fixed by `AGENT_FIXED_GREETING`: as before.
 - **Outcomes:**
   - Values: `interested`, `not_interested`, `callback_requested`, `do_not_call`, `wrong_person`, `busy`, `voicemail`, `no_answer`, `call_failed`, `completed`, `unknown`, `hung_up_early`, `voice_error`.
@@ -540,7 +540,8 @@ Dispatch (the email-automation-platform in the parent folder) places calls throu
 - `agent_name` can be sent instead of `agent_id`. One of the two is required.
 - The built-in **Follow-up** agent (`app/flows/builtin/followup.json`) opens with
   *"Hello {{addressed_name}}, this is Nila calling…"*. `addressed_name` is "Mr. Ragul" or "Ms. Priya",
-  or just "Ragul" when gender is unknown; gender is never guessed. The agent then uses
+  or just "Ragul" when gender is unknown (Dispatch guesses a missing gender from the name before the call; this
+  backend never guesses). The agent then uses
   `follow_up_detail` as the call context: *"I'm calling regarding: …"*.
 - `follow_up_detail` is sanitized like every other customer field and capped at 300 characters.
 - `customer_business` is the contact's own business, sent by Dispatch with every call. It stays on the call, never on

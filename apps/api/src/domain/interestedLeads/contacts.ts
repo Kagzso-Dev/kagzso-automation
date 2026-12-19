@@ -15,10 +15,11 @@
 // message still waiting in the queue, and removes its "Interested" tag. Nothing here sends a message.
 
 import type { InterestedLead, Prisma } from "@prisma/client";
-import { maskPhone, nameFromFull } from "@dispatch/shared";
+import { joinName, maskPhone, nameFromFull, normalizeMadamIn } from "@dispatch/shared";
 import { optOutUnsubscribesContact } from "../../config/interestedLeads.js";
 import { logger } from "../../logger.js";
 import { prisma } from "../../prisma.js";
+import { genderForWrite, knownGuesses, voicecallPickedGender } from "../genderGuess.js";
 import { listSearchWhere } from "../listSearch.js";
 import { deps } from "./deps.js";
 import { interestTagLabel, rateOf, SUPPRESSION_LABEL, SUPPRESSION_REASONS, type SuppressionReason } from "./rules.js";
@@ -259,8 +260,10 @@ export async function moveToContacts(leadId: string, actor: Actor | null, now = 
   if (contact && OPTED_OUT_CONTACT.has(contact.status)) return skip(`WhatsApp contact is ${contact.status.toLowerCase()} (opted out)`);
   if (!contact) {
     try {
-      const { firstName, lastName } = nameFromFull(lead.customerName);
-      contact = await prisma.whatsAppContact.create({ data: { phone, firstName, lastName }, select: { id: true, status: true } });
+      const { firstName, lastName } = nameFromFull(normalizeMadamIn(lead.customerName));
+      const name = joinName(firstName, lastName);
+      const gender = genderForWrite({ name, picked: await voicecallPickedGender(lead.phone, lead.language), known: await knownGuesses([name]) });
+      contact = await prisma.whatsAppContact.create({ data: { phone, firstName, lastName, ...gender }, select: { id: true, status: true } });
       result = "created";
     } catch (err) {
       if ((err as { code?: string })?.code !== "P2002") throw err;

@@ -59,7 +59,7 @@ const SAMPLE: ContactValues = { firstName: "Sample", lastName: "Person", company
 export function templateRunProblems(t: TemplateText, opts: { needsNote: boolean; missingFiles: string[] }): string[] {
   const out: string[] = [];
   const unknown = [...new Set([...unknownVariables(t.body), ...unknownVariables(t.connectionNote ?? "")])];
-  if (unknown.length) out.push(`Unknown variable${unknown.length > 1 ? "s" : ""}: ${unknown.map((u) => `{{${u}}}`).join(", ")}. Use {{first_name}}, {{last_name}}, {{company}} or {{position}}.`);
+  if (unknown.length) out.push(`Unknown variable${unknown.length > 1 ? "s" : ""}: ${unknown.map((u) => `{{${u}}}`).join(", ")}. Use {{first_name}}, {{last_name}}, {{company}}, {{position}} or {{greeting}}.`);
   if (linkedInLeftoverBraces(renderTemplate(t.body, SAMPLE).text)) out.push("The message has a stray “{{” or “}}” that isn't a variable.");
   if (t.connectionNote && linkedInLeftoverBraces(renderTemplate(t.connectionNote, SAMPLE).text)) out.push("The connection note has a stray “{{” or “}}” that isn't a variable.");
   const greetings = linkedInGreetingLines(t.body);

@@ -158,12 +158,12 @@ def test_ai_question_at_the_greeting_gets_the_honest_answer(client, auth, fakes)
 # ------------------------------------------------------------------ titles
 def test_female_title_in_the_spoken_lines(client, auth, fakes):
     spoken = _turns(client, auth, fakes, [("Hello?", None), ("Yes", None)], gender="female", customer_name="Priya")
-    assert spoken == ["Hi madam, Good morning.", "Am I speaking with Priya, madam?"]
+    assert spoken == ["Hi Mam, Good morning.", "Am I speaking with Priya, Mam?"]
 
 
-def test_unknown_gender_uses_the_default_title(client, auth, fakes):
+def test_unknown_gender_hears_no_title(client, auth, fakes):
     spoken = _turns(client, auth, fakes, [("Hello?", None), ("Yes", None)], gender=None)
-    assert spoken == [GREETING, IDENTITY]
+    assert spoken == ["Hi, Good morning.", "Am I speaking with Ragul?"]
 
 
 def test_call_without_a_name_is_placed(client, auth):
@@ -177,7 +177,7 @@ def test_prompt_keeps_the_safety_layer_and_the_locked_blocks():
     assert llm.SAFETY_RULES in prompt
     for heading in ("# DO NOT CALL — HIGHEST PRIORITY", "# WRONG PERSON", "# CUSTOMER DATA SAFETY", "# OUTCOME RULES"):
         assert heading in prompt
-    assert '"Hi sir, Good morning."' in prompt and '"Am I speaking with Ragul, sir?"' in prompt
+    assert '"Hi, Good morning."' in prompt and '"Am I speaking with Ragul?"' in prompt
 
 
 # ------------------------------------------------------------------ the rename
@@ -217,15 +217,16 @@ def test_old_agent_name_still_finds_the_agent(client, auth, sync_engine, old_nam
 
 
 # ------------------------------------------------------------------ preview with sample data
-@pytest.mark.parametrize("gender,title", [("male", "sir"), ("female", "madam"), (None, "sir")])
+@pytest.mark.parametrize("gender,title", [("male", "sir"), ("female", "Mam"), (None, "")])
 def test_preview_renders_the_opening_by_gender(client, auth, gender, title):
     sample = {"customer_name": "Ragul", **({"gender": gender} if gender else {})}
     r = client.post("/api/flows/preview", headers=auth, json={"flow": nila_copy(), "sample": sample})
     body = r.json()
     assert r.status_code == 200 and body["valid"]
-    assert body["greeting"] == f"Hi {title}, Good morning."
-    assert f'"Am I speaking with Ragul, {title}?"' in body["system_prompt"]
-    assert f'"Thank you, {title}. This is Thaara from Kexo AI and Automation.' in body["system_prompt"]
+    assert body["greeting"] == f"Hi{f' {title}' if title else ''}, Good morning."
+    comma = f", {title}" if title else ""
+    assert f'"Am I speaking with Ragul{comma}?"' in body["system_prompt"]
+    assert f'"Thank you{comma}. This is Thaara from Kexo AI and Automation.' in body["system_prompt"]
     assert f'"title_to_use": "{title}"' in body["system_prompt"]
 
 

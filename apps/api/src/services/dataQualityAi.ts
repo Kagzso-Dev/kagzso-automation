@@ -18,6 +18,8 @@ export class AiError extends Error {
     public readonly retryAfterMs: number | null = null,
     /** The key or account was refused (401 / 403): no other row can work either. */
     public readonly denied = false,
+    /** No reply within the time given. */
+    public readonly timedOut = false,
   ) {
     super(message);
     this.name = "AiError";
@@ -70,8 +72,9 @@ async function request(path: string, init: RequestInit, timeoutMs: number, s: Ai
     try {
       res = await fetch(url, { ...init, headers: { ...(init.headers as Record<string, string>), ...authHeaders(s) }, signal: AbortSignal.timeout(timeoutMs) });
     } catch (err) {
-      const why = err instanceof Error && err.name === "TimeoutError" ? `no reply within ${Math.round(timeoutMs / 1000)}s` : err instanceof Error ? err.message : String(err);
-      throw new AiError(`${label} unreachable: ${why}`);
+      const timedOut = err instanceof Error && err.name === "TimeoutError";
+      const why = timedOut ? `no reply within ${Math.round(timeoutMs / 1000)}s` : err instanceof Error ? err.message : String(err);
+      throw new AiError(`${label} unreachable: ${why}`, null, false, timedOut);
     }
     const body = await res.json().catch(() => null);
     if (res.status === 429) {
@@ -128,8 +131,11 @@ export async function checkAi(s: AiSettings = dataQualityConfig.ai): Promise<AiH
   return health;
 }
 
-/** One generation that must answer with a JSON object; returns it parsed. Throws AiError. */
-export async function generateJson(prompt: string, s: AiSettings = dataQualityConfig.ai): Promise<unknown> {
+/**
+ * One generation that must answer with a JSON object; returns it parsed. Throws AiError.
+ * maxTokens: room for a long answer (a list of names); absent = the short limits of a row's score.
+ */
+export async function generateJson(prompt: string, s: AiSettings = dataQualityConfig.ai, opts: { maxTokens?: number } = {}): Promise<unknown> {
   const json = { "Content-Type": "application/json" };
   let text = "";
   if (s.provider === "ollama") {
@@ -146,7 +152,7 @@ export async function generateJson(prompt: string, s: AiSettings = dataQualityCo
           // Thinking models (qwen3, …) would otherwise spend the whole answer budget thinking and
           // return an empty response; models without thinking ignore it.
           think: false,
-          options: { temperature: 0, num_predict: 200 },
+          options: { temperature: 0, num_predict: opts.maxTokens ?? 200 },
         }),
       },
       s.timeoutMs,
@@ -163,7 +169,7 @@ export async function generateJson(prompt: string, s: AiSettings = dataQualityCo
           model: s.model,
           messages: [{ role: "user", content: prompt }],
           temperature: 0,
-          max_completion_tokens: 300,
+          max_completion_tokens: opts.maxTokens ?? 300,
           response_format: { type: "json_object" },
         }),
       },
@@ -181,7 +187,7 @@ export async function generateJson(prompt: string, s: AiSettings = dataQualityCo
         body: JSON.stringify({
           contents: [{ role: "user", parts: [{ text: prompt }] }],
           // Room for a thinking model's own thinking before the short JSON answer.
-          generationConfig: { temperature: 0, maxOutputTokens: 1024, responseMimeType: "application/json" },
+          generationConfig: { temperature: 0, maxOutputTokens: opts.maxTokens ? opts.maxTokens + 1024 : 1024, responseMimeType: "application/json" },
         }),
       },
       s.timeoutMs,

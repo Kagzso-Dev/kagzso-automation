@@ -7,7 +7,7 @@ import { z } from "zod";
 // ({{1}}, {{2}} …) only — that is what Dispatch sends.
 
 /** Recipient fields a template variable can be filled from (see buildWhatsAppVars). */
-export const DISPATCH_TEMPLATE_FIELDS = ["first_name", "last_name", "full_name", "business_name", "phone"] as const;
+export const DISPATCH_TEMPLATE_FIELDS = ["first_name", "last_name", "full_name", "business_name", "phone", "greeting"] as const;
 export type DispatchTemplateField = (typeof DISPATCH_TEMPLATE_FIELDS)[number];
 
 /** Template languages offered in the form (Meta codes; others can be typed). */

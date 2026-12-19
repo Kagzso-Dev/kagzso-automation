@@ -33,6 +33,7 @@ const FIELD_LABEL: Record<DispatchTemplateField, string> = {
   full_name: "Full name",
   business_name: "Business name",
   phone: "Phone",
+  greeting: "Greeting (Hi Priya Mam / Hi Alex)",
 };
 const HEADER_ACCEPT: Record<string, string> = {
   IMAGE: ".jpg,.jpeg,.png,image/jpeg,image/png",

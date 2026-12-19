@@ -3,6 +3,8 @@
 // network service.
 
 import type { LinkedInAssistantContact, LinkedInAssistantSettings, LinkedInAssistantTemplate } from "@prisma/client";
+import { joinName, normalizeMadam, normalizeMadamIn, type ImportGenders } from "@dispatch/shared";
+import { genderForWrite, knownGuesses, pickedInPreview } from "../genderGuess.js";
 import type { ParsedLinkedInContact } from "../linkedinInbox/import.js";
 import { normalizeProfileUrl } from "../linkedinInbox/rules.js";
 import {
@@ -120,7 +122,7 @@ export async function saveSettings(input: SettingsInput, actor: Actor) {
   const before = await getSettings();
   const s = await prisma.linkedInAssistantSettings.update({
     where: { id: SETTINGS_ID },
-    data: { ...input, whatsappText: input.whatsappText.trim(), updatedByEmail: actor.email },
+    data: { ...input, whatsappText: normalizeMadam(input.whatsappText.trim()), updatedByEmail: actor.email },
   });
   const changed = (Object.keys(input) as (keyof SettingsInput)[]).filter((k) => before[k] !== s[k]);
   if (changed.length) await logEvent("settings_saved", actor, { detail: `Changed: ${changed.join(", ")}` });
@@ -167,9 +169,12 @@ function checkTemplate(t: TemplateInput) {
   if (Object.keys(problems).length) throw new AssistantError("Check the highlighted fields.", 400, { fields: problems });
 }
 
+/** "Madam" in any spelling is saved as "Mam" (shared salutation.ts). */
+const mamTemplate = (t: TemplateInput): TemplateInput => ({ ...t, note: normalizeMadam(t.note), followUp1: normalizeMadamIn(t.followUp1), followUp2: normalizeMadamIn(t.followUp2) });
+
 export async function createTemplate(t: TemplateInput, actor: Actor) {
   checkTemplate(t);
-  const row = await prisma.linkedInAssistantTemplate.create({ data: { ...t, createdByEmail: actor.email } });
+  const row = await prisma.linkedInAssistantTemplate.create({ data: { ...mamTemplate(t), createdByEmail: actor.email } });
   await logEvent("template_created", actor, { detail: `“${row.name}”` });
   return row;
 }
@@ -178,7 +183,7 @@ export async function updateTemplate(id: string, t: TemplateInput, actor: Actor)
   checkTemplate(t);
   const found = await prisma.linkedInAssistantTemplate.findUnique({ where: { id } });
   if (!found) throw new AssistantError("Template not found", 404);
-  const row = await prisma.linkedInAssistantTemplate.update({ where: { id }, data: t });
+  const row = await prisma.linkedInAssistantTemplate.update({ where: { id }, data: mamTemplate(t) });
   await logEvent("template_updated", actor, { detail: `“${row.name}”` });
   return row;
 }
@@ -209,6 +214,10 @@ export interface NewContact {
   role?: string | null;
   notes?: string | null;
   sourceContactId?: string | null;
+  /** The gender to start with (a file's column, or copied from LinkedIn Inbox); absent = guessed from the name. */
+  gender?: string | null;
+  /** gender was set by a person there (kept as manual, "Not specified" too). */
+  genderByHand?: boolean;
 }
 
 export interface AddResult {
@@ -224,7 +233,7 @@ const clip = (v: string | null | undefined, max: number) => {
 };
 
 /** Adds people (de-duplicated by profile link). Anyone on the do-not-contact list is never added. */
-export async function addContacts(rows: NewContact[], source: string, templateId: string | null, actor: Actor): Promise<AddResult> {
+export async function addContacts(rows: NewContact[], source: string, templateId: string | null, actor: Actor, genders?: ImportGenders | null): Promise<AddResult> {
   await templateOrThrow(templateId);
   const out: AddResult = { added: 0, alreadyListed: 0, doNotContact: 0, invalidUrl: 0 };
   const seen = new Set<string>();
@@ -240,8 +249,9 @@ export async function addContacts(rows: NewContact[], source: string, templateId
       continue;
     }
     seen.add(url);
-    clean.push({ ...r, profileUrl: url });
+    clean.push({ ...r, firstName: normalizeMadamIn(r.firstName), lastName: normalizeMadamIn(r.lastName), profileUrl: url });
   }
+  const known = await knownGuesses(clean.map((r) => joinName(r.firstName, r.lastName)));
   const urls = clean.map((r) => r.profileUrl);
   const blocked = new Set((await prisma.linkedInAssistantDoNotContact.findMany({ where: { profileUrl: { in: urls } }, select: { profileUrl: true } })).map((d) => d.profileUrl));
   const listed = new Set((await prisma.linkedInAssistantContact.findMany({ where: { profileUrl: { in: urls } }, select: { profileUrl: true } })).map((c) => c.profileUrl));
@@ -267,6 +277,12 @@ export async function addContacts(rows: NewContact[], source: string, templateId
           sourceContactId: r.sourceContactId ?? null,
           templateId,
           addedByEmail: actor.email,
+          ...genderForWrite({
+            name: joinName(r.firstName, r.lastName),
+            picked: pickedInPreview(genders, r.profileUrl) ?? (r.genderByHand ? r.gender : null),
+            file: r.gender,
+            known,
+          }),
         },
       });
       out.added++;
@@ -280,7 +296,7 @@ export async function addContacts(rows: NewContact[], source: string, templateId
 }
 
 /** From a CSV / XLSX / Connections.csv read by the LinkedIn Inbox's own reader (used read-only). */
-export const fromParsed = (c: ParsedLinkedInContact): NewContact => ({ profileUrl: c.profileUrl, firstName: c.firstName, lastName: c.lastName, company: c.company, role: c.position });
+export const fromParsed = (c: ParsedLinkedInContact): NewContact => ({ profileUrl: c.profileUrl, firstName: c.firstName, lastName: c.lastName, company: c.company, role: c.position, gender: c.gender });
 
 /** LinkedIn Inbox contacts, READ ONLY, for "Add from LinkedIn Inbox". */
 export async function inboxContacts(q: { search?: string; page: number; pageSize: number }) {
@@ -298,9 +314,9 @@ export async function inboxContacts(q: { search?: string; page: number; pageSize
 }
 
 export async function addFromInbox(ids: string[], templateId: string | null, actor: Actor): Promise<AddResult> {
-  const rows = await prisma.linkedInInboxContact.findMany({ where: { id: { in: ids.slice(0, ASSISTANT_ADD_MAX) } }, select: { id: true, profileUrl: true, firstName: true, lastName: true, company: true, position: true } });
+  const rows = await prisma.linkedInInboxContact.findMany({ where: { id: { in: ids.slice(0, ASSISTANT_ADD_MAX) } }, select: { id: true, profileUrl: true, firstName: true, lastName: true, company: true, position: true, gender: true, genderSource: true } });
   return addContacts(
-    rows.map((r) => ({ profileUrl: r.profileUrl, firstName: r.firstName, lastName: r.lastName, company: r.company, role: r.position, sourceContactId: r.id })),
+    rows.map((r) => ({ profileUrl: r.profileUrl, firstName: r.firstName, lastName: r.lastName, company: r.company, role: r.position, sourceContactId: r.id, ...(r.genderSource === "manual" ? { gender: r.gender, genderByHand: true } : {}) })),
     "inbox",
     templateId,
     actor,
@@ -321,15 +337,19 @@ export async function updateContact(id: string, patch: ContactPatch, actor: Acto
   if (!c) throw new AssistantError("Contact not found", 404);
   if (patch.templateId !== undefined) await templateOrThrow(patch.templateId);
   const data: Record<string, string | null> = {};
-  if (patch.firstName !== undefined) data.firstName = clip(patch.firstName, 120);
-  if (patch.lastName !== undefined) data.lastName = clip(patch.lastName, 120);
+  if (patch.firstName !== undefined) data.firstName = clip(normalizeMadamIn(patch.firstName), 120);
+  if (patch.lastName !== undefined) data.lastName = clip(normalizeMadamIn(patch.lastName), 120);
   if (patch.company !== undefined) data.company = clip(patch.company, 255);
   if (patch.role !== undefined) data.role = clip(patch.role, 255);
   if (patch.notes !== undefined) data.notes = clip(patch.notes, ASSISTANT_NOTES_MAX);
   if (patch.templateId !== undefined) data.templateId = patch.templateId;
   const changed = Object.keys(data).filter((k) => (c as unknown as Record<string, unknown>)[k] !== data[k]);
   if (!changed.length) return c;
-  const row = await prisma.linkedInAssistantContact.update({ where: { id }, data });
+  const after = { firstName: c.firstName, lastName: c.lastName, ...data };
+  const name = joinName(after.firstName, after.lastName);
+  // A new name drops the guess made for the old one; a gender set by hand stays.
+  const gender = genderForWrite({ saved: { ...c, name: joinName(c.firstName, c.lastName) }, name, known: await knownGuesses([name]) });
+  const row = await prisma.linkedInAssistantContact.update({ where: { id }, data: { ...data, ...gender } });
   await logEvent("contact_edited", actor, { contactId: id, contactName: nameOf(row), detail: `Changed: ${changed.join(", ")}` });
   return row;
 }
@@ -344,7 +364,7 @@ export interface Draft {
   whatsapp: { link: string; missing: string[] };
 }
 
-const values = (c: LinkedInAssistantContact) => ({ firstName: c.firstName, lastName: c.lastName, company: c.company, role: c.role });
+const values = (c: LinkedInAssistantContact) => ({ firstName: c.firstName, lastName: c.lastName, company: c.company, role: c.role, gender: c.gender });
 
 export function draftFor(c: LinkedInAssistantContact, t: LinkedInAssistantTemplate | null, s: LinkedInAssistantSettings): Draft {
   // A missing value is flagged here too (the page won't copy the link until it's filled), never left blank.
@@ -372,6 +392,9 @@ export const contactView = (c: LinkedInAssistantContact) => ({
   lastName: c.lastName,
   company: c.company,
   role: c.role,
+  gender: c.gender,
+  genderSource: c.genderSource,
+  genderConfidence: c.genderConfidence,
   notes: c.notes,
   source: c.source,
   templateId: c.templateId,

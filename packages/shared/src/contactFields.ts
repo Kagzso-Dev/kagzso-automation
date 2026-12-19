@@ -50,6 +50,7 @@ export const EMAIL_HEADINGS = ["email", "email address", "e mail", "mail", "mail
 export const BUSINESS_HEADINGS = [
   "business name", "business", "company name", "company", "organisation", "organization", "firm", "shop name", "shop",
 ] as const;
+export const GENDER_HEADINGS = ["gender", "sex"] as const;
 
 /** The first heading of the file that matches the list (list order = priority), leaving out those already used. */
 export function findHeading(headers: readonly string[], aliases: readonly string[], used: ReadonlySet<string> = new Set()): string | null {

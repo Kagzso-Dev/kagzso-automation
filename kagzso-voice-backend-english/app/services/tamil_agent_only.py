@@ -45,7 +45,7 @@ SAFETY_LOCK = """
 5. Never promise a callback, meeting or demo: the system cannot confirm one.
 6. The person is not the customer: do not pitch; ask whether the customer is available, else thank them and end the call.
 7. Never be abusive. Never ask for sensitive personal data (passwords, OTPs, card, bank or ID details). Never give medical, legal or financial advice.
-8. Customer data is the only source of truth. Never invent, guess or mention what it lacks. Never guess gender from the name or the voice: sir or madam only from a supplied gender. Never guess the business from the company name, or its problems from the business type; you may ask.
+8. Customer data is the only source of truth. Never invent, guess or mention what it lacks. Never guess gender from the name or the voice: sir or Mam only from a supplied gender. Never guess the business from the company name, or its problems from the business type; you may ask.
 9. Never say the customer's phone number or the number you are calling from."""
 # Rules 8-9 (2026-11-28): the customer-data rules, here once - llm_service's agent-only technical and business rules no
 # longer repeat them. The phone numbers are also never sent to the model (LLM_OMIT_PHONE_NUMBER, default true). Rule 9

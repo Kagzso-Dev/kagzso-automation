@@ -56,7 +56,6 @@ import {
   idParam,
   maskPhone,
   materializeUnlockedBlocks,
-  normalizeAiCallGender,
   previewCallFlowInput,
   saveCallFlowDraftInput,
   testCallFlowInput,
@@ -84,6 +83,7 @@ import {
   schemaIssues,
   tamilAgentOnlyReason,
 } from "../../domain/callFlows.js";
+import { gendersForCall } from "../../domain/genderGuess.js";
 import { managingAgent } from "../../domain/aiAgents.js";
 import { analyzeImport, changedBlockIds } from "../../domain/callFlowImport.js";
 import {
@@ -791,6 +791,7 @@ callFlowsRouter.post(
       throw new AppError(429, `Daily AI call limit reached (${aiCallsConfig.dailyCap} in 24 hours)`, "rate_limited");
     }
 
+    const [gender] = await gendersForCall([{ name: body.customerName, gender: body.gender }]);
     const run = await prisma.aiCallRun.create({
       data: {
         mode: "SELECTED",
@@ -806,7 +807,7 @@ callFlowsRouter.post(
           create: {
             position: 0,
             customerName: body.customerName || null,
-            gender: normalizeAiCallGender(body.gender),
+            gender: gender!,
             followUpDetail: body.followUpDetail || null,
             phone,
           },

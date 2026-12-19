@@ -1,5 +1,5 @@
 import type { TemplateImage, TemplateImageEntry, TemplateKind, TemplateLink, TemplateMeeting } from "@dispatch/shared";
-import { toTemplateImage } from "@dispatch/shared";
+import { normalizeMadam, toTemplateImage } from "@dispatch/shared";
 import { env } from "../env.js";
 import { isImageSizeControlsEnabled } from "../config/imageSizeControls.js";
 import { renderSizedImageHtml } from "./imageSize.js";
@@ -54,9 +54,13 @@ export function letterToHtml(bodyText: string, signature?: string | null): strin
   return html;
 }
 
+/** Values that are sent exactly as saved: a business may really be called "Madame …". */
+const AS_SAVED = new Set(["business_name", "company", "company_name", "email", "phone"]);
+
 /**
  * Logic-less {{variable}} substitution. No partials, no helpers, nothing
  * executable. `htmlContext` decides whether values are HTML-escaped.
+ * "Madam" in any spelling is sent as "Mam", in the template and in the values (shared salutation.ts).
  */
 export function substitute(
   template: string,
@@ -64,7 +68,7 @@ export function substitute(
   opts: { htmlContext: boolean; declared: string[] },
 ): string {
   const declaredSet = new Set(opts.declared);
-  return template.replace(VAR_RE, (_match, name: string) => {
+  return normalizeMadam(template).replace(VAR_RE, (_match, name: string) => {
     const has = Object.prototype.hasOwnProperty.call(vars, name);
     if (!has) {
       if (declaredSet.has(name)) {
@@ -73,7 +77,8 @@ export function substitute(
       return "";
     }
     const raw = vars[name];
-    const str = raw == null ? "" : String(raw);
+    const value = raw == null ? "" : String(raw);
+    const str = AS_SAVED.has(name) ? value : normalizeMadam(value);
     return opts.htmlContext ? escapeHtml(str) : str;
   });
 }

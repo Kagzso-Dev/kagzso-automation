@@ -12,6 +12,8 @@ import {
   type AiCallRow,
   readFullName,
 } from "@dispatch/shared";
+import { GenderGuessNote, genderNote, ImportGenderCell, useGenderGuesses } from "./Gender";
+import { withPickedGender } from "./ImportFilterFlows";
 import { LastNameColumn } from "./ImportPreview";
 import { api } from "../lib/api";
 import type {
@@ -25,7 +27,7 @@ import type {
 import { callFlowsHidden } from "../lib/aiCalls";
 import { initialFlowChoice, rememberedFlowChoice, rememberFlowChoice, unpublishedDraft, useCallFlows } from "../lib/callFlows";
 import { isEnglish, titleFor, useAiCallLanguage, withLanguage } from "../lib/aiCallLanguage";
-import { AI_CALL_LANGUAGE_NAMES } from "@dispatch/shared";
+import { AI_CALL_CONTACT_GENDER_LABELS, AI_CALL_LANGUAGE_NAMES, normalizeContactGender, type AiCallContactGender } from "@dispatch/shared";
 import { useToast } from "./toast";
 import { TrainingFromCallButton } from "./TrainingFromCall";
 import { Badge, ErrorNote, Modal, Spinner, type BadgeTone } from "./ui";
@@ -111,6 +113,7 @@ interface SavedCustomer {
   id: string;
   customerName: string | null;
   gender: string;
+  genderSource?: string | null;
   followUpDetail: string | null;
   phone: string;
 }
@@ -181,6 +184,7 @@ function SetupFlow({
       rows: list.map((c) => ({
         customer_name: c.customerName ?? "",
         gender: c.gender ?? "",
+        gender_source: c.genderSource ?? "",
         follow_up_detail: c.followUpDetail ?? "",
         phone: c.phone,
       })),
@@ -201,6 +205,7 @@ function SetupFlow({
     setSheet(null);
     setMapping(null);
     setSavedIds(null);
+    setGenders({});
     setSelected(new Set());
     setPlan(null);
   }
@@ -214,6 +219,7 @@ function SetupFlow({
     onSuccess: (data) => {
       setSheet(data);
       setMapping(data.mapping);
+      setGenders({});
       setSelected(new Set());
       setPlan(null);
     },
@@ -244,9 +250,15 @@ function SetupFlow({
     () => ({
       invalid: checks.filter((c) => c.errors.length > 0).length,
       duplicates: checks.filter((c) => c.duplicate).length,
-      noGender: checks.filter((c) => c.errors.length === 0 && c.genderDefaulted).length,
+      noGender: checks.filter((c) => c.errors.length === 0 && c.genderMissing).length,
     }),
     [checks],
+  );
+  // Genders changed here, by row: for this run only. Without one, the AI's guess for the name is used (none = no Sir / Mam).
+  const [genders, setGenders] = useState<Record<number, AiCallContactGender>>({});
+  const guesses = useGenderGuesses(
+    // Saved customers have their own (set by hand, or guessed in the background): shown as saved, changed in the list.
+    useMemo(() => (savedIds ? [] : rows).slice(0, PREVIEW_LIMIT).flatMap((r, i) => (r.customerName && checks[i]!.genderMissing && !checks[i]!.errors.length ? [r.customerName] : [])), [rows, checks, savedIds]),
   );
   const callable = rows.length - counts.invalid - counts.duplicates;
 
@@ -264,7 +276,7 @@ function SetupFlow({
   // Saved customers: the server reloads them by id (in this order) and links each call to its customer.
   const usingSaved = source === "saved" && !!savedIds;
   const startPath = usingSaved ? "/api/ai-call-customers/call" : "/api/ai-calls/start";
-  const body = usingSaved ? { customerIds: savedIds, ...options } : { rows, ...options };
+  const body = usingSaved ? { customerIds: savedIds, ...options } : { rows: rows.map((r, i) => withPickedGender(r, genders[i])), ...options };
 
   const review = useMutation({
     mutationFn: () =>
@@ -465,11 +477,12 @@ function SetupFlow({
       {!mapping.customer_name && !mapping.last_name && (
         <p role="note" className="mb-2 text-sm text-warn">No name column was found. Pick it above, or call without names.</p>
       )}
+      <GenderGuessNote guesses={guesses} />
       <div className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
         <span className="text-ok">{callable} callable</span>
         {counts.invalid > 0 && <span className="text-crit">{counts.invalid} invalid (missing / invalid phone)</span>}
         {counts.duplicates > 0 && <span className="text-warn">{counts.duplicates} duplicate numbers</span>}
-        {counts.noGender > 0 && <span className="text-warn">{counts.noGender} without gender (Male)</span>}
+        {counts.noGender > 0 && <span className="text-warn">{counts.noGender} without gender (guessed from the name)</span>}
       </div>
 
       <div className="mb-4 max-h-72 overflow-auto rounded-lg border border-line">
@@ -529,8 +542,26 @@ function SetupFlow({
                   </td>
                   <td className="px-2 py-1.5 text-slate-550">{i + 1}</td>
                   <td className="px-2 py-1.5">{r.customerName || "—"}</td>
-                  <td className={`px-2 py-1.5 ${c.genderDefaulted ? "text-warn" : ""}`}>
-                    {c.genderDefaulted ? `${r.gender ? `${r.gender} → ` : ""}male` : r.gender}
+                  <td className="px-2 py-1.5">
+                    {bad ? (
+                      r.gender || "—"
+                    ) : savedIds ? (
+                      <>
+                        {AI_CALL_CONTACT_GENDER_LABELS[normalizeContactGender(r.gender)]}
+                        <div className="text-[11px] text-slate-550">{genderNote({ gender: r.gender, genderSource: sheet.rows[i]?.gender_source || null }, !!r.customerName)}</div>
+                      </>
+                    ) : (
+                      <ImportGenderCell
+                        name={r.customerName ?? ""}
+                        given={r.gender}
+                        picked={genders[i]}
+                        guesses={guesses}
+                        onPick={(g) => {
+                          setGenders((all) => ({ ...all, [i]: g }));
+                          setPlan(null);
+                        }}
+                      />
+                    )}
                   </td>
                   <td className="max-w-[14rem] truncate px-2 py-1.5" title={r.followUpDetail ?? ""}>
                     {r.followUpDetail || "—"}

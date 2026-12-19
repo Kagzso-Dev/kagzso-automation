@@ -1,6 +1,7 @@
-import { nameFromFull, nameUpdate, readName, type ContactName, type TriggerWebhookInput } from "@dispatch/shared";
+import { joinName, nameFromFull, nameUpdate, normalizeMadamDeep, normalizeMadamIn, readName, type ContactName, type TriggerWebhookInput } from "@dispatch/shared";
 import { logger } from "../logger.js";
 import { prisma } from "../prisma.js";
+import { genderForWrite, knownGuesses } from "./genderGuess.js";
 import { evaluateConditions } from "./conditions.js";
 import { queueJobId, triggerKey } from "./idempotency.js";
 import { isSuppressed } from "./suppression.js";
@@ -13,6 +14,10 @@ export type TriggerResult =
 
 /** firstName / lastName when sent, else the full name (name, fullName, customerName, contactName). */
 function webhookName(c: TriggerWebhookInput["contact"]): ContactName {
+  const n = sentName(c);
+  return { firstName: normalizeMadamIn(n.firstName), lastName: normalizeMadamIn(n.lastName) };
+}
+function sentName(c: TriggerWebhookInput["contact"]): ContactName {
   const split = readName({ f: c?.firstName, l: c?.lastName }, { name: "f", last_name: "l" });
   if (split.firstName || split.lastName) return split;
   return nameFromFull(c?.name || c?.fullName || c?.customerName || c?.contactName);
@@ -34,16 +39,20 @@ export async function fireTrigger(
 
   const email = input.contactEmail.toLowerCase();
   const name = webhookName(input.contact);
-  const saved = await prisma.contact.findUnique({ where: { email }, select: { firstName: true, lastName: true } });
+  const saved = await prisma.contact.findUnique({ where: { email }, select: { firstName: true, lastName: true, gender: true, genderSource: true, genderConfidence: true } });
   // No screen here, so a name that could not be used is logged (never the name or address itself).
   if (input.contact && !name.firstName && !name.lastName) {
     logger.info({ eventKey, reason: "no usable name sent", savedNameKept: !!(saved?.firstName || saved?.lastName) }, "trigger: contact name skipped");
   }
-  const customFields = input.contact?.customFields;
+  const customFields = input.contact?.customFields ? normalizeMadamDeep(input.contact.customFields) : undefined;
+  const after = { firstName: saved?.firstName, lastName: saved?.lastName, ...nameUpdate(saved, name) };
+  const fullName = joinName(after.firstName, after.lastName);
+  // Sir / Mam: the saved answer for the name if there is one, else the worker asks (this event never waits for it).
+  const gender = genderForWrite({ saved: saved ? { ...saved, name: joinName(saved.firstName, saved.lastName) } : null, name: fullName, known: await knownGuesses([fullName]) });
   const contact = await prisma.contact.upsert({
     where: { email },
-    create: { email, ...nameUpdate(null, name), customFields: customFields ?? {} },
-    update: { ...nameUpdate(saved, name), ...(customFields ? { customFields } : {}) }, // an empty name never erases a saved one
+    create: { email, ...nameUpdate(null, name), customFields: customFields ?? {}, ...gender },
+    update: { ...nameUpdate(saved, name), ...(customFields ? { customFields } : {}), ...gender }, // an empty name never erases a saved one
   });
 
   if (await isSuppressed(contact.id)) {

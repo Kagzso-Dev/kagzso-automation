@@ -51,6 +51,7 @@ import {
 } from "../../domain/aiCallLanguages.js";
 import { aiCallFormatFromFilename, readAiCallSheet } from "../../domain/aiCallImport.js";
 import { callsCountedTowardDailyCap, loadDoNotCallPhones, planAiCallRun } from "../../domain/aiCalls.js";
+import { gendersForCall } from "../../domain/genderGuess.js";
 import { listVoiceTuning, resetVoiceTuning, saveVoiceTuning } from "../../domain/aiCallVoiceTuning.js";
 import { getAiAgentInstructionsLimit } from "../../domain/settings.js";
 import { enqueueAiCallRun } from "../../queue/queues.js";
@@ -144,9 +145,6 @@ export async function planAndStartAiCallRun(
   body: StartAiCallsInput,
   user: { id: string; email: string },
   customerIdByRow?: (string | null)[],
-  /** AI Agents: rows whose contact gender is "Not specified" are called as "unknown" (neutral greeting, no sir /
-   *  madam) instead of the Male default. Absent = every row exactly as before. */
-  opts?: { neutralGenderRows?: ReadonlySet<number> },
 ): Promise<{ status: number; json: Record<string, unknown> }> {
   // The run's language: its voice backend must be set up (and, for any language but English, switched on).
   const language = body.language;
@@ -213,6 +211,9 @@ export async function planAndStartAiCallRun(
   }
   if (body.dryRun) return { status: 200, json: { dryRun: true, ...summary, flowVersion: flowVersion?.version ?? null } };
 
+  // Nobody set one and the AI wasn't asked yet: guessed from the name within a few seconds. Not known = "unknown", a
+  // greeting without Sir / Mam. The call is never held up.
+  const genders = await gendersForCall(plan.targets.map((t) => ({ name: t.customerName, gender: t.gender, picked: t.genderPicked })));
   const run = await prisma.aiCallRun.create({
     data: {
       mode: body.mode === "random" ? "RANDOM" : body.mode === "selected" ? "SELECTED" : "ALL",
@@ -228,7 +229,7 @@ export async function planAndStartAiCallRun(
         create: plan.targets.map((t, i) => ({
           position: i,
           customerName: t.customerName,
-          gender: opts?.neutralGenderRows?.has(t.rowIndex) ? "unknown" : t.gender,
+          gender: genders[i]!,
           followUpDetail: t.followUpDetail,
           phone: t.phone,
         })),

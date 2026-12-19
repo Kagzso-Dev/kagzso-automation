@@ -63,7 +63,7 @@ function configFromRow(a: AiAgent): Omit<AiAgentConfig, "voiceSpeed" | "replySpe
     mode: a.mode === "GUIDED" ? "guided" : "autonomous",
     objective: a.objective ?? "",
     contactName: a.contactName,
-    contactGender: (["male", "female", "unspecified"].includes(a.contactGender) ? a.contactGender : "male") as AiAgentConfig["contactGender"],
+    contactGender: (["male", "female", "unspecified"].includes(a.contactGender) ? a.contactGender : "unspecified") as AiAgentConfig["contactGender"],
     contactPhone: a.contactPhone,
     executiveName: a.executiveName,
     companyName: a.companyName,
@@ -573,18 +573,6 @@ async function approvedKnowledge(agentId: string): Promise<CompileKnowledgeItem[
     questions: Array.isArray(r.questions) ? (r.questions as string[]) : [],
     always: r.always,
   }));
-}
-
-/**
- * True when the flow's latest published version is an AI Agent's with the identity opening (autonomous.fixed_greeting,
- * compiled only from identityOpening). Its Voicecall Contacts calls send a "Not specified" gender as unknown (the
- * opening then says Sir by its own rule, or no title on a TAMIL_AGENT_ONLY backend) instead of the Male default; every other flow calls exactly as before.
- */
-export async function flowHasIdentityOpening(flowId: string | null | undefined): Promise<boolean> {
-  if (!flowId) return false;
-  const live = await latestPublished(flowId);
-  const autonomous = (live?.definition as { autonomous?: { fixed_greeting?: unknown } } | null | undefined)?.autonomous;
-  return autonomous?.fixed_greeting === true;
 }
 
 /** Hash of everything a publish compiles from (compiler, settings, approved knowledge): differs = unpublished changes. */

@@ -385,7 +385,7 @@ const FOLLOW_UP = {
   name: "KAGZSO Outreach 15 – Universal Follow-up",
   subject: "Follow-up: AI & Automation Opportunities for {{business_name}}",
   bodyText: [
-    "Dear Sir/Madam,",
+    "Dear Sir/Mam,",
     GREETING,
     "I am following up on my previous email regarding AI, Robotic Process Automation (RPA), and workflow automation opportunities for {{business_name}}.",
     "We understand that organizations across industries face challenges such as repetitive manual work, data entry, multiple-system updates, reporting delays, and increasing operational workloads.",

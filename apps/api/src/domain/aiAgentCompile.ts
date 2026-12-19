@@ -23,7 +23,7 @@
 //                        agent can and cannot do on a call, "speaking_style" only where a name needs its script, the
 //                        busy / not-interested / end closings as refusal handling, plus "voice_delivery" (what the
 //                        text-to-speech voice needs) and "call_length" (the agent's own target and the hard stop);
-//                        {{title_to_use}} -> {{title}} everywhere, so a contact without a gender gets no sir / madam
+//                        {{title_to_use}} -> {{title}} everywhere, so a contact without a gender gets no Sir / Mam
 //   company_facts        a Kagzso company: the built-in Kagzso facts under its name; another company, and every Tamil
 //                        agent (OWN_FACTS_ONLY): only its own approved knowledge
 //   training             agent profile (name, company, the agent's personality) + approved knowledge, all Active
@@ -272,7 +272,7 @@ export function voiceIdentityLines(gender: "female" | "male"): string {
   return (
     `* Your voice is a ${gender} voice. Whenever your language uses different word forms for a male or a female ` +
     `speaker, use the ${gender} forms when you speak about yourself.\n` +
-    "* Your voice says nothing about the customer: address the customer only as the call details say (sir, madam, " +
+    "* Your voice says nothing about the customer: address the customer only as the call details say (sir, Mam, " +
     "or neither when no gender is given), never by the voice's gender.\n"
   );
 }
