@@ -62,7 +62,7 @@ vi.mock("../src/lib/api", async (importOriginal) => {
       const method = opts.method ?? "GET";
       if (path === "/api/ai-call-customers" && method === "POST") {
         if (state.addError === "active") throw new real.ApiError(409, "A customer with this phone number already exists in the English list");
-        throw new real.ApiError(409, 'This number is archived in the English list (pick "Archived" in the stage filter to restore it)', {
+        throw new real.ApiError(409, 'This number is in the English Restore list (pick "Restore" in the stage filter to bring it back)', {
           code: "ARCHIVED_DUPLICATE",
           customerId: "c-arch",
           language: "en",
@@ -132,7 +132,7 @@ describe("Add customer: the number is archived in this list", () => {
     renderPanel();
     const dialog = await submitNewCustomer();
     const restore = await within(dialog).findByRole("button", { name: "Restore this customer" });
-    expect(within(dialog).getByText(/archived in the English list/)).toBeTruthy();
+    expect(within(dialog).getByText(/in the English Restore list/)).toBeTruthy();
 
     const listCalls = () => vi.mocked(api).mock.calls.filter(([p]) => p.startsWith("/api/ai-call-customers?")).length;
     const before = listCalls();

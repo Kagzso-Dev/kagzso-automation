@@ -54,7 +54,7 @@ describe("reasons and filters", () => {
     expect(ARCHIVE_REASONS).toEqual(["sent", "interested", "not_interested"]);
     expect(archiveReasonLabel("sent")).toBe("Sent");
     expect(archiveReasonLabel("not_interested")).toBe("Not interested");
-    expect(archiveReasonLabel(null)).toBe("Archived");
+    expect(archiveReasonLabel(null)).toBe("Restore");
   });
 
   it("each page's status filter accepts ARCHIVED and still the old values", () => {

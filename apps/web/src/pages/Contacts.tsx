@@ -342,7 +342,7 @@ export function ContactsPage() {
           {["ACTIVE", "UNSUBSCRIBED", "BOUNCED", "COMPLAINED"].map((s) => (
             <option key={s}>{s}</option>
           ))}
-          <option value="ARCHIVED">Archived</option>
+          <option value="ARCHIVED">Restore</option>
         </select>
         <ListSearch
           value={search.text}
@@ -425,7 +425,7 @@ export function ContactsPage() {
                     aria-label={`Select ${c.email}`}
                     checked={selectedIds.has(c.id)}
                     disabled={c.status !== "ACTIVE" || !!c.archivedAt}
-                    title={c.archivedAt ? "Archived: restore it first" : c.status === "ACTIVE" ? undefined : "Contact is not active"}
+                    title={c.archivedAt ? "In Restore: restore it first" : c.status === "ACTIVE" ? undefined : "Contact is not active"}
                     onChange={(e) => toggleOne(c.id, e.target.checked)}
                   />
                 </td>
@@ -438,8 +438,8 @@ export function ContactsPage() {
                 <td className="px-4 py-2.5">
                   <Badge tone={statusTone[c.status] ?? "neutral"}>{c.status}</Badge>
                   {c.archivedAt && (
-                    <span className="ml-1.5" title={`Archived ${new Date(c.archivedAt).toLocaleString()}`}>
-                      <Badge tone="neutral">Archived · {archiveReasonLabel(c.archiveReason)}</Badge>
+                    <span className="ml-1.5" title={`Moved to Restore ${new Date(c.archivedAt).toLocaleString()}`}>
+                      <Badge tone="neutral">Restore · {archiveReasonLabel(c.archiveReason)}</Badge>
                     </span>
                   )}
                 </td>
@@ -599,7 +599,7 @@ export function ContactImportStatus({ jobId, filename, onDismiss }: { jobId: str
         : `${n(r.rejectedDomain)} with an email domain not on the approved list (Settings)`
       : null,
     r.duplicates ? `${n(r.duplicates)} repeating an email from an earlier row (applied to that contact)` : null,
-    r.alreadyArchived ? `${n(r.alreadyArchived)} already archived (skipped, not re-added; restore them from the Archived filter)` : null,
+    r.alreadyArchived ? `${n(r.alreadyArchived)} already in Restore (skipped, not re-added; bring them back from the Restore filter)` : null,
     r.hardStop
       ? `Stopped: ${n(r.hardStop.notImported)} not imported (${r.hardStop.reason}; download them from Send Queue → Stop all running sends)`
       : null,
@@ -619,7 +619,7 @@ export function ContactImportStatus({ jobId, filename, onDismiss }: { jobId: str
             duplicates: r.duplicates,
             skippedOverLimit: r.skippedOverLimit,
           }}
-          extra={r.alreadyArchived ? [{ label: "Already archived", value: r.alreadyArchived, tone: "warn" }] : []}
+          extra={r.alreadyArchived ? [{ label: "Already in Restore", value: r.alreadyArchived, tone: "warn" }] : []}
           details={details}
         />
       ) : (

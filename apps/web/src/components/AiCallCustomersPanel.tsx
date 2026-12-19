@@ -215,7 +215,7 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
               {AI_CALL_STAGE_LABELS[s]}
             </option>
           ))}
-          <option value="ARCHIVED">Archived</option>
+          <option value="ARCHIVED">Restore</option>
         </select>
         <ListSearch value={search.text} onChange={search.setText} label="Search customers" placeholder="Search name, business, phone, email" />
       </div>
@@ -313,7 +313,7 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
                     aria-label={`Select ${c.customerName ?? c.phone}`}
                     checked={selected.has(c.id)}
                     disabled={!!c.archivedAt && !archivedView}
-                    title={c.archivedAt && !archivedView ? "Archived: restore it first" : undefined}
+                    title={c.archivedAt && !archivedView ? "In Restore: restore it first" : undefined}
                     onChange={(e) => toggle(c.id, e.target.checked)}
                   />
                 </td>
@@ -341,8 +341,8 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
                     </div>
                   )}
                   {c.archivedAt && (
-                    <div className="mt-0.5" title={`Archived ${new Date(c.archivedAt).toLocaleString()}`}>
-                      <Badge tone="neutral">Archived · {archiveReasonLabel(c.archiveReason)}</Badge>
+                    <div className="mt-0.5" title={`Moved to Restore ${new Date(c.archivedAt).toLocaleString()}`}>
+                      <Badge tone="neutral">Restore · {archiveReasonLabel(c.archiveReason)}</Badge>
                     </div>
                   )}
                   {c.needsReview && <div className="mt-0.5 text-[11px] text-warn">suggested — review</div>}
@@ -601,7 +601,7 @@ function CustomerFormModal({ customer, onClose }: { customer: AiCallCustomer | "
         {archived ? (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-crit-line bg-crit-soft px-3 py-2 text-sm text-crit">
             <span>
-              This number is archived in the {AI_CALL_LANGUAGE_NAMES[archived.language]} list. Restoring brings that customer back with
+              This number is in the {AI_CALL_LANGUAGE_NAMES[archived.language]} Restore list. Restoring brings that customer back with
               its saved details and call history, in the stage it had.
             </span>
             <button
@@ -793,7 +793,7 @@ function ImportFlow({ onClose }: { onClose: () => void }) {
             }}
             extra={[
               { label: "Do not call", value: result.doNotCall, tone: result.doNotCall ? "warn" : "neutral" },
-              ...(result.alreadyArchived ? [{ label: "Already archived", value: result.alreadyArchived, tone: "warn" as const }] : []),
+              ...(result.alreadyArchived ? [{ label: "Already in Restore", value: result.alreadyArchived, tone: "warn" as const }] : []),
             ]}
           />
         </div>
@@ -803,7 +803,7 @@ function ImportFlow({ onClose }: { onClose: () => void }) {
         {result.problems.length > 0 && (
           <p className="mb-3 text-sm text-slate-550">
             {result.problems.length} row{result.problems.length === 1 ? " was" : "s were"} not imported because the number is already saved
-            {result.alreadyArchived ? ` (${result.alreadyArchived} of them archived: restore them from the “Archived” filter)` : ""}.
+            {result.alreadyArchived ? ` (${result.alreadyArchived} of them in Restore: bring them back from the “Restore” filter)` : ""}.
           </p>
         )}
         <div className="flex justify-end gap-2">
@@ -1071,7 +1071,7 @@ function AddResults({
               <span className="text-xs text-slate-550">Back in the list with its saved details, in the stage it had</span>
             ) : archivedId ? (
               <>
-                <span className="text-xs text-slate-550">Archived in this list</span>
+                <span className="text-xs text-slate-550">In this language's Restore list</span>
                 <button
                   type="button"
                   className="text-xs font-medium text-accent-ink hover:underline disabled:opacity-50"
@@ -1191,7 +1191,7 @@ const EVENT_LABEL: Record<string, string> = {
   call_result: "Call result",
   no_answer_limit: "Moved to Not interested: no answer",
   business_learned: "Business learned on the call",
-  archived: "Removed from the list (archived)",
+  archived: "Removed from the list (moved to Restore)",
   restored: "Restored to the list",
   call_insights: "Call insights: sentiment and interest",
   do_not_call: "Do not call",

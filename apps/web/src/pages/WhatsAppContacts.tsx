@@ -409,7 +409,7 @@ export function WhatsAppContactsPage() {
             counts={{ ...importResult.result, imported: importResult.result.created + importResult.result.updated }}
             extra={
               importResult.result.alreadyArchived
-                ? [{ label: "Already archived", value: importResult.result.alreadyArchived, tone: "warn" }]
+                ? [{ label: "Already in Restore", value: importResult.result.alreadyArchived, tone: "warn" }]
                 : []
             }
             details={[
@@ -423,7 +423,7 @@ export function WhatsAppContactsPage() {
                 ? `${fullNumber.format(importResult.result.duplicates)} repeating a number from an earlier row (applied to that contact)`
                 : null,
               importResult.result.alreadyArchived
-                ? `${fullNumber.format(importResult.result.alreadyArchived)} already archived (skipped, not re-added; restore them from the Archived filter)`
+                ? `${fullNumber.format(importResult.result.alreadyArchived)} already in Restore (skipped, not re-added; bring them back from the Restore filter)`
                 : null,
               importResult.result.profileNameOnly
                 ? `${fullNumber.format(importResult.result.profileNameOnly)} only had a WhatsApp profile name (not saved as the contact's name)`
@@ -477,7 +477,7 @@ export function WhatsAppContactsPage() {
           {STATUSES.map((s) => (
             <option key={s}>{s}</option>
           ))}
-          <option value="ARCHIVED">Archived</option>
+          <option value="ARCHIVED">Restore</option>
         </select>
         <ContactTagFilter
           className={FILTER_SELECT}
@@ -579,7 +579,7 @@ export function WhatsAppContactsPage() {
                     checked={selectedIds.has(c.id)}
                     disabled={(c.status !== "ACTIVE" && c.status !== "PAUSED") || !!c.archivedAt}
                     title={
-                      c.archivedAt ? "Archived: restore it first" : c.status === "ACTIVE" || c.status === "PAUSED" ? undefined : "Contact is not active"
+                      c.archivedAt ? "In Restore: restore it first" : c.status === "ACTIVE" || c.status === "PAUSED" ? undefined : "Contact is not active"
                     }
                     onChange={(e) => toggleOne(c.id, e.target.checked)}
                   />
@@ -593,8 +593,8 @@ export function WhatsAppContactsPage() {
                 <td className="px-4 py-2.5">
                   <Badge tone={statusTone[c.status] ?? "neutral"}>{scheduleOn ? statusLabel(c.status) : c.status}</Badge>
                   {c.archivedAt && (
-                    <span className="ml-1.5" title={`Archived ${new Date(c.archivedAt).toLocaleString()}`}>
-                      <Badge tone="neutral">Archived · {archiveReasonLabel(c.archiveReason)}</Badge>
+                    <span className="ml-1.5" title={`Moved to Restore ${new Date(c.archivedAt).toLocaleString()}`}>
+                      <Badge tone="neutral">Restore · {archiveReasonLabel(c.archiveReason)}</Badge>
                     </span>
                   )}
                 </td>

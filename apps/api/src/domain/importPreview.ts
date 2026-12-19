@@ -12,7 +12,7 @@ export interface SavedRowNote {
   saved?: true;
 }
 
-const ARCHIVED = "Archived contact: not added again (restore it from the Archived filter)";
+const ARCHIVED = "Contact in Restore: not added again (bring it back from the Restore filter)";
 const DOMAIN = { not_approved: "Email domain is not on the approved list", blocked: "Email domain is blocked", invalid: "Not a usable email address" } as const;
 
 /** By key: the phone (WhatsApp digits; Voicecall +E.164), the email or the LinkedIn profile link. Keys with nothing to say are left out. */

@@ -218,7 +218,7 @@ function WhatsAppFlow({ file, columns, onClose, onBack, onChangeColumns }: Whats
           extra={[
             { label: "Excluded (already used)", value: done.excluded },
             { label: "Filtered out", value: done.filteredOut },
-            ...(r.alreadyArchived ? [{ label: "Already archived", value: r.alreadyArchived, tone: "warn" as const }] : []),
+            ...(r.alreadyArchived ? [{ label: "Already in Restore", value: r.alreadyArchived, tone: "warn" as const }] : []),
           ]}
           details={[
             `Imported: ${n(r.created)} new, ${n(r.updated)} already saved (updated)`,
@@ -467,7 +467,7 @@ export function VoicecallImportFilter({
           }}
           extra={[
             { label: "Do not call", value: done.doNotCall, tone: done.doNotCall ? "warn" : "neutral" },
-            ...(done.alreadyArchived ? [{ label: "Already archived", value: done.alreadyArchived, tone: "warn" as const }] : []),
+            ...(done.alreadyArchived ? [{ label: "Already in Restore", value: done.alreadyArchived, tone: "warn" as const }] : []),
             { label: "Excluded (already used)", value: done.excluded },
             { label: "Filtered out", value: done.filteredOut },
           ]}

@@ -18,7 +18,7 @@ export const ARCHIVE_REASON_LABELS: Record<ArchiveReason, string> = {
 };
 
 export function archiveReasonLabel(reason: string | null | undefined): string {
-  return reason && reason in ARCHIVE_REASON_LABELS ? ARCHIVE_REASON_LABELS[reason as ArchiveReason] : "Archived";
+  return reason && reason in ARCHIVE_REASON_LABELS ? ARCHIVE_REASON_LABELS[reason as ArchiveReason] : "Restore";
 }
 
 /** Calls: only a final answer archives. Not answered, busy, call back, failed, … stay so the next run retries them. */

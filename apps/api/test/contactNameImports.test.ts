@@ -242,7 +242,7 @@ describe("import preview", () => {
     const check = async (kind: string, keys: string[]) =>
       (await fetch(`${base}/api/import-preview/${kind}/check`, { method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify({ keys }) })).json();
     expect(await check("whatsapp", ["919876543210", "919876543211", "919876543212"])).toEqual({
-      rows: { "919876543210": { saved: true, skip: expect.stringContaining("Archived") }, "919876543211": { saved: true } },
+      rows: { "919876543210": { saved: true, skip: expect.stringContaining("Restore") }, "919876543211": { saved: true } },
     });
     expect(await check("email", ["a@x.com", "b@other.com"])).toEqual({ rows: { "b@other.com": { skip: "Email domain is not on the approved list" } } });
   });
