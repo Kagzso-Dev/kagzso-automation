@@ -4,11 +4,14 @@ import { Globe } from "lucide-react";
 import { useState } from "react";
 import { t, useUiLanguage } from "./index";
 import { ownName } from "./languages";
+import { useLanguageAccess } from "./release";
 
-/** `compact`: only the globe, for the collapsed sidebar (clicking it opens the list). */
+/** Nothing for users who may not choose yet (release.ts). `compact`: only the globe, for the collapsed sidebar (clicking it opens the list). */
 export function LanguageSwitcher({ compact = false }: { compact?: boolean }) {
   const { language, languages, choose } = useUiLanguage();
   const [failed, setFailed] = useState(false);
+  const allowed = useLanguageAccess();
+  if (!allowed) return null;
   return (
     <div className={compact ? "" : "mt-3"}>
       <div className={compact ? "ui-language-globe" : "relative"}>

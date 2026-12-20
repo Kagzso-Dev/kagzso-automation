@@ -5,6 +5,7 @@ import { useAiCallsConfig } from "./lib/aiCalls";
 import { AiCallLanguageProvider } from "./lib/aiCallLanguage";
 import { Spinner } from "./components/ui";
 import { t, useUiLanguage } from "./i18n";
+import { LanguageRelease } from "./i18n/release";
 import { Layout } from "./components/Layout";
 import { LoginPage } from "./pages/Login";
 import { DashboardPage } from "./pages/Dashboard";
@@ -83,6 +84,7 @@ export function App() {
 
   return (
     <Layout>
+      <LanguageRelease /> {/* only admins have the other languages until they are released */}
       <Routes>
         <Route path="/" element={<DashboardPage />} />
         <Route path="/data-quality" element={<RoleRoute path="/data-quality"><DataQualityPage /></RoleRoute>} />

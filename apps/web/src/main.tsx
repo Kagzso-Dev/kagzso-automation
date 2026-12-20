@@ -7,7 +7,7 @@ import { ConfirmProvider } from "./components/confirm";
 import { ToastProvider } from "./components/toast";
 import { App } from "./App";
 import { cachedAppName } from "./lib/branding";
-import { preferredLanguage, showLanguage } from "./i18n";
+import { showLanguage, startLanguage } from "./i18n";
 import "./index.css";
 import "./i18n/i18n.css";
 
@@ -35,6 +35,6 @@ const start = () => ReactDOM.createRoot(document.getElementById("root")!).render
 );
 
 // The reader's language is ready before the first frame, so English doesn't flash first. If it can't load: English.
-void showLanguage(preferredLanguage())
+void showLanguage(startLanguage())
   .catch(() => undefined)
   .then(start);

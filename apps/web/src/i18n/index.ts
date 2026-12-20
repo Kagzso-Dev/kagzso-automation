@@ -13,6 +13,7 @@ import { directionOf, fontOf, loadLocale, UI_LANGUAGES } from "./languages";
 import en from "./locales/en.json";
 
 const STORAGE_KEY = "dispatch:ui-language";
+const ACCESS_KEY = "dispatch:ui-languages";
 
 void i18next.use(initReactI18next).init({
   lng: "en",
@@ -38,16 +39,38 @@ export function labels<K extends string>(prefix: string, keys: readonly K[]): Re
   return out;
 }
 
+function stored(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null; // storage unavailable
+  }
+}
+
 /** The saved choice, else the first of the browser's languages the app has, else English. */
 export function preferredLanguage(): string {
-  let saved: string | null = null;
-  try {
-    saved = localStorage.getItem(STORAGE_KEY);
-  } catch {
-    /* storage unavailable: the browser's language */
-  }
-  const wanted = [saved, ...(navigator.languages ?? [navigator.language]).map((l) => l.split("-")[0])];
+  const wanted = [stored(STORAGE_KEY), ...(navigator.languages ?? [navigator.language]).map((l) => l.split("-")[0])];
   return wanted.find((l): l is string => !!l && UI_LANGUAGES.includes(l)) ?? "en";
+}
+
+/** Who had the other languages here last time (release.ts): everyone, an admin before the release, or nobody. */
+export type Access = "released" | "admin" | null;
+export const knownAccess = () => stored(ACCESS_KEY) as Access;
+export function rememberAccess(access: Access) {
+  try {
+    if (access) localStorage.setItem(ACCESS_KEY, access);
+    else localStorage.removeItem(ACCESS_KEY);
+  } catch {
+    /* storage unavailable: asked again next time */
+  }
+}
+
+/** The first frame's language. Before the release an admin gets only a language they chose, never the browser's. */
+export function startLanguage(): string {
+  const access = knownAccess();
+  const saved = stored(STORAGE_KEY);
+  if (access === "released") return preferredLanguage();
+  return access === "admin" && saved && UI_LANGUAGES.includes(saved) ? saved : "en";
 }
 
 let latest = 0;
