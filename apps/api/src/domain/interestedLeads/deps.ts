@@ -8,6 +8,7 @@
 
 import type { AiCallLanguage } from "@dispatch/shared";
 import { dataQualityConfig } from "../../config/dataQuality.js";
+import { ANALYSIS_MAX_TOKENS } from "../../config/interestedLeads.js";
 import { whatsappConfig } from "../../config/whatsapp.js";
 import { generateJson } from "../../services/dataQualityAi.js";
 import { getMessagingLimitTier, getPhoneNumberInfo } from "../../services/whatsapp.js";
@@ -39,7 +40,7 @@ export interface InterestedLeadsDeps {
 }
 
 const defaults: InterestedLeadsDeps = {
-  generate: (prompt) => generateJson(prompt, dataQualityConfig.ai),
+  generate: (prompt) => generateJson(prompt, dataQualityConfig.ai, { maxTokens: ANALYSIS_MAX_TOKENS }),
   async templateStatus(templateId) {
     const v = await getTemplateVerification();
     const item = v.items.find((i) => i.id === templateId);

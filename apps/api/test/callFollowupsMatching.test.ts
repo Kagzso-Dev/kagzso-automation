@@ -41,7 +41,7 @@ describe("matchIndustry: business name, then topic, then none (never invented)",
     const m = matchIndustry(input, IND);
     expect(m.industry?.name ?? null).toBe(industry);
     expect(m.matchedBy).toBe(by);
-    if (!industry) expect(m.reason).toMatch(/Industry not found.*company template/);
+    if (!industry) expect(m.reason).toMatch(/Industry not found.*Generic template/);
   });
 
   it("a tie between two industries is not a match (no guess)", () => {

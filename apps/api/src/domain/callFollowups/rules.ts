@@ -204,7 +204,10 @@ function bestIn(text: string, industries: readonly IndustryLite[]): { industry: 
   return { industry: scored[0]!.i, tie: false };
 }
 
-export type MatchedBy = "business" | "topic" | "stated" | "stated_conflict";
+/** The one industry this text names (its name or a keyword), or null when none or more than one fits equally well. */
+export const industryFromText = (text: string | null | undefined, industries: readonly IndustryLite[]): IndustryLite | null => bestIn(words(text), industries).industry;
+
+export type MatchedBy = "business" | "topic" | "stated" | "stated_conflict" | "person";
 
 /** 0058: the contact record's industry and the one the customer named on the call differ (both shown, call one used). */
 export interface IndustryConflict {
@@ -248,7 +251,7 @@ export function matchIndustry(
   const t = bestIn(words(`${input.topic ?? ""} ${input.aiField ?? ""}`), industries);
   if (t.industry) return { industry: t.industry, matchedBy: "topic", reason: `From the topic asked: ${t.industry.name}` };
   const why = b.tie || s.tie || t.tie ? "it matches more than one industry" : "neither the business name nor the topic matches an industry";
-  return { industry: null, matchedBy: null, reason: `Industry not found (${why}): a company template was picked` };
+  return { industry: null, matchedBy: null, reason: `Industry not found (${why}): the Generic template was picked` };
 }
 
 /**
@@ -318,8 +321,8 @@ export interface CopyLite {
 
 /**
  * The template copy to pre-select. Industry known: that industry's copies in the call's language — one made for the
- * picked listing first, then one for the client, then one for the whole industry. NO fallback to a company copy or the
- * old map: none → null (Needs review). Industry not known: a company copy. A copy Meta did not approve is never picked.
+ * picked listing first, then one for the client, then one for the whole industry; none → null (see pickCopyOrGeneric).
+ * Industry not known: a company copy. A copy Meta did not approve is never picked.
  */
 export function pickCopy(copies: readonly CopyLite[], want: { industryId: string | null; clientId: string | null; listingId: string | null; language: string }): CopyLite | null {
   const ok = copies.filter((c) => c.language === want.language && c.usable && c.approvalStatus !== "not_approved");
@@ -334,6 +337,14 @@ export function pickCopy(copies: readonly CopyLite[], want: { industryId: string
       )
     : ok.filter((c) => c.kind === "company");
   return [...pool].sort((a, b) => rank(b) - rank(a) || a.name.localeCompare(b.name))[0] ?? null;
+}
+
+/**
+ * 0063: the industry's own copy, else the GENERIC one (a company copy in the call's language). Pre-selected for a person's
+ * send; an automatic send uses the Generic one only when the industry itself is confirmed (autoRules.ts).
+ */
+export function pickCopyOrGeneric(copies: readonly CopyLite[], want: { industryId: string | null; clientId: string | null; listingId: string | null; language: string }): CopyLite | null {
+  return pickCopy(copies, want) ?? (want.industryId ? pickCopy(copies, { ...want, industryId: null }) : null);
 }
 
 /** What fills the placeholders at send time. */
@@ -371,6 +382,7 @@ export function renderBody(body: string, values: Record<string, string>): string
 export type BlockCode =
   | "mode_off"
   | "not_sendable"
+  | "industry_unconfirmed"
   | "no_consent_evidence"
   | "suppressed"
   | "no_template"
@@ -413,6 +425,8 @@ export function unsafeMappingText(unsafe: readonly string[]): string {
   return `${unsafe.map((p) => `{{${p}}}`).join(", ")} must be filled from the industry, client or listing (this is a Call follow-up template), not from the customer's own details: change the mapping in Templates.`;
 }
 
+export const MANUAL_CHECK_TEXT = "Manual Check: listen to the call and choose the industry or Generic first";
+
 export interface Block {
   code: BlockCode;
   reason: string;
@@ -422,6 +436,8 @@ export interface BlockInput {
   modeOff: boolean;
   /** Why this lead can't be sent now (status, attempts), or null. */
   notSendable: string | null;
+  /** 0063: the industry is unclear and no person has chosen it yet (Manual Check). */
+  manualCheck?: boolean;
   /**
    * Why there is no usable consent evidence (none saved and no customer line ticked, a ticked line not in the
    * transcript, or the customer said no on the call), or null when there is.
@@ -449,9 +465,10 @@ export function followUpBlocks(i: BlockInput): Block[] {
   const add = (code: BlockCode, reason: string) => out.push({ code, reason });
   if (i.modeOff) add("mode_off", "Interested leads is Off: choose Review first in Settings to send.");
   if (i.notSendable) add("not_sendable", i.notSendable);
+  if (i.manualCheck) add("industry_unconfirmed", `${MANUAL_CHECK_TEXT}.`);
   if (i.consentProblem) add("no_consent_evidence", i.consentProblem);
   if (i.suppressed) add("suppressed", `${i.suppressed}.`);
-  if (!i.copyName) add("no_template", "No approved template copy for this industry and language: add one in Templates.");
+  if (!i.copyName) add("no_template", "No approved template copy for this industry and language, and no Generic one either: add one in Templates.");
   else {
     if (i.duplicate) add("duplicate_template", "This number already received this template (from this or any other feature).");
     if (!i.approval.checked) add("template_not_approved", `Meta could not be asked whether “${i.copyName}” is approved right now (${i.approval.detail}). Try again.`);

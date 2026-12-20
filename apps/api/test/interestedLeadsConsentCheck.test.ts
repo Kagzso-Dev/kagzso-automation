@@ -176,7 +176,7 @@ describe("3 + 4. capture: the real analysis parsing and the engine's statuses", 
   const MIN = 60_000;
   const NOON_IST = new Date("2026-12-12T12:00:00+05:30");
   let answer: Record<string, unknown> = {};
-  const generate = vi.fn(async () => answer);
+  const generate = vi.fn(async () => ({ industry_confidence: 0.95, ...(answer as object) }));
 
   const OPEN = ["Agent: Hello, this is Maya from Acme Billing. Am I speaking with Kavin?", "Customer: Yes, tell me.", "Agent: We help restaurants automate billing. How do you bill today?", "Customer: By hand. I want to automate my restaurant billing."];
   const WA_Q = "Agent: May I send the details on WhatsApp?";

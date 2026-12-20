@@ -1,0 +1,787 @@
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import jwt from "jsonwebtoken";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { fake } from "./fakePrismaInterestedLeads.js";
+
+// Follow-ups by industry and Email follow-ups (migration 0063), over HTTP and the worker's tick, on the in-memory Prisma:
+//   - the one rule that decides whether a call's industry is clear, and both comments
+//   - Manual Check: an unclear industry is never sent by anything until a person chooses the industry or Generic
+//   - WhatsApp: Send selected, Schedule, cancel, Auto ON / OFF;  Email: the same, with its own toggle and address rules
+//   - nothing reaches a network, Meta, or the real send queues (all faked here)
+
+vi.mock("../src/prisma.js", async () => ({ prisma: (await import("./fakePrismaInterestedLeads.js")).db }));
+
+const realFetch = globalThis.fetch;
+const outbound = vi.fn(async () => {
+  throw new Error("Follow-up tests must not make network calls");
+});
+
+let server: Server;
+let base = "";
+const C = "/api/call-followups";
+const IL = "/api/interested-leads";
+const NOON_IST = new Date("2026-12-11T12:00:00+05:30");
+const MIN = 60_000;
+
+type Who = "ADMIN" | "EDITOR";
+let testSeq = 0;
+const token = (who: Who) => jwt.sign({ sub: `fbi-${who}-${testSeq}`, email: `${who.toLowerCase()}@test`, role: who }, process.env.JWT_ACCESS_SECRET!);
+async function call(method: string, path: string, who: Who | null = "ADMIN", body?: unknown) {
+  const h: Record<string, string> = {};
+  if (who) h.Authorization = `Bearer ${token(who)}`;
+  if (body !== undefined) h["Content-Type"] = "application/json";
+  const res = await realFetch(`${base}${path}`, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) });
+  const type = res.headers.get("content-type") ?? "";
+  return { status: res.status, data: (type.includes("json") ? await res.json() : await res.text()) as any };
+}
+
+/* ------------------------------------------------------------------ the outside world, faked */
+
+const QUESTION = "Agent: May I send the details on WhatsApp?";
+const yes = (key: string) => [QUESTION, `Customer: ${key} yes please, send it on WhatsApp`];
+const ok = (key: string, o: Record<string, unknown>) => ({ interested: true, whatsapp_consent: true, confidence: 0.93, field: null, evidence: "keen", consent_lines: yes(key), ...o });
+const ANSWERS: Record<string, unknown> = {
+  "TX-KOT": ok("TX-KOT", { topic: "KOT billing", field: "Restaurant", stated_business: "biryani restaurant", call_summary: "Runs a biryani restaurant and wants KOT billing." }),
+  "TX-FLAT": ok("TX-FLAT", { topic: "2BHK flat", field: "Real estate" }),
+  "TX-PRICE": ok("TX-PRICE", { topic: "pricing", call_summary: "Asked only for the price." }),
+  "TX-UNSURE": ok("TX-UNSURE", { topic: "KOT billing", field: "Restaurant", industry_confidence: 0.6 }),
+  "TX-OTHER": ok("TX-OTHER", { topic: "pricing", stated_business: "goat farm" }),
+  "TX-NOTINT": { interested: false, whatsapp_consent: false, confidence: 0.95, field: "Restaurant", evidence: "no", consent_lines: [], industry_confidence: 0.95 },
+};
+const env = vi.hoisted(() => ({
+  dnc: new Set<string>(),
+  approved: new Set<string>(),
+  metaDown: false,
+  batches: [] as any[],
+  /** Email: the Voicecall contact's saved address per phone, blocked contacts, and what the queue received. */
+  emails: {} as Record<string, string | null>,
+  suppressed: new Set<string>(),
+  emailBatches: [] as { templateId: string; contactIds: string[] }[],
+  emailQueueDown: false,
+}));
+const generate = vi.fn(async (prompt: string) => {
+  const key = Object.keys(ANSWERS).find((k) => prompt.includes(k));
+  return key ? { industry_confidence: 0.95, ...(ANSWERS[key] as object) } : { interested: false, whatsapp_consent: false, confidence: 0.9, field: null, evidence: "", consent_lines: [] };
+});
+
+async function installDeps() {
+  (await import("../src/domain/interestedLeads/deps.js")).setInterestedLeadsDeps({
+    generate,
+    templateStatus: async () => {
+      throw new Error("Phase C never asks the old template-map path");
+    },
+    messagingLimitTier: async () => "TIER_250",
+    qualityRating: async () => "GREEN",
+    doNotCallPhones: async () => env.dnc,
+    businessFor: async () => null,
+    createSendBatch: async () => {
+      throw new Error("Phase C never uses the existing send path's batch creation");
+    },
+    rand: () => 0,
+  });
+  (await import("../src/domain/callFollowups/catalog.js")).setCatalogDeps({
+    templateCheck: async (id) => {
+      if (env.metaDown) return { checked: false, approved: false, detail: "Meta unreachable", headerType: null };
+      return { checked: true, approved: env.approved.has(id), detail: env.approved.has(id) ? "APPROVED" : "PENDING", headerType: null };
+    },
+  });
+  (await import("../src/domain/callFollowups/deps.js")).setFollowUpDeps({
+    agentForCall: async () => null,
+    // The separate sender, as far as the test can see it: one batch + one QUEUED message in the send log.
+    createBatch: async (m) => {
+      env.batches.push(m);
+      const batch = fake.seed("whatsAppSendBatch", { templateId: m.templateId, minDelaySec: 0, maxDelaySec: 0, total: 1 });
+      fake.seed("whatsAppSend", { batchId: batch.id, templateId: m.templateId, phone: m.phone, name: m.name, body: m.body, status: "QUEUED" });
+      return batch.id;
+    },
+  });
+  (await import("../src/domain/emailFollowups/deps.js")).setEmailFollowupDeps({
+    customerFor: async (lead) => ({ email: env.emails[lead.phone] ?? null, doNotCall: false, businessName: null }),
+    isSuppressed: async (id) => env.suppressed.has(id),
+    domainAllowed: async () => true,
+    contactFor: async (_lead, email) => (fake.tables.contact.find((c) => c.email === email) ?? fake.seed("contact", { email, firstName: "", lastName: "", customFields: {}, status: "ACTIVE" })).id,
+    createBatch: async (templateId, contactIds) => {
+      if (env.emailQueueDown) throw new Error("queue unavailable");
+      env.emailBatches.push({ templateId, contactIds });
+      return `eb-${env.emailBatches.length}`;
+    },
+  });
+}
+
+/* ------------------------------------------------------------------ helpers */
+
+const at = (d: Date) => vi.setSystemTime(d);
+const advance = (ms: number) => vi.setSystemTime(new Date(Date.now() + ms));
+let tickFn: (now?: Date) => Promise<any>;
+let resetEngine: () => void;
+const tick = async () => {
+  resetEngine();
+  return tickFn(new Date());
+};
+
+let callSeq = 0;
+function seedCall(phone: string, tx: string) {
+  callSeq++;
+  return fake.seed("aiCallLog", {
+    runId: "run-ta",
+    position: callSeq,
+    phone,
+    customerName: `Customer ${callSeq}`,
+    status: "COMPLETED",
+    outcome: "interested",
+    providerCallId: `plivo-${callSeq}`,
+    transcript: ["Agent: வணக்கம், Kayal from Sea View.", `Customer: I want details ${tx}`, QUESTION, `Customer: ${tx} yes please, send it on WhatsApp`].join("\n"),
+    startedAt: new Date(Date.now() - 2 * MIN),
+    endedAt: new Date(Date.now() + MIN),
+  });
+}
+async function calls(...list: [string, string][]) {
+  for (const [p, tx] of list) seedCall(p, tx);
+  advance(4 * MIN);
+  await tick();
+}
+const leadOf = (phone: string) => fake.tables.interestedLead.find((l) => l.phone === phone)!;
+
+const ids = { re: "", rest: "", client: "", adyar: "", velachery: "", omr: "", reCopy: "", coCopy: "", restCopy: "" };
+function seedCatalog() {
+  const tpl = (id: string, body: string, variables: string[], name: string) =>
+    fake.seed("whatsAppTemplate", { id, name, providerTemplateName: id.replace(/-/g, "_"), languageCode: "ta", body, variables });
+  tpl("tpl-flat", "வணக்கம் {{first_name}}, {{title}} at {{location}}: {{photo}}", ["first_name", "title", "location", "photo"], "Flat details");
+  tpl("tpl-co", "வணக்கம் {{first_name}}, Kagzso here", ["first_name"], "Company hello");
+  ids.re = fake.seed("followUpIndustry", { name: "Real estate", keywords: ["flat", "villa", "2BHK"] }).id;
+  ids.rest = fake.seed("followUpIndustry", { name: "Restaurant", keywords: ["KOT", "biryani"] }).id;
+  ids.client = fake.seed("followUpClient", { industryId: ids.re, name: "Sea View Homes", agentIds: ["ag-kayal"] }).id;
+  ids.adyar = fake.seed("followUpListing", { clientId: ids.client, title: "2BHK Adyar", location: "Adyar, Chennai", price: "₹95L", photoUrls: ["https://cdn.example.com/adyar.jpg"] }).id;
+  ids.velachery = fake.seed("followUpListing", { clientId: ids.client, title: "3BHK Velachery", location: "Velachery", price: "1.4 Cr", photoUrls: [] }).id;
+  ids.omr = fake.seed("followUpListing", { clientId: ids.client, title: "1BHK OMR", location: "OMR", price: "60L", photoUrls: ["https://cdn.example.com/omr.jpg"] }).id;
+  const copy = (templateId: string, o: Record<string, unknown>) => {
+    const t = fake.tables.whatsAppTemplate.find((x) => x.id === templateId)!;
+    return fake.seed("followUpTemplateCopy", {
+      name: t.name,
+      language: "ta",
+      sourceTemplateId: t.id,
+      metaTemplateName: t.providerTemplateName,
+      metaLanguageCode: t.languageCode,
+      body: t.body,
+      placeholders: t.variables,
+      approvalAtCopy: "approved",
+      approvalStatus: "approved",
+      ...o,
+    }).id;
+  };
+  ids.reCopy = copy("tpl-flat", {
+    kind: "industry",
+    industryId: ids.re,
+    placeholderMap: { first_name: "contact.first_name", title: "listing.title", location: "listing.location", photo: "listing.photo_url" },
+  });
+  ids.coCopy = copy("tpl-co", { kind: "company", placeholderMap: { first_name: "contact.first_name" } });
+}
+function settings(o: Record<string, unknown> = {}) {
+  const st = fake.tables.interestedLeadSettings.find((r) => r.id === "default");
+  if (st) Object.assign(st, o);
+  else fake.seed("interestedLeadSettings", { id: "default", templateMapConvertedAt: new Date(), ...o });
+}
+async function reviewFirst() {
+  settings();
+  expect((await call("PUT", `${IL}/mode`, "ADMIN", { mode: "review_first" })).status).toBe(200);
+}
+beforeAll(async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  at(NOON_IST);
+  const { createApp } = await import("../src/http/app.js");
+  server = createApp().listen(0);
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const engine = await import("../src/domain/interestedLeads/engine.js");
+  tickFn = engine.interestedLeadsTick;
+  const { resetEmailTick } = await import("../src/domain/emailFollowups/tick.js");
+  resetEngine = () => {
+    engine.resetEngineState();
+    resetEmailTick();
+  };
+  await installDeps();
+});
+afterAll(async () => {
+  server?.close();
+  vi.useRealTimers();
+  (await import("../src/domain/interestedLeads/deps.js")).setInterestedLeadsDeps();
+  (await import("../src/domain/callFollowups/catalog.js")).setCatalogDeps();
+  (await import("../src/domain/callFollowups/deps.js")).setFollowUpDeps();
+  (await import("../src/domain/emailFollowups/deps.js")).setEmailFollowupDeps();
+});
+beforeEach(async () => {
+  testSeq++;
+  fake.reset();
+  (await import("../src/domain/interestedLeads/store.js")).resetStoreState();
+  at(NOON_IST);
+  env.dnc = new Set();
+  env.approved = new Set(["tpl-flat", "tpl-co"]);
+  env.metaDown = false;
+  env.batches = [];
+  env.emails = {};
+  env.suppressed = new Set();
+  env.emailBatches = [];
+  env.emailQueueDown = false;
+  (await import("../src/domain/callFollowups/catalog.js")).resetPendingCopies();
+  (await import("../src/domain/interestedLeads/autoSend.js")).resetAutoState();
+  generate.mockClear();
+  outbound.mockClear();
+  globalThis.fetch = outbound as unknown as typeof fetch;
+  fake.seed("aiCallRunFlow", { runId: "run-ta", flowVersion: { flow: { language: "ta" } } });
+  fake.seed("aiAgent", { id: "ag-kayal", name: "Kayal", language: "ta" });
+  seedCatalog();
+});
+afterEach(() => {
+  expect(outbound).not.toHaveBeenCalled();
+  // Existing tables: only a WhatsApp contact CREATED for a qualified lead (Phase 2a). The send log rows are written by
+  // the sender (faked here); the WhatsApp templates are only read.
+  expect(fake.foreignWrites().filter((w) => w !== "whatsAppContact.create")).toEqual([]);
+  globalThis.fetch = realFetch;
+});
+
+/* ---- the email side */
+
+const E = "/api/email-followups";
+const tick1 = async (ms = 15_000) => {
+  advance(ms);
+  return tick();
+};
+const emailOf = (phone: string) => fake.tables.interestedLeadEmail.find((r) => r.leadId === leadOf(phone)?.id)!;
+const settingsRow = () => fake.tables.interestedLeadSettings.find((r) => r.id === "default")!;
+const tplEmail = (id: string, name: string) =>
+  fake.seed("template", { id, name, subject: `${name} for {{first_name}}`, htmlBody: "<p>Hello {{first_name}}</p>", textBody: null, variables: ["first_name"], kind: "MARKETING", updatedAt: new Date() });
+async function emailTemplates() {
+  tplEmail("et-gen", "Generic mail");
+  tplEmail("et-rest", "Restaurant mail");
+  for (const [industryId, templateId] of [["", "et-gen"], [ids.rest, "et-rest"]] as const) {
+    expect((await call("PUT", `${E}/templates`, "ADMIN", { industryId, language: "ta", templateId })).status).toBe(200);
+    expect((await call("POST", `${E}/templates/approve`, "ADMIN", { industryId, language: "ta" })).status).toBe(200);
+  }
+}
+const restCopy = () => fake.tables.followUpTemplateCopy.find((x) => x.id === "copy-rest")!;
+async function restaurantCopy() {
+  ids.restCopy = fake.seed("followUpTemplateCopy", { ...fake.tables.followUpTemplateCopy.find((x) => x.id === ids.coCopy), id: "copy-rest", name: "Menu", kind: "industry", industryId: ids.rest }).id;
+}
+/** The queue's own rows, as the email worker would leave them. */
+function emailResult(phone: string, status: "SENT" | "FAILED", log?: string) {
+  const r = emailOf(phone);
+  const emailLogId = log ? fake.seed("emailLog", { contactId: r.contactId, status: log, idempotencyKey: `x:${phone}` }).id : null;
+  fake.seed("manualSendBatchItem", { batchId: r.batchId, contactId: r.contactId, status, error: status === "FAILED" ? "SMTP refused" : null, sentAt: status === "SENT" ? new Date() : null, emailLogId });
+}
+
+const A = "+919876500001";
+const B = "+919876500002";
+const D = "+919876500003";
+const digits = (p: string) => p.replace("+", "");
+
+/* ================================================================== the shared verdict */
+
+describe("is the industry clear? (one rule for both channels)", () => {
+  const IND = [
+    { id: "r", name: "Restaurant", keywords: ["KOT", "biryani"] },
+    { id: "h", name: "Hospital", keywords: ["clinic", "doctor", "HMS"] },
+  ];
+  type In = { business?: string; stated?: string; topic?: string; aiField?: string; c: number | null };
+  const judge = async (i: In) => {
+    const { judgeIndustry } = await import("../src/domain/callFollowups/industry.js");
+    const { matchIndustry } = await import("../src/domain/callFollowups/rules.js");
+    return judgeIndustry({ match: matchIndustry(i, IND), stated: i.stated, topic: i.topic, aiField: i.aiField, industryConfidence: i.c }, IND);
+  };
+
+  it.each<[string, In, string]>([
+    ["the customer named the business", { stated: "dental clinic", c: 0.9 }, "Industry: Hospital (90% sure). The customer said their business is dental clinic."],
+    ["the AI's pick, sure enough", { aiField: "Restaurant", topic: "KOT", c: 0.85 }, "Industry: Restaurant (85% sure). The customer's words on the call match it."],
+    ["the saved contact agrees", { business: "ABC Hospital", stated: "doctor", aiField: "Hospital", c: 0.95 }, "Industry: Hospital (95% sure). The customer said their business is doctor."],
+  ])("clear: %s", async (_n, i, comment) => {
+    expect(await judge(i)).toEqual({ confirmed: true, aiComment: comment });
+  });
+
+  it.each<[string, In, RegExp]>([
+    ["nothing said", { c: 0.9 }, /did not say what kind of business/],
+    ["only the product asked about", { topic: "HMS", c: 0.95 }, /asked about HMS, but did not say.*It suggests Hospital/],
+    ["only the saved contact's name", { business: "ABC Hospital", c: 0.95 }, /did not say.*The saved contact suggests Hospital/],
+    ["not sure enough", { aiField: "Restaurant", topic: "KOT", c: 0.84 }, /unclear.*only 84% sure/],
+    ["no confidence given", { aiField: "Restaurant", c: null }, /unclear/],
+    ["a business that is none of the industries", { stated: "goat farm", c: 0.95 }, /talking about goat farm kind of business, which is not one of your industries/],
+    ["the call and the saved contact disagree", { business: "ABC Hospital", stated: "biryani shop", c: 0.95 }, /unclear\/wrong/],
+    ["the business named and the AI's pick disagree", { stated: "clinic", aiField: "Restaurant", c: 0.95 }, /talking about clinic kind of business, but wants Restaurant/],
+  ])("unclear: %s", async (_n, i, comment) => {
+    const v = await judge(i);
+    expect(v.confirmed).toBe(false);
+    expect(v.aiComment).toMatch(comment);
+    expect(v.aiComment).toMatch(/Please check the audio\.$/);
+  });
+});
+
+/* ================================================================== WhatsApp: Manual Check, comments, numbers */
+
+describe("WhatsApp: comments, number count and Manual Check", () => {
+  it("a clear call: both comments, the industry and the run's total numbers are on the row", async () => {
+    await reviewFirst();
+    await restaurantCopy();
+    fake.seed("aiCallRun", { id: "run-ta", total: 40 });
+    await calls([A, "TX-KOT"]);
+    const row = (await call("GET", `${IL}/leads?tab=leads&language=ta`, "EDITOR")).data.items[0];
+    expect(row).toMatchObject({ industryName: "Restaurant", industryConfirmed: true, manualCheck: false, runTotal: 40, copyName: "Menu", transcriptComment: "Runs a biryani restaurant and wants KOT billing." });
+    expect(row.aiComment).toMatch(/Industry: Restaurant \(95% sure\)/);
+  });
+
+  it.each([
+    ["TX-PRICE", /did not say what kind of business/],
+    ["TX-UNSURE", /only 60% sure/],
+    ["TX-OTHER", /talking about goat farm kind of business/],
+  ])("%s is unclear: Manual Check with the comment; a send, a bulk send and a schedule are all refused", async (tx, comment) => {
+    await reviewFirst();
+    await calls([A, tx]);
+    const l = leadOf(A);
+    expect(l).toMatchObject({ status: "needs_review", industryConfirmed: false });
+    expect(l.aiComment).toMatch(comment);
+    const row = (await call("GET", `${IL}/leads?tab=needs_review&language=ta`)).data.items[0];
+    expect(row.manualCheck).toBe(true);
+    expect((await call("POST", `${C}/leads/${l.id}/send`, "ADMIN", {})).data.details.code).toBe("industry_unconfirmed");
+    for (const scheduledAt of [undefined, new Date(Date.now() + 2 * 60 * MIN).toISOString()]) {
+      const r = await call("POST", `${C}/bulk-send`, "ADMIN", { items: [{ leadId: l.id }], scheduledAt });
+      expect(r.data).toMatchObject({ accepted: 0, refused: 1, results: [{ id: l.id, ok: false, code: "industry_unconfirmed" }] });
+    }
+    expect(env.batches).toEqual([]);
+  });
+
+  it("the person chooses the industry: its template is loaded, the tag follows, nothing is sent until they click Send", async () => {
+    await reviewFirst();
+    await restaurantCopy();
+    await calls([A, "TX-PRICE"]);
+    const l = leadOf(A);
+    const r = await call("POST", `${C}/leads/${l.id}/industry`, "ADMIN", { industryId: ids.rest });
+    expect(r.status, JSON.stringify(r.data)).toBe(200);
+    expect(leadOf(A)).toMatchObject({ industryId: ids.rest, field: "Restaurant", matchedBy: "person", industryConfirmed: true, industryConfirmedByEmail: "admin@test", copyId: ids.restCopy, status: "new" });
+    expect(fake.tables.whatsAppContactTag.map((t) => t.label)).toEqual(["Interested: Restaurant"]);
+    await tick1();
+    expect(env.batches).toEqual([]);
+    expect((await call("POST", `${C}/leads/${l.id}/send`, "ADMIN", {})).status).toBe(200);
+    expect(env.batches).toHaveLength(1);
+  });
+
+  it("choosing needs an admin, a real industry and a lead that is not scheduled", async () => {
+    await reviewFirst();
+    await calls([A, "TX-FLAT"]);
+    const url = `${C}/leads/${leadOf(A).id}/industry`;
+    expect((await call("POST", url, "EDITOR", { industryId: null })).status).toBe(403);
+    expect((await call("POST", url, "ADMIN", {})).status).toBe(400);
+    expect((await call("POST", url, "ADMIN", { industryId: "nope" })).status).toBe(404);
+    await call("POST", `${C}/bulk-send`, "ADMIN", { items: [{ leadId: leadOf(A).id, copyId: ids.coCopy }], scheduledAt: new Date(Date.now() + 60 * MIN).toISOString() });
+    expect(leadOf(A).status).toBe("scheduled");
+    const r = await call("POST", url, "ADMIN", { industryId: null });
+    expect(r.status).toBe(409);
+    expect(r.data.error).toMatch(/cancel the schedule first/);
+  });
+
+  it("the industry dropdown: every industry, and whether its own template is approved", async () => {
+    await restaurantCopy();
+    restCopy().approvalStatus = "pending";
+    const get = async () => (await call("GET", `${C}/industry-options?language=ta`, "EDITOR")).data.items;
+    const before = await get();
+    expect(before.find((x: any) => x.id === ids.rest)).toMatchObject({ approved: false });
+    expect(before.find((x: any) => x.id === ids.re)).toMatchObject({ approved: true, copyId: ids.reCopy });
+    restCopy().approvalStatus = "approved";
+    expect((await get()).find((x: any) => x.id === ids.rest)).toMatchObject({ approved: true, copyId: ids.restCopy });
+  });
+
+  it("a template sent for approval is picked up by itself once Meta approves it", async () => {
+    await reviewFirst();
+    await restaurantCopy();
+    Object.assign(restCopy(), { approvalStatus: "pending", sourceTemplateId: "tpl-flat" });
+    env.approved.delete("tpl-flat");
+    await tick1();
+    expect(restCopy().approvalStatus).not.toBe("approved");
+    env.approved.add("tpl-flat");
+    await tick1(16 * MIN);
+    expect(restCopy().approvalStatus).toBe("approved");
+  });
+});
+
+/* ================================================================== WhatsApp: send selected, schedule */
+
+describe("WhatsApp: Send selected and Schedule selected", () => {
+  async function three() {
+    await reviewFirst();
+    await restaurantCopy();
+    await calls([A, "TX-KOT"], [B, "TX-KOT"], [D, "TX-PRICE"]);
+    return [A, B, D].map((p) => ({ leadId: leadOf(p).id }));
+  }
+
+  it("now: each row goes with its own template, one per tick with the gap; a Manual Check row is refused and stays", async () => {
+    const items = await three();
+    const r = await call("POST", `${C}/bulk-send`, "ADMIN", { items });
+    expect(r.status, JSON.stringify(r.data)).toBe(200);
+    expect(r.data).toMatchObject({ accepted: 2, refused: 1 });
+    expect(env.batches).toEqual([]);
+    await tick1();
+    expect(env.batches).toHaveLength(1);
+    await tick1(1000); // inside the gap
+    expect(env.batches).toHaveLength(1);
+    await tick1(10 * MIN);
+    await tick1(10 * MIN);
+    expect(env.batches.map((b) => digits(b.phone)).sort()).toEqual([A, B].map(digits).sort());
+    expect(leadOf(D).status).toBe("needs_review");
+    expect(fake.tables.interestedLeadSend.map((x) => x.createdByEmail)).toEqual(["admin@test", "admin@test"]);
+  });
+
+  it("at a time: nothing before it, sent once after it", async () => {
+    const [first] = await three();
+    const when = new Date(Date.now() + 3 * 60 * MIN);
+    const r = await call("POST", `${C}/bulk-send`, "ADMIN", { items: [first], scheduledAt: when.toISOString() });
+    expect(r.data.accepted).toBe(1);
+    expect(leadOf(A)).toMatchObject({ status: "scheduled", scheduledByEmail: "admin@test" });
+    await tick1(2 * 60 * MIN);
+    expect(env.batches).toEqual([]);
+    await tick1(61 * MIN);
+    await tick1(10 * MIN);
+    expect(env.batches).toHaveLength(1);
+    expect(["sending", "sent"]).toContain(leadOf(A).status);
+  });
+
+  it("cancelled: back to a person, never sent", async () => {
+    const [first] = await three();
+    await call("POST", `${C}/bulk-send`, "ADMIN", { items: [first], scheduledAt: new Date(Date.now() + 60 * MIN).toISOString() });
+    expect((await call("POST", `${C}/cancel-schedule`, "ADMIN", { ids: [first!.leadId] })).data).toEqual({ cancelled: 1 });
+    expect(leadOf(A)).toMatchObject({ status: "needs_review", scheduledAt: null });
+    expect(leadOf(A).reason).toMatch(/Schedule cancelled by admin@test/);
+    await tick1(2 * 60 * MIN);
+    expect(env.batches).toEqual([]);
+  });
+
+  it("the customer opts out before the time: not sent, back with the reason", async () => {
+    const [first] = await three();
+    await call("POST", `${C}/bulk-send`, "ADMIN", { items: [first], scheduledAt: new Date(Date.now() + 60 * MIN).toISOString() });
+    env.dnc.add(A);
+    env.dnc.add(digits(A));
+    await tick1(61 * MIN);
+    expect(env.batches).toEqual([]);
+    expect(leadOf(A).status).toBe("needs_review");
+    expect(leadOf(A).reason).toMatch(/Not sent/);
+  });
+
+  it("Meta can't be reached: it waits and goes later; more than 36 hours late: back to a person", async () => {
+    const [first, second] = await three();
+    await call("POST", `${C}/bulk-send`, "ADMIN", { items: [first] });
+    env.metaDown = true;
+    await tick1();
+    expect(leadOf(A).status).toBe("scheduled");
+    env.metaDown = false;
+    await tick1();
+    expect(env.batches).toHaveLength(1);
+
+    await call("POST", `${C}/bulk-send`, "ADMIN", { items: [second] });
+    env.metaDown = true;
+    await tick1(37 * 60 * MIN);
+    expect(leadOf(B).status).toBe("needs_review");
+    expect(leadOf(B).reason).toMatch(/waited too long/);
+    expect(env.batches).toHaveLength(1);
+  });
+
+  it("refused: a past, too late or out-of-hours time, an editor, no rows, too many rows", async () => {
+    const items = await three();
+    const post = (scheduledAt: Date, who: Who = "ADMIN") => call("POST", `${C}/bulk-send`, who, { items, scheduledAt: scheduledAt.toISOString() });
+    expect((await post(new Date(Date.now() - 60 * MIN))).data.error).toMatch(/future/);
+    expect((await post(new Date("2026-12-12T03:00:00+05:30"))).data.error).toMatch(/go out only from/);
+    expect((await post(new Date(Date.now() + 61 * 24 * 60 * MIN))).data.error).toMatch(/60 days/);
+    expect((await post(new Date(Date.now() + 60 * MIN), "EDITOR")).status).toBe(403);
+    expect((await call("POST", `${C}/bulk-send`, "ADMIN", { items: [] })).status).toBe(400);
+    expect((await call("POST", `${C}/bulk-send`, "ADMIN", { items: Array.from({ length: 201 }, (_, i) => ({ leadId: `l${i}` })) })).status).toBe(400);
+    expect(fake.tables.interestedLead.every((l) => l.status !== "scheduled")).toBe(true);
+  });
+});
+
+/* ================================================================== WhatsApp: the auto button */
+
+describe("WhatsApp: Auto ON and OFF", () => {
+  async function auto(on: boolean) {
+    process.env.INTERESTED_LEADS_FULL_AUTO_ENABLED = "true";
+    settings();
+    await restaurantCopy();
+    expect((await call("PATCH", `${C}/industries/${ids.rest}`, "ADMIN", { autoSend: true })).status).toBe(200);
+    expect((await call("PUT", `${IL}/auto/settings`, "ADMIN", { testMode: false, confirmTestModeOff: true })).status).toBe(200);
+    const r = await call("PUT", `${IL}/mode`, "ADMIN", on ? { mode: "full_auto", overrideShadow: true, confirmRisks: true } : { mode: "review_first" });
+    expect(r.status, JSON.stringify(r.data)).toBe(200);
+  }
+  afterEach(() => void delete process.env.INTERESTED_LEADS_FULL_AUTO_ENABLED);
+
+  it("ON: the clear call goes by itself; the unclear one waits in Manual Check, also after a person chose its industry", async () => {
+    await auto(true);
+    await calls([A, "TX-KOT"], [B, "TX-UNSURE"]);
+    for (let i = 0; i < 4; i++) await tick1(10 * MIN);
+    expect(env.batches.map((b) => digits(b.phone))).toEqual([digits(A)]);
+    expect(leadOf(B)).toMatchObject({ status: "needs_review", industryConfirmed: false });
+    expect((await call("POST", `${C}/leads/${leadOf(B).id}/industry`, "ADMIN", { industryId: ids.rest })).status).toBe(200);
+    for (let i = 0; i < 4; i++) await tick1(10 * MIN);
+    expect(env.batches).toHaveLength(1);
+    expect(leadOf(B)).toMatchObject({ status: "new", industryConfirmedByEmail: "admin@test" });
+  });
+
+  it("OFF: the clear call waits in the queue for a person", async () => {
+    await auto(false);
+    await calls([A, "TX-KOT"]);
+    for (let i = 0; i < 4; i++) await tick1(10 * MIN);
+    expect(env.batches).toEqual([]);
+    expect(leadOf(A).status).toBe("new");
+  });
+});
+
+/* ================================================================== Email */
+
+describe("Email follow-ups", () => {
+  async function ready(...list: [string, string][]) {
+    await reviewFirst();
+    await emailTemplates();
+    for (const [p] of list) if (env.emails[p] === undefined) env.emails[p] = `c${p.slice(-1)}@example.com`;
+    await calls(...list);
+  }
+  const list = async (tab = "leads") => (await call("GET", `${E}/leads?tab=${tab}`, "EDITOR")).data;
+  async function autoOn(o: { testOff?: boolean } = { testOff: true }) {
+    expect((await call("PATCH", `${C}/industries/${ids.rest}`, "ADMIN", { emailAutoSend: true })).status).toBe(200);
+    if (o.testOff) expect((await call("PUT", `${E}/settings`, "ADMIN", { testMode: false, confirmTestModeOff: true })).status).toBe(200);
+    const r = await call("PUT", `${E}/auto`, "ADMIN", { enabled: true, confirmRisks: true });
+    expect(r.status, JSON.stringify(r.data)).toBe(200);
+    await tick1();
+  }
+
+  it("starts OFF, in test mode, with a limit; turning on needs the risks ticked and an admin; WhatsApp's mode is untouched", async () => {
+    await reviewFirst();
+    expect((await call("GET", `${E}/config`, "EDITOR")).data).toMatchObject({ autoEnabled: false, testMode: true, dailyCap: 20, sentToday: 0, canEdit: false });
+    expect((await call("PUT", `${E}/auto`, "ADMIN", { enabled: true })).status).toBe(400);
+    expect((await call("PUT", `${E}/auto`, "EDITOR", { enabled: true, confirmRisks: true })).status).toBe(403);
+    expect((await call("PUT", `${E}/auto`, "ADMIN", { enabled: true, confirmRisks: true })).status).toBe(200);
+    expect(settingsRow()).toMatchObject({ emailAutoEnabled: true, mode: "review_first" });
+    expect((await call("PUT", `${E}/settings`, "ADMIN", { testMode: false })).status).toBe(400);
+  });
+
+  it("the same industry and comments as WhatsApp; the industry's template, else Generic", async () => {
+    await ready([A, "TX-KOT"], [B, "TX-FLAT"]);
+    const items = (await list()).items;
+    const by = (p: string) => items.find((i: any) => i.lead.id === leadOf(p).id);
+    expect(by(A)).toMatchObject({ lead: { industryName: "Restaurant", manualCheck: false, transcriptComment: expect.stringMatching(/biryani/) }, email: { status: "new", address: "c1@example.com", templateName: "Restaurant mail", generic: false } });
+    expect(by(B)).toMatchObject({ lead: { industryName: "Real estate" }, email: { status: "new", templateName: "Generic mail", generic: true } });
+    const p = (await call("GET", `${E}/leads/${leadOf(A).id}/preview`)).data;
+    expect(p).toMatchObject({ canSend: true, email: "c1@example.com" });
+    expect(p.subject).toMatch(/^Restaurant mail for /);
+  });
+
+  it("a not-interested call is not on the page", async () => {
+    await ready([A, "TX-NOTINT"]);
+    expect((await list("all")).total).toBe(0);
+  });
+
+  it("Manual: sent at once through the queue, one batch per template, once only; then delivered", async () => {
+    await ready([A, "TX-KOT"], [B, "TX-FLAT"], [D, "TX-PRICE"]);
+    const leadIds = [A, B, D].map((p) => leadOf(p).id);
+    const r = await call("POST", `${E}/send`, "ADMIN", { leadIds });
+    expect(r.status, JSON.stringify(r.data)).toBe(200);
+    expect(r.data).toMatchObject({ accepted: 2, refused: 1 });
+    expect(r.data.results.find((x: any) => x.id === leadOf(D).id)).toMatchObject({ ok: false, code: "industry_unconfirmed" });
+    expect(env.emailBatches.map((b) => b.templateId).sort()).toEqual(["et-gen", "et-rest"]);
+    expect((await call("POST", `${E}/send`, "ADMIN", { leadIds })).data.accepted).toBe(0);
+    expect(env.emailBatches).toHaveLength(2);
+    expect(emailOf(A)).toMatchObject({ status: "sending", sentVia: "manual", sentByEmail: "admin@test" });
+    emailResult(A, "SENT", "DELIVERED");
+    emailResult(B, "FAILED");
+    await tick1(6 * MIN);
+    expect(emailOf(A)).toMatchObject({ status: "sent", result: "delivered" });
+    expect(emailOf(B)).toMatchObject({ status: "failed", reason: "SMTP refused" });
+  });
+
+  it("Scheduler: nothing before the time, sent once after it; cancelled ones never", async () => {
+    await ready([A, "TX-KOT"], [B, "TX-KOT"]);
+    const at2 = new Date(Date.now() + 2 * 60 * MIN).toISOString();
+    expect((await call("POST", `${E}/send`, "ADMIN", { leadIds: [leadOf(A).id, leadOf(B).id], scheduledAt: at2 })).data.accepted).toBe(2);
+    expect((await call("POST", `${E}/cancel-schedule`, "ADMIN", { leadIds: [leadOf(B).id] })).data).toEqual({ cancelled: 1 });
+    await tick1(60 * MIN);
+    expect(env.emailBatches).toEqual([]);
+    await tick1(61 * MIN);
+    await tick1();
+    expect(env.emailBatches).toHaveLength(1);
+    expect(emailOf(A).status).toBe("sending");
+    expect(emailOf(B)).toMatchObject({ status: "manual_check", scheduledAt: null });
+  });
+
+  it("the customer unsubscribes before the time: not sent, Manual Check with the reason", async () => {
+    await ready([A, "TX-KOT"]);
+    const contact = fake.seed("contact", { email: "c1@example.com", firstName: "R", lastName: "", customFields: {}, status: "ACTIVE" });
+    await call("POST", `${E}/send`, "ADMIN", { leadIds: [leadOf(A).id], scheduledAt: new Date(Date.now() + 60 * MIN).toISOString() });
+    env.suppressed.add(contact.id);
+    await tick1(61 * MIN);
+    expect(env.emailBatches).toEqual([]);
+    expect(emailOf(A).status).toBe("manual_check");
+    expect(emailOf(A).reason).toMatch(/unsubscribed/);
+  });
+
+  it("no saved address: Manual Check; a person types one, then sends", async () => {
+    env.emails[A] = null;
+    await ready([A, "TX-KOT"]);
+    expect((await list("manual_check")).items[0].email).toMatchObject({ status: "manual_check", reason: "No email address is saved for this customer.", address: null });
+    const id = leadOf(A).id;
+    expect((await call("PUT", `${E}/leads/${id}/address`, "ADMIN", { email: "nope" })).status).toBe(400);
+    expect((await call("PUT", `${E}/leads/${id}/address`, "EDITOR", { email: "x@example.com" })).status).toBe(403);
+    expect((await call("PUT", `${E}/leads/${id}/address`, "ADMIN", { email: " Ravi@Example.com " })).status).toBe(200);
+    expect(emailOf(A)).toMatchObject({ status: "new", email: "ravi@example.com" });
+    expect((await call("POST", `${E}/send`, "ADMIN", { leadIds: [id] })).data.accepted).toBe(1);
+  });
+
+  it("two customers with the same address get one email", async () => {
+    env.emails[A] = env.emails[B] = "same@example.com";
+    await ready([A, "TX-KOT"], [B, "TX-KOT"]);
+    const r = await call("POST", `${E}/send`, "ADMIN", { leadIds: [leadOf(A).id, leadOf(B).id] });
+    expect(r.data).toMatchObject({ accepted: 1, refused: 1 });
+    expect(r.data.results.find((x: any) => !x.ok).code).toMatch(/^duplicate_(address|template)$/);
+    expect(env.emailBatches).toHaveLength(1);
+    // Scheduled together: the same.
+    await calls(["+919876500007", "TX-FLAT"], ["+919876500008", "TX-FLAT"]);
+    for (const p of ["+919876500007", "+919876500008"]) expect((await call("PUT", `${E}/leads/${leadOf(p).id}/address`, "ADMIN", { email: "two@example.com" })).status).toBe(200);
+    const s = await call("POST", `${E}/send`, "ADMIN", { leadIds: ["+919876500007", "+919876500008"].map((p) => leadOf(p).id), scheduledAt: new Date(Date.now() + 60 * MIN).toISOString() });
+    expect(s.data.results.find((x: any) => !x.ok).code).toBe("duplicate_address");
+  });
+
+  it("the queue refuses: the email is failed and says so, and can be sent again", async () => {
+    await ready([A, "TX-KOT"]);
+    env.emailQueueDown = true;
+    const r = await call("POST", `${E}/send`, "ADMIN", { leadIds: [leadOf(A).id] });
+    expect(r.data).toMatchObject({ accepted: 0, refused: 1 });
+    expect(emailOf(A).status).toBe("failed");
+    env.emailQueueDown = false;
+    expect((await call("POST", `${E}/send`, "ADMIN", { leadIds: [leadOf(A).id] })).data.accepted).toBe(1);
+  });
+
+  it("templates: only approved ones are used, a change needs a new approval, Generic can't be removed", async () => {
+    await ready([A, "TX-KOT"]);
+    const rows = async () => (await call("GET", `${E}/templates?language=ta`, "EDITOR")).data.items;
+    expect((await rows()).map((r: any) => [r.name, r.state])).toEqual([["Generic", "approved"], ["Real estate", null], ["Restaurant", "approved"]]);
+    advance(MIN);
+    fake.tables.template.find((t) => t.id === "et-rest")!.updatedAt = new Date();
+    expect((await rows())[2].state).toBe("changed");
+    expect((await list()).items[0].email).toMatchObject({ templateName: "Generic mail", generic: true });
+    expect((await call("PUT", `${E}/templates`, "ADMIN", { industryId: "", language: "ta", templateId: null })).status).toBe(409);
+    expect((await call("PUT", `${E}/templates`, "ADMIN", { industryId: ids.rest, language: "ta", templateId: null })).status).toBe(200);
+    expect((await call("POST", `${E}/templates/approve`, "EDITOR", { industryId: "", language: "ta" })).status).toBe(403);
+  });
+
+  it("Unclear: Manual Check; choosing the industry opens the email, and automatic email still leaves it to the person", async () => {
+    await ready();
+    await autoOn();
+    env.emails[A] = "c1@example.com";
+    await calls([A, "TX-PRICE"]);
+    expect(emailOf(A).status).toBe("manual_check");
+    expect((await call("POST", `${C}/leads/${leadOf(A).id}/industry`, "ADMIN", { industryId: ids.rest })).status).toBe(200);
+    for (let i = 0; i < 4; i++) await tick1(10 * MIN);
+    expect(env.emailBatches).toEqual([]);
+    expect(emailOf(A).status).toBe("new");
+    expect((await call("POST", `${E}/send`, "ADMIN", { leadIds: [leadOf(A).id] })).data.accepted).toBe(1);
+    expect(env.emailBatches[0]!.templateId).toBe("et-rest");
+  });
+
+  it("Auto ON: a clear call is emailed by itself, one at a time with the gap; WhatsApp stays in review; older calls are not sent", async () => {
+    await ready([D, "TX-KOT"]); // already there before ON
+    advance(MIN);
+    await autoOn();
+    Object.assign(env.emails, { [A]: "c1@example.com", [B]: "c2@example.com" });
+    await calls([A, "TX-KOT"], [B, "TX-KOT"]);
+    expect(env.emailBatches).toHaveLength(1);
+    await tick1(1000);
+    expect(env.emailBatches).toHaveLength(1);
+    await tick1(10 * MIN);
+    await tick1(10 * MIN);
+    expect(env.emailBatches).toHaveLength(2);
+    expect([A, B, D].map((p) => emailOf(p).sentVia)).toEqual(["auto", "auto", null]);
+    expect(env.batches).toEqual([]);
+    expect(leadOf(A).status).toBe("new");
+  });
+
+  it("Auto OFF: the call waits in the queue; nothing is sent", async () => {
+    await ready([A, "TX-KOT"]);
+    for (let i = 0; i < 4; i++) await tick1(10 * MIN);
+    expect(env.emailBatches).toEqual([]);
+    expect(emailOf(A).status).toBe("new");
+  });
+
+  it("Auto ON works while WhatsApp follow-ups are Off: calls from now on are read", async () => {
+    settings({ mode: "off" });
+    await emailTemplates();
+    await autoOn();
+    env.emails[A] = "c1@example.com";
+    await calls([A, "TX-KOT"]);
+    expect(env.emailBatches).toHaveLength(1);
+    expect(env.batches).toEqual([]);
+  });
+
+  it("Auto ON keeps every safety rule: industry switch off, test mode, unsubscribed, daily limit, hours", async () => {
+    await ready();
+    await autoOn({ testOff: false });
+    Object.assign(env.emails, { [A]: "c1@example.com", [B]: "c2@example.com", [D]: "c3@example.com" });
+    await calls([A, "TX-KOT"], [B, "TX-FLAT"]);
+    for (let i = 0; i < 3; i++) await tick1(10 * MIN);
+    expect(env.emailBatches).toEqual([]);
+    expect(emailOf(A)).toMatchObject({ status: "new", result: "test_skipped" });
+    expect(emailOf(B)).toMatchObject({ status: "new", result: null }); // Real estate's switch is off
+
+    expect((await call("PUT", `${E}/settings`, "ADMIN", { testMode: false, confirmTestModeOff: true, dailyCap: 1 })).status).toBe(200);
+    env.suppressed.add(fake.seed("contact", { email: "c3@example.com", firstName: "D", lastName: "", customFields: {}, status: "ACTIVE" }).id);
+    await calls([D, "TX-KOT"]);
+    await tick1(10 * MIN);
+    expect(env.emailBatches).toEqual([]);
+    expect(emailOf(D).status).toBe("manual_check");
+
+    Object.assign(env.emails, { "+919876500004": "c4@example.com", "+919876500005": "c5@example.com" });
+    await calls(["+919876500004", "TX-KOT"], ["+919876500005", "TX-KOT"]);
+    for (let i = 0; i < 3; i++) await tick1(10 * MIN);
+    expect(env.emailBatches).toHaveLength(1); // the limit of 1 a day
+    at(new Date("2026-12-12T03:00:00+05:30"));
+    await tick();
+    expect(env.emailBatches).toHaveLength(1); // a new day, but outside the hours
+    at(new Date("2026-12-12T12:00:00+05:30"));
+    await tick();
+    expect(env.emailBatches).toHaveLength(2);
+  });
+
+  it("three automatic emails failing in a row turn it OFF", async () => {
+    await ready();
+    await autoOn();
+    const phones = [1, 2, 3, 4].map((n) => `+91987650001${n}`);
+    for (const p of phones) env.emails[p] = `f${p.slice(-1)}@example.com`;
+    await calls(...phones.map((p) => [p, "TX-KOT"] as [string, string]));
+    for (let i = 0; i < 6; i++) {
+      for (const p of phones) if (emailOf(p)?.batchId && emailOf(p).status === "sending") emailResult(p, "FAILED");
+      await tick1(10 * MIN);
+    }
+    expect(env.emailBatches).toHaveLength(3);
+    expect(settingsRow().emailAutoEnabled).toBe(false);
+  });
+
+  it("a send interrupted half-way is never sent again by itself", async () => {
+    await ready([A, "TX-KOT"]);
+    Object.assign(emailOf(A), { status: "sending", claimedAt: new Date(), batchId: null });
+    await tick1(20 * MIN);
+    expect(emailOf(A).status).toBe("manual_check");
+    expect(env.emailBatches).toEqual([]);
+  });
+});
+
+/* ================================================================== migration 0063 */
+
+describe("migration 0063_followups_by_industry_and_email", () => {
+  const read = async (f: string) => (await import("node:fs/promises")).readFile(new URL(`../../../prisma/migrations/0063_followups_by_industry_and_email/${f}`, import.meta.url), "utf8");
+  const code = (sql: string) =>
+    sql
+      .split("\n")
+      .filter((l) => !l.trim().startsWith("--"))
+      .join("\n");
+
+  it("up only adds; both toggles default to OFF and test mode to ON; down removes everything up added", async () => {
+    const up = code(await read("migration.sql"));
+    const down = code(await read("down.sql"));
+    expect(up).not.toMatch(/\bDROP\b|\bMODIFY\b|\bRENAME\b|^\s*UPDATE\b|\bDELETE\b|\bREFERENCES\b|\bINSERT\b/im);
+    expect(up).toMatch(/`emailAutoEnabled` BOOLEAN NOT NULL DEFAULT false/);
+    expect(up).toMatch(/`emailAutoSend` BOOLEAN NOT NULL DEFAULT false/);
+    expect(up).toMatch(/`emailTestMode` BOOLEAN NOT NULL DEFAULT true/);
+    const all = (s: string, re: RegExp) => [...s.matchAll(re)].map((m) => m[1]).sort();
+    expect(all(down, /DROP COLUMN `([^`]+)`/g)).toEqual(all(up, /ADD COLUMN `([^`]+)`/g));
+    expect(all(down, /DROP TABLE `([^`]+)`/g)).toEqual(all(up, /CREATE TABLE `([^`]+)`/g));
+  });
+});

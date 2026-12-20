@@ -51,7 +51,7 @@ const CALLS: Record<string, { lines: string[]; answer: Record<string, unknown> }
 const generate = vi.fn(async (prompt: string) => {
   const key = Object.keys(CALLS).find((k) => prompt.includes(`Hello ${k}.`));
   if (!key) throw new Error("unknown call in the test prompt");
-  return CALLS[key]!.answer;
+  return { industry_confidence: 0.95, ...(CALLS[key]!.answer as object) };
 });
 
 let callSeq = 0;

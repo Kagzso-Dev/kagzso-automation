@@ -17,6 +17,7 @@ import type { FollowUpClient, FollowUpIndustry, FollowUpListing, FollowUpTemplat
 import { AI_CALL_LANGUAGES } from "@dispatch/shared";
 import { prisma } from "../../prisma.js";
 import { getTemplateVerification } from "../whatsappTemplateVerify.js";
+import { PENDING_TEMPLATE_RECHECK_MS } from "../../config/interestedLeads.js";
 import { logEvent, type Actor } from "../interestedLeads/store.js";
 import {
   approvalOf,
@@ -114,7 +115,7 @@ export async function createIndustry(body: { name: string; keywords?: string[] }
   return row;
 }
 
-export async function updateIndustry(id: string, body: { name?: string; keywords?: string[]; autoSend?: boolean }, actor: Actor) {
+export async function updateIndustry(id: string, body: { name?: string; keywords?: string[]; autoSend?: boolean; emailAutoSend?: boolean }, actor: Actor) {
   const before = await prisma.followUpIndustry.findUnique({ where: { id } });
   if (!before) throw notFound("Industry");
   const data: Prisma.FollowUpIndustryUpdateInput = {};
@@ -136,6 +137,9 @@ export async function updateIndustry(id: string, body: { name?: string; keywords
   // 0061: Full auto's switch for this industry (default off). Logged on its own line.
   const autoChanged = body.autoSend !== undefined && body.autoSend !== before.autoSend;
   if (autoChanged) data.autoSend = body.autoSend;
+  // 0063: the same switch for automatic email, on its own.
+  const emailChanged = body.emailAutoSend !== undefined && body.emailAutoSend !== before.emailAutoSend;
+  if (emailChanged) data.emailAutoSend = body.emailAutoSend;
   if (!Object.keys(data).length) return before;
   const row = await prisma.followUpIndustry.update({ where: { id }, data }).catch(uniqueToConflict(`"${name}" already exists.`));
   if (autoChanged)
@@ -146,7 +150,15 @@ export async function updateIndustry(id: string, body: { name?: string; keywords
       detail: `Full auto ${body.autoSend ? "may now send" : "no longer sends"} ${name} leads`.slice(0, 500),
       actor,
     });
-  if (autoChanged && body.name === undefined && body.keywords === undefined) return row;
+  if (emailChanged)
+    await logEvent({
+      type: "industry_changed",
+      oldValue: `${name}: auto email ${before.emailAutoSend ? "on" : "off"}`.slice(0, 64),
+      newValue: `${name}: auto email ${body.emailAutoSend ? "on" : "off"}`.slice(0, 64),
+      detail: `Automatic email ${body.emailAutoSend ? "may now send" : "no longer sends"} ${name} leads`.slice(0, 500),
+      actor,
+    });
+  if ((autoChanged || emailChanged) && body.name === undefined && body.keywords === undefined) return row;
   if (name !== before.name) await renameInTemplateMap(before.name, name);
   await logEvent({
     type: "industry_changed",
@@ -171,6 +183,7 @@ export async function deleteIndustry(id: string, actor: Actor) {
   }
   const listings = clientIds.length ? (await prisma.followUpListing.deleteMany({ where: { clientId: { in: clientIds } } })).count : 0;
   if (clientIds.length) await prisma.followUpClient.deleteMany({ where: { industryId: id } });
+  await prisma.followUpEmailTemplate.deleteMany({ where: { industryId: id } }); // 0063: only the links; the email templates stay
   await prisma.followUpIndustry.delete({ where: { id } });
   await renameInTemplateMap(ind.name, null);
   await logEvent({ type: "industry_changed", oldValue: `- ${ind.name}`.slice(0, 64), detail: `deleted with ${clientIds.length} client(s) and ${listings} listing(s)`, actor });
@@ -413,6 +426,7 @@ export async function updateCopy(id: string, body: CopyInput, actor: Actor) {
     data.name = name;
   }
   if (body.language !== undefined) data.language = languageChecked(body.language);
+  if (before.kind === "company" && (kind !== "company" || (data.language && data.language !== before.language))) await assertNotLastGeneric(before.language);
   const has = fillScope({ kind, industryId, clientId, listingId });
   const map = body.placeholderMap ?? (before.placeholderMap as Record<string, string> | null) ?? {};
   data.placeholderMap = mapChecked(stringList(before.placeholders), map, has);
@@ -421,9 +435,16 @@ export async function updateCopy(id: string, body: CopyInput, actor: Actor) {
   return row;
 }
 
+/** 0063: Generic is the fallback of every industry: a language's last one can only be replaced, not removed. */
+async function assertNotLastGeneric(language: string) {
+  if ((await prisma.followUpTemplateCopy.count({ where: { kind: "company", language } })) <= 1)
+    throw conflict("This is the only Generic template for this language, the fallback when an industry has no template. Add another Generic template first, then change or delete this one.");
+}
+
 export async function deleteCopy(id: string, actor: Actor) {
   const c = await prisma.followUpTemplateCopy.findUnique({ where: { id } });
   if (!c) throw notFound("Template copy");
+  if (c.kind === "company") await assertNotLastGeneric(c.language);
   await prisma.followUpTemplateCopy.delete({ where: { id } });
   await logEvent({ type: "catalog_changed", newValue: "template copy deleted", detail: `${c.name} (the WhatsApp template is unchanged)`.slice(0, 500), actor });
 }
@@ -440,6 +461,32 @@ export async function recheckCopy(id: string, actor: Actor) {
   });
   if (approval !== c.approvalStatus) await logEvent({ type: "catalog_changed", oldValue: c.approvalStatus, newValue: approval, detail: `re-checked “${c.name}”: ${check.detail}`.slice(0, 500), actor });
   return copyView(row, await sourcesById([row.sourceTemplateId]));
+}
+
+let pendingCheckedAt = 0;
+/** Tests only. */
+export const resetPendingCopies = () => void (pendingCheckedAt = 0);
+
+/**
+ * 0063: a template waiting for Meta's approval shows up by itself. Every PENDING_TEMPLATE_RECHECK_MS the copies that are
+ * not approved yet are asked about again (Meta once for all of them; not at all when there are none).
+ */
+export async function refreshPendingCopies(now: Date): Promise<number> {
+  if (now.getTime() - pendingCheckedAt < PENDING_TEMPLATE_RECHECK_MS) return 0;
+  pendingCheckedAt = now.getTime();
+  const pending = await prisma.followUpTemplateCopy.findMany({ where: { approvalStatus: { not: "approved" } } });
+  let approved = 0;
+  for (const [i, c] of pending.entries()) {
+    const check = await deps.templateCheck(c.sourceTemplateId, i === 0);
+    if (!check.checked) break; // Meta can't be asked now: next time
+    const approval = approvalOf(check);
+    if (approval === c.approvalStatus) continue;
+    await prisma.followUpTemplateCopy.update({ where: { id: c.id }, data: { approvalStatus: approval, approvalDetail: check.detail.slice(0, 300) || null, approvalCheckedAt: now, headerType: check.headerType } });
+    if (approval !== "approved") continue;
+    approved++;
+    await logEvent({ type: "catalog_changed", oldValue: c.approvalStatus, newValue: approval, detail: `Meta approved “${c.name}” (checked automatically)`.slice(0, 500) });
+  }
+  return approved;
 }
 
 /* ================================================================== views */
@@ -557,6 +604,7 @@ export async function catalogTree() {
         name: i.name,
         keywords: keywordsOf(i),
         autoSend: i.autoSend === true, // 0061: Full auto may send this industry's leads (default off)
+        emailAutoSend: i.emailAutoSend === true, // 0063: the same for automatic email
         counts: { clients: cs.length, listings: cs.reduce((n, c) => n + c.counts.listings, 0), templates: copies.filter((t) => t.kind === "industry" && t.industryId === i.id).length },
         clients: cs,
       };

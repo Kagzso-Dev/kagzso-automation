@@ -1,20 +1,20 @@
 // Call follow-ups, Phase A (migration 0055). "WhatsApp follow-ups" under every Calls section (/whatsapp-followups,
 // /ta/whatsapp-followups, …): the Interested leads of that language's calls, plus the Templates tab — the catalogue
 // Industry → Clients → Listings and the template COPIES (company or industry). A copy never changes the WhatsApp
-// template it came from, and its message text can't be edited. "Email follow-ups" is a disabled "Coming soon" item.
+// template it came from, and its message text can't be edited. "Email follow-ups" is its own page (0063, lib/emailFollowups).
 
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 
 export const FOLLOWUPS_PATH = "/whatsapp-followups";
-export const EMAIL_FOLLOWUPS_PATH = "/email-followups"; // no page yet: the menu item is disabled ("Coming soon")
+export const EMAIL_FOLLOWUPS_PATH = "/email-followups";
 export const CALL_FOLLOWUPS_API = "/api/call-followups";
 export const CALL_FOLLOWUPS_KEY = ["call-followups"] as const;
 
 /** Added to the Calls items, after "AI Agents" (each language section gets its own copy, with its language's path). */
 export const FOLLOWUP_NAV_ITEMS = [
   { to: FOLLOWUPS_PATH, label: "WhatsApp follow-ups", icon: "whatsapp" as const },
-  { to: EMAIL_FOLLOWUPS_PATH, label: "Email follow-ups", icon: "mail" as const, disabled: true, note: "Coming soon" },
+  { to: EMAIL_FOLLOWUPS_PATH, label: "Email follow-ups", icon: "mail" as const },
 ];
 
 /** Puts the follow-up items at the end of the "Calls" section. Every other section and item is unchanged. */
@@ -153,7 +153,8 @@ export type BlockCode =
   | "placeholder_missing"
   | "mapping_unsafe"
   | "outside_window"
-  | "cap_reached";
+  | "cap_reached"
+  | "industry_unconfirmed";
 
 export interface SendBlock {
   code: BlockCode;
@@ -166,12 +167,15 @@ export interface SendOptions {
   topic: string | null;
   location: string | null;
   budget: string | null;
-  matchedBy: "business" | "topic" | "stated" | "stated_conflict" | null;
+  matchedBy: "business" | "topic" | "stated" | "stated_conflict" | "person" | null;
   industry: { id: string; name: string } | null;
   client: { id: string; name: string } | null;
   hasConsentEvidence: boolean;
   copies: (TemplateCopy & { usable: boolean })[];
   listings: { id: string; title: string; area: string | null; location: string | null; price: string | null; active: boolean; photoUrls: string[]; suggested: boolean }[];
+  /** 0063: false = Manual Check; who chose the industry, when a person did. Absent on an older API. */
+  industryConfirmed?: boolean | null;
+  industryConfirmedByEmail?: string | null;
   /** The pre-selected copy and listing (the match and the first suggestion). */
   copyId: string | null;
   listingId: string | null;
@@ -191,3 +195,24 @@ export interface SendPreview {
 
 /** A listing as one line in the picker: "2BHK Adyar — Adyar, Chennai — ₹95L". */
 export const listingLine = (l: { title: string; location: string | null; price: string | null }) => [l.title, l.location, l.price].filter(Boolean).join(" — ");
+
+/* ------------------------------------------------------------------ 0063: the industry a person chooses, several leads at once */
+
+/** GET /industry-options?language=: every industry; approved = it has its own approved template (else Generic is used). */
+export interface IndustryOption {
+  id: string;
+  name: string;
+  copyId: string | null;
+  approved: boolean;
+}
+
+/** The most leads one "Send selected" or "Schedule selected" takes (the API refuses more). */
+export const BULK_SEND_MAX = 200;
+
+/** POST /bulk-send, and Email's POST /send: each lead is accepted or refused on its own. */
+export interface BulkSendResult {
+  accepted: number;
+  refused: number;
+  at: string;
+  results: { id: string; ok: boolean; error?: string; code?: string }[];
+}

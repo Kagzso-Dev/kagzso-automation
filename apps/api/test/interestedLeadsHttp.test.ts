@@ -67,7 +67,7 @@ const env = vi.hoisted(() => ({ tier: "TIER_250" as string | null, tierError: nu
 const generate = vi.fn(async (prompt: string) => {
   if (prompt.includes("TX-THROW")) throw new Error("Ollama unreachable: no reply within 60s");
   const key = Object.keys(ANSWERS).find((k) => prompt.includes(k));
-  return key ? ANSWERS[key] : { interested: false, whatsapp_consent: false, confidence: 0.9, field: null, evidence: "", consent_lines: [] };
+  return key ? { industry_confidence: 0.95, ...(ANSWERS[key] as object) } : { interested: false, whatsapp_consent: false, confidence: 0.9, field: null, evidence: "", consent_lines: [] };
 });
 const sendBatches: { templateId: string; phone: string | null | undefined }[] = [];
 
@@ -369,15 +369,16 @@ describe("Full auto (Phase D): the same gates, then built", () => {
     expect(r.data.error).toMatch(/INTERESTED_LEADS_FULL_AUTO_ENABLED/);
   });
 
-  it("then a Shadow run of 7 days or 50 decisions, with NO override, and the risks ticked — then it is chosen, sending nothing by itself", async () => {
+  it("then a Shadow run of 7 days or 50 decisions, or a clear yes to the warning (0063), and the risks ticked — then it is chosen, sending nothing by itself", async () => {
     const noShadow = await call("PUT", `${B}/mode`, "ADMIN", { mode: "full_auto", confirmRisks: true });
     expect(noShadow.status).toBe(409);
-    expect(noShadow.data.error).toMatch(/Run Shadow mode first.*7 days or 50 decisions/);
-    // The old override is ignored: still refused, nothing logged as overridden.
-    expect((await call("PUT", `${B}/mode`, "ADMIN", { mode: "full_auto", overrideShadow: true, confirmRisks: true })).status).toBe(409);
+    expect(noShadow.data.error).toMatch(/Shadow trial is not finished.*Confirm to turn it on anyway/);
+    expect(noShadow.data.details).toMatchObject({ confirm: "overrideShadow", shadow: { ready: false } });
+    // Saying yes to the warning does not replace ticking the risks.
+    expect((await call("PUT", `${B}/mode`, "ADMIN", { mode: "full_auto", overrideShadow: true })).status).toBe(400);
     await setup("shadow");
     advance(7 * DAY - MIN);
-    expect((await call("PUT", `${B}/mode`, "ADMIN", { mode: "full_auto", overrideShadow: true, confirmRisks: true })).status).toBe(409);
+    expect((await call("PUT", `${B}/mode`, "ADMIN", { mode: "full_auto", confirmRisks: true })).status).toBe(409);
     expect(fake.tables.interestedLeadSettings[0].mode).toBe("shadow");
 
     // 7 days of Shadow: ready. The risks must still be ticked.
@@ -390,6 +391,13 @@ describe("Full auto (Phase D): the same gates, then built", () => {
     expect(chosen.data).toMatchObject({ mode: "full_auto", effectiveMode: "full_auto", testMode: true, autoDailyCap: 20, paused: null });
     expect(fake.tables.interestedLeadSettings[0].autoFromAt).toEqual(new Date());
     expect(fake.tables.interestedLeadEvent.filter((e) => e.type === "shadow_overridden")).toEqual([]);
+  });
+
+  it("the Shadow trial not finished: a warning, and with a clear yes it is turned on, logged, still in test mode (0063)", async () => {
+    const r = await call("PUT", `${B}/mode`, "ADMIN", { mode: "full_auto", overrideShadow: true, confirmRisks: true });
+    expect(r.status, JSON.stringify(r.data)).toBe(200);
+    expect(r.data).toMatchObject({ mode: "full_auto", testMode: true });
+    expect(fake.tables.interestedLeadEvent.filter((e) => e.type === "shadow_overridden")).toHaveLength(1);
   });
 
   it("50 Shadow decisions are enough before 7 days (deleted leads' decisions count, as designed)", async () => {

@@ -4,6 +4,7 @@
 // by hand in WhatsApp Contacts. POST /api/interested-leads/leads/:id/remove-opt-out.
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { t } from "../../i18n";
 import { api } from "../../lib/api";
 import { INTERESTED_LEADS_API, INTERESTED_LEADS_KEY, SUPPRESSION_LABEL, type Lead, type RemoveOptOutResult } from "../../lib/interestedLeads";
 import { useToast } from "../toast";
@@ -17,14 +18,14 @@ export function RemoveOptOutModal({ lead, onClose }: { lead: Lead; onClose: () =
   const remove = useMutation({
     mutationFn: () => api<RemoveOptOutResult>(`${INTERESTED_LEADS_API}/leads/${lead.id}/remove-opt-out`, { method: "POST", notify: false }),
     onSuccess: (r) => {
-      toast.success(`${who} is no longer on the opt-out list`);
+      toast.success(t("unlist.done", { name: who }));
       if (r.contactNote) setNote(r.contactNote);
       else onClose();
     },
     onSettled: () => void qc.invalidateQueries({ queryKey: INTERESTED_LEADS_KEY }),
   });
   return (
-    <Modal open onClose={onClose} title={`Remove ${who} from the opt-out list?`}>
+    <Modal open onClose={onClose} title={t("unlist.title", { name: who })}>
       <div className="space-y-3 text-sm" data-testid="il-remove-optout">
         {note ? (
           <p className="rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-warn" data-testid="il-remove-optout-note">
@@ -32,19 +33,19 @@ export function RemoveOptOutModal({ lead, onClose }: { lead: Lead; onClose: () =
           </p>
         ) : (
           <p className="text-slate-600">
-            The number ({lead.waPhone ?? lead.phone}
-            {lead.suppressed ? `, listed as “${SUPPRESSION_LABEL[lead.suppressed]}”` : ""}) can get new leads and Interested leads messages again. Nothing is
-            restored: closed leads stay closed, no tag comes back and nothing is sent. Only do this when the customer agreed again.
+            {lead.suppressed
+              ? t("unlist.bodyListed", { number: lead.waPhone ?? lead.phone, reason: SUPPRESSION_LABEL[lead.suppressed] })
+              : t("unlist.body", { number: lead.waPhone ?? lead.phone })}
           </p>
         )}
         {remove.error ? <ErrorNote error={remove.error} /> : null}
         <div className="flex justify-end gap-2">
           <button type="button" className="btn-ghost" onClick={onClose}>
-            {note ? "Close" : "Cancel"}
+            {note ? t("common.close") : t("common.cancel")}
           </button>
           {note ? null : (
             <button type="button" className="btn-danger" disabled={remove.isPending} onClick={() => remove.mutate()}>
-              Remove from opt-out list
+              {t("unlist.confirm")}
             </button>
           )}
         </div>

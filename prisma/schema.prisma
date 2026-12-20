@@ -1909,6 +1909,15 @@ model InterestedLeadSettings {
   autoFromAt     DateTime? // 0061
   nextAutoSendAt DateTime? // 0061
 
+  // Email follow-ups' own automatic sending (0063): separate from the WhatsApp mode above. Safe by default: OFF, test
+  // mode ON, every industry's emailAutoSend OFF. Only leads analysed from emailAutoFromAt on are sent automatically.
+  emailAutoEnabled    Boolean   @default(false)
+  emailAutoFromAt     DateTime?
+  emailAutoDailyCap   Int       @default(20)
+  emailTestMode       Boolean   @default(true)
+  emailTestAllowlist  Json?
+  emailNextAutoSendAt DateTime?
+
   @@map("interested_leads_settings")
 }
 
@@ -1978,10 +1987,24 @@ model InterestedLead {
   // 0059: SOFT delete (admin only). The row stays, so the engine never re-creates a lead from the same call.
   deletedAt        DateTime?
   deletedByEmail   String?   @db.VarChar(191)
+
+  // Follow-ups by industry (0063), shared by WhatsApp and Email. industryConfirmed: true = the customer said it clearly on
+  // the call (or a person chose it: industryConfirmedByEmail), false = Manual Check, null = a lead from before 0063.
+  // industryId null with industryConfirmed true = a person chose Generic. Comments: what the AI thinks of the industry,
+  // and a short summary of what the customer said. scheduledAt: the time a person picked (status "scheduled").
+  industryConfirmed        Boolean?
+  industryConfidence       Float?
+  industryConfirmedByEmail String?   @db.VarChar(191)
+  industryConfirmedAt      DateTime?
+  aiComment                String?   @db.VarChar(500)
+  transcriptComment        String?   @db.VarChar(500)
+  scheduledAt              DateTime?
+  scheduledByEmail         String?   @db.VarChar(191)
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
   @@index([status, createdAt])
+  @@index([status, scheduledAt])
   @@index([waPhone])
   @@index([qualifiedBy, qualifiedAt])
   @@index([industryId])
@@ -2141,6 +2164,7 @@ model FollowUpIndustry {
   name           String   @unique @db.VarChar(60) // the tag reads "Interested: <name>"
   keywords       Json? // string[]: words in the call that point to it (KOT, billing → Restaurant); unique across industries
   autoSend       Boolean  @default(false) // 0061: Full auto may send this industry's leads (default off)
+  emailAutoSend  Boolean  @default(false) // 0063: automatic email may send this industry's leads (default off)
   createdByEmail String?  @db.VarChar(191)
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
@@ -2205,6 +2229,53 @@ model FollowUpTemplateCopy {
   @@index([kind, industryId, language])
   @@index([sourceTemplateId])
   @@map("followup_template_copies")
+}
+
+// The email template of an industry in one call language (migration 0063). industryId "" = the Generic one. Sent only
+// while approved by an admin, and only while the Template itself is unchanged since that approval.
+model FollowUpEmailTemplate {
+  id              String    @id @default(cuid())
+  industryId      String    @default("") @db.VarChar(191)
+  language        String    @db.VarChar(8)
+  templateId      String    @db.VarChar(191) // Template.id (no FK)
+  approvedAt      DateTime?
+  approvedByEmail String?   @db.VarChar(191)
+  createdByEmail  String?   @db.VarChar(191)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@unique([industryId, language])
+  @@index([templateId])
+  @@map("followup_email_templates")
+}
+
+// The email follow-up of one interested lead (migration 0063): its own status, schedule and result, apart from the
+// lead's WhatsApp ones. status: new | manual_check | scheduled | sending | sent | failed | dismissed.
+model InterestedLeadEmail {
+  id               String    @id @default(cuid())
+  leadId           String    @unique @db.VarChar(191)
+  email            String?   @db.VarChar(191)
+  contactId        String?   @db.VarChar(191)
+  status           String    @default("new") @db.VarChar(20)
+  reason           String?   @db.VarChar(300)
+  templateId       String?   @db.VarChar(191)
+  sentVia          String?   @db.VarChar(8) // manual | auto
+  attempts         Int       @default(0)
+  batchId          String?   @db.VarChar(191) // manual_send_batches.id
+  scheduledAt      DateTime?
+  scheduledByEmail String?   @db.VarChar(191)
+  claimedAt        DateTime?
+  sentByEmail      String?   @db.VarChar(191)
+  sentAt           DateTime?
+  result           String?   @db.VarChar(16)
+  resultAt         DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@index([status, createdAt])
+  @@index([status, scheduledAt])
+  @@index([sentVia, claimedAt])
+  @@map("interested_leads_emails")
 }
 
 // The AI's gender answer for a name (0062), so a name is asked once for every list, import and preview.

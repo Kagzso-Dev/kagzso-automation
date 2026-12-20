@@ -50,6 +50,10 @@ export interface Analysis {
   stopUnverified: boolean;
   /** 0058: the business the customer said they run on the call, in English, or null. Matching only. */
   statedBusiness: string | null;
+  /** 0063: how sure the AI is of the customer's industry, from their own words (0 to 1); null = not answered (unclear). */
+  industryConfidence: number | null;
+  /** 0063: what the customer said, in a sentence or two (English): the transcript comment shown to the person. */
+  summary: string | null;
   /**
    * The AI said consent and its customer line is in the transcript, but that line answers another question (a demo, a
    * meeting…), not WhatsApp: no evidence is kept and a person checks (rules.consentAnswersWhatsApp).
@@ -58,7 +62,7 @@ export interface Analysis {
 }
 
 /** Longest topic / location / budget / stated business kept (the lead's columns are 60 / 120 / 60 / 60). */
-export const HINT_MAX = { topic: 40, location: 120, budget: 60, statedBusiness: 60 } as const;
+export const HINT_MAX = { topic: 40, location: 120, budget: 60, statedBusiness: 60, summary: 300 } as const;
 
 /** The last TRANSCRIPT_MAX_CHARS characters (interest and consent are said near the end of a call). */
 export function clipTranscript(t: string): string {
@@ -96,6 +100,11 @@ export function buildPrompt(transcript: string, fields: readonly string[], langu
     "      An empty list when there is no stop request.",
     `  "stated_business": the kind of business the CUSTOMER said they run, in English, in at most ${HINT_MAX.statedBusiness}`,
     '      characters (for example "restaurant", "real estate", "hospital"), or null if they did not say it.',
+    '  "industry_confidence": a number from 0 to 1 — how sure you are of the CUSTOMER\'s kind of business ("field" and',
+    '      "stated_business"), judged ONLY from what the customer said about their own business on this call. Use 0.5 or less',
+    "      when they did not say it, when it is unclear, or when you would be guessing from the product or the agent's words.",
+    `  "call_summary": one or two short English sentences (at most ${HINT_MAX.summary} characters): what the customer said about`,
+    "      their business and what they asked for.",
     "",
     "If unsure, answer false. Never guess consent. Never write a consent line that is not in the transcript.",
     "",
@@ -123,6 +132,9 @@ const answerSchema = z.object({
   stop_request: z.boolean().nullable().optional(),
   stop_lines: z.array(z.string().max(2000)).max(10).nullable().optional(),
   stated_business: z.string().max(500).nullable().optional(),
+  // 0063: an unusable value never fails the analysis; it only means "unclear" (Manual Check) or no comment.
+  industry_confidence: z.number().finite().min(0).max(1).nullable().optional().catch(null),
+  call_summary: z.string().max(4000).nullable().optional().catch(null),
 });
 
 /** Offered / declined → whatsappDeclined (see Analysis): only what the AI reported explicitly. A consent is never "declined". */
@@ -173,6 +185,8 @@ export function parseAnalysis(raw: unknown, fields: readonly string[], transcrip
     stopLine: stopVerified ? stopVerified.text.slice(0, EVIDENCE_LINE_MAX) : null,
     stopUnverified: stopQuoted && !stopVerified,
     statedBusiness: hint(d.stated_business, HINT_MAX.statedBusiness),
+    industryConfidence: typeof d.industry_confidence === "number" ? Math.round(d.industry_confidence * 1000) / 1000 : null,
+    summary: hint(d.call_summary, HINT_MAX.summary),
     consentUntied: hasCustomerEvidence(verified) && !answersWhatsApp,
   };
 }

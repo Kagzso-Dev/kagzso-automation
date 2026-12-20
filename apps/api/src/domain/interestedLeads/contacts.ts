@@ -28,7 +28,7 @@ import { cancelSendIfWaiting, InterestedLeadsError, latestSend, logEvent } from 
 
 const OPTED_OUT_CONTACT = new Set(["UNSUBSCRIBED", "BLOCKED"]);
 /** Lead statuses a suppression closes (nothing was sent, or it may still be sent). */
-const OPEN = ["analysing", "new", "needs_review", "failed"];
+const OPEN = ["analysing", "new", "needs_review", "scheduled", "failed"];
 
 /** The number a lead is suppressed by: its WhatsApp digits, else the call's digits. */
 export const suppressionKey = (lead: Pick<InterestedLead, "waPhone" | "phone">): string | null => lead.waPhone ?? (lead.phone.replace(/\D/g, "") || null);
@@ -219,7 +219,7 @@ async function applySuppression(phone: string, reason: SuppressionReason, now: D
       await prisma.interestedLead.updateMany({ where: { id: lead.id, status: "sending" }, data: { status: "dismissed", reason: `Not sent: ${why}`.slice(0, 300), result: null } });
     }
   }
-  await prisma.interestedLead.updateMany({ where: { waPhone: phone, status: { in: OPEN } }, data: { status: "dismissed", reason: why } });
+  await prisma.interestedLead.updateMany({ where: { waPhone: phone, status: { in: OPEN } }, data: { status: "dismissed", reason: why, scheduledAt: null } });
   await prisma.whatsAppContactTag.deleteMany({ where: { phone, kind: "interested" } });
   if (reason === "opted_out") {
     for (const lead of await prisma.interestedLead.findMany({ where: { waPhone: phone, sentAt: { not: null } } })) {
@@ -346,7 +346,7 @@ export async function markWrongLead(leadId: string, body: { note?: string | null
 
 /** The clicked lead itself, when the list did not reach it (no WhatsApp number): closed if still open. */
 async function closeLead(lead: InterestedLead, why: string) {
-  await prisma.interestedLead.updateMany({ where: { id: lead.id, status: { in: OPEN } }, data: { status: "dismissed", reason: why.slice(0, 300) } });
+  await prisma.interestedLead.updateMany({ where: { id: lead.id, status: { in: OPEN } }, data: { status: "dismissed", reason: why.slice(0, 300), scheduledAt: null } });
 }
 
 /* ================================================================== WhatsApp Contacts: tag badges + filter */

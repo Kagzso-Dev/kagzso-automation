@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { t } from "../i18n";
 import { Icon } from "./icons";
 
 export interface ConfirmOptions {
@@ -78,7 +79,7 @@ function ConfirmDialog({
   options: ConfirmOptions;
   onResolve: (value: boolean) => void;
 }) {
-  const { title, body, confirmText = "Confirm", cancelText = "Cancel", tone = "default" } = options;
+  const { title, body, confirmText = t("common.confirm"), cancelText = t("common.cancel"), tone = "default" } = options;
   const [closing, setClosing] = useState(false);
   const confirmRef = useRef<HTMLButtonElement>(null);
 

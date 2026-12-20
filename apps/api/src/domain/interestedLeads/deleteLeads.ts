@@ -42,6 +42,10 @@ export async function deleteBlockedReason(lead: Pick<InterestedLead, "id" | "sta
     return `This lead has ${sends.length === 1 ? "a WhatsApp message" : `${sends.length} WhatsApp messages`} in the follow-ups send log (latest: ${sends[0]!.status}), so it can't be deleted: its message history must stay visible.`;
   if (lead.status === "sending" || lead.status === "sent")
     return `This lead is ${lead.status}, so it can't be deleted: its message history must stay visible.`;
+  if (lead.status === "scheduled") return "This lead is scheduled to be sent: cancel its schedule first.";
+  const email = await prisma.interestedLeadEmail.findUnique({ where: { leadId: lead.id }, select: { status: true, batchId: true } });
+  if (email?.status === "scheduled") return "This lead's email is scheduled: cancel its schedule first.";
+  if (email?.batchId || email?.status === "sending") return "This lead has an email in the Email follow-ups, so it can't be deleted: its history must stay visible.";
   return null;
 }
 

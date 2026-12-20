@@ -9,6 +9,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Search, SearchX, X } from "lucide-react";
 import { cleanListSearch, LIST_SEARCH_DELAY_MS, LIST_SEARCH_MAX } from "@dispatch/shared";
+import { t } from "../i18n";
 
 /** The input's look: the app's 40px field with room for the icon and the × button. */
 const INPUT = "input h-10 w-full rounded-[10px] py-0";
@@ -16,8 +17,8 @@ const INPUT = "input h-10 w-full rounded-[10px] py-0";
 export function ListSearch({
   value,
   onChange,
-  label = "Search",
-  placeholder = "Search name, business or phone",
+  label = t("search.label"),
+  placeholder = t("search.placeholder"),
   className = "sm:ml-auto sm:w-80",
   inputClassName = INPUT,
 }: {
@@ -53,8 +54,8 @@ export function ListSearch({
       {value ? (
         <button
           type="button"
-          aria-label="Clear search"
-          title="Clear search"
+          aria-label={t("common.clearSearch")}
+          title={t("common.clearSearch")}
           className="absolute right-1.5 top-1/2 grid h-7 w-7 -translate-y-1/2 place-items-center rounded-md text-slate-500 hover:bg-surface-muted hover:text-ink"
           onClick={() => onChange("")}
         >
@@ -103,7 +104,7 @@ export function NoSearchResults({
   term,
   onClear,
   children,
-  clearLabel = "Clear search",
+  clearLabel = t("common.clearSearch"),
   card = false,
 }: {
   term: string;
@@ -122,9 +123,9 @@ export function NoSearchResults({
       <span className="icon-chip h-12 w-12">
         <SearchX size={22} aria-hidden="true" />
       </span>
-      <h3 className="mt-4 text-base font-semibold text-ink">No results</h3>
+      <h3 className="mt-4 text-base font-semibold text-ink">{t("common.noResults")}</h3>
       <p className="mt-1.5 max-w-sm text-sm leading-relaxed text-slate-550">
-        {term ? <>Nothing matches “{term}”</> : "Nothing matches these filters"}
+        {term ? t("search.nothingMatches", { term }) : t("search.nothingMatchesFilters")}
         {children ?? "."}
       </p>
       <button type="button" className="btn-ghost mt-4 h-10" onClick={onClear}>

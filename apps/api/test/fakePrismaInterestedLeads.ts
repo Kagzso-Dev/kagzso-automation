@@ -39,6 +39,13 @@ const DEFAULTS: Record<string, () => Row> = {
     autoDailyCap: 20,
     autoFromAt: null,
     nextAutoSendAt: null,
+    // Email follow-ups (0063)
+    emailAutoEnabled: false,
+    emailAutoFromAt: null,
+    emailAutoDailyCap: 20,
+    emailTestMode: true,
+    emailTestAllowlist: null,
+    emailNextAutoSendAt: null,
   }),
   interestedLead: () => ({
     deletedAt: null,
@@ -88,7 +95,18 @@ const DEFAULTS: Record<string, () => Row> = {
     suggestedListingIds: null,
     copyId: null,
     listingId: null,
+    // Follow-ups by industry (0063)
+    industryConfirmed: null,
+    industryConfidence: null,
+    industryConfirmedByEmail: null,
+    industryConfirmedAt: null,
+    aiComment: null,
+    transcriptComment: null,
+    scheduledAt: null,
+    scheduledByEmail: null,
   }),
+  interestedLeadEmail: () => ({ email: null, contactId: null, status: "new", reason: null, templateId: null, sentVia: null, attempts: 0, batchId: null, scheduledAt: null, scheduledByEmail: null, claimedAt: null, sentByEmail: null, sentAt: null, result: null, resultAt: null }),
+  followUpEmailTemplate: () => ({ industryId: "", approvedAt: null, approvedByEmail: null, createdByEmail: null }),
   interestedLeadSend: () => ({ batchId: null, whatsappSendId: null, status: "queued", error: null, errorCode: null, sentAt: null, deliveredAt: null, readAt: null, repliedAt: null, optedOutAt: null, createdByEmail: null, copyId: null, listingId: null }),
   interestedLeadShadow: () => ({ code: null, waPhone: null, customerName: null, field: null, templateId: null, confidence: null }),
   interestedLeadEvent: () => ({ leadId: null, oldValue: null, newValue: null, detail: null, userId: null, userEmail: null }),
@@ -96,7 +114,7 @@ const DEFAULTS: Record<string, () => Row> = {
   interestedLeadSuppression: () => ({ leadId: null, note: null, addedByEmail: null, addedAt: new Date() }),
   whatsAppContactTag: () => ({ kind: "interested", field: null, callDate: null, callLanguage: null, sourceCallId: null, leadId: null, createdByEmail: null, industryId: null }),
   // Call follow-ups (0055)
-  followUpIndustry: () => ({ keywords: null, createdByEmail: null, autoSend: false }),
+  followUpIndustry: () => ({ keywords: null, createdByEmail: null, autoSend: false, emailAutoSend: false }),
   // Full auto (0061)
   interestedLeadAuto: () => ({ code: null, reason: null, waitUntil: null, attempts: 0, sendId: null, industryId: null, copyId: null, listingId: null, confidence: null, claimedAt: new Date(), finishedAt: null, feedback: null, feedbackByEmail: null, feedbackAt: null }),
   followUpClient: () => ({ agentIds: null }),
@@ -105,7 +123,13 @@ const DEFAULTS: Record<string, () => Row> = {
   aiAgent: () => ({ language: "en", name: "Agent" }),
   // Existing tables (read by the feature; only the WhatsApp send path — the fake createSendBatch — writes them).
   aiCallLog: () => ({ customerName: null, outcome: null, insights: null, transcript: null, providerCallId: null, voiceCallId: null, startedAt: null, endedAt: null, status: "COMPLETED" }),
+  aiCallRun: () => ({ total: 1 }),
   aiCallRunFlow: () => ({}),
+  // The email side (read; the Contact is created and the batch made by the deps a test replaces).
+  contact: () => ({ firstName: null, lastName: null, phone: null, businessName: null, customFields: {}, status: "ACTIVE", gender: "unspecified" }),
+  template: () => ({ kind: "LETTER", subject: "Hello", htmlBody: "<p>Hi {{first_name}}</p>", textBody: null, variables: [], links: null, meeting: null, imageUrl: null, videoUrl: null, images: null, videos: null }),
+  emailLog: () => ({ status: "QUEUED" }),
+  manualSendBatchItem: () => ({ status: "PENDING", error: null, sentAt: null, emailLogId: null }),
   aiCallCustomer: () => ({ doNotCall: false, stage: "NOT_CALLED", language: "en", needsReview: false, deletedAt: null }),
   // Read (and, with INTERESTED_LEADS_STOP_AUTO_OPTOUT on, written) by doNotCall.ts: the call → customer link, the
   // customer's timeline, its follow-ups (cancelled like a person's "Mark Do not call").
@@ -131,11 +155,16 @@ const OWN = new Set([
   "followUpListing",
   "followUpTemplateCopy",
   "interestedLeadAuto",
+  "interestedLeadEmail",
+  "followUpEmailTemplate",
 ]);
 const UNIQUE: Record<string, string[]> = {
   interestedLead: ["callLogId"],
   interestedLeadShadow: ["leadId"],
   interestedLeadAuto: ["leadId"],
+  interestedLeadEmail: ["leadId"],
+  followUpEmailTemplate: ["industryId", "language"],
+  contact: ["email"],
   interestedLeadSuppression: ["phone"],
   whatsAppContactTag: ["contactId", "label"],
   whatsAppContact: ["phone"],
@@ -157,6 +186,9 @@ const HAS_UPDATED_AT = new Set([
   "followUpClient",
   "followUpListing",
   "followUpTemplateCopy",
+  "interestedLeadEmail",
+  "followUpEmailTemplate",
+  "template",
 ]);
 
 export const fake = {
@@ -206,6 +238,7 @@ function matchField(value: unknown, cond: unknown): boolean {
   if ("gt" in c && (value == null || cmp(value, c.gt) <= 0)) return false;
   if ("lte" in c && (value == null || cmp(value, c.lte) > 0)) return false;
   if ("lt" in c && (value == null || cmp(value, c.lt) >= 0)) return false;
+  if ("startsWith" in c && !(typeof value === "string" && value.startsWith(String(c.startsWith)))) return false;
   if ("contains" in c && !(typeof value === "string" && value.toLowerCase().includes(String(c.contains).toLowerCase()))) return false;
   return true;
 }

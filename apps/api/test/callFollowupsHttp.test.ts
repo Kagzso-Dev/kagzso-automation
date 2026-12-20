@@ -254,8 +254,14 @@ describe("template copies", () => {
     const e = await call("PATCH", `${C}/templates/${c.data.id}`, "ADMIN", { name: "Hello (company)", body: "New words {{1}}", placeholders: ["1"] });
     expect(e.status).toBe(200);
     expect(e.data).toMatchObject({ name: "Hello (company)", body: "Hi {{first_name}} from {{business_name}}", placeholders: ["first_name", "business_name"] });
+    // 0063: the language's only Generic template is the fallback of every industry: it can't be deleted or turned into another kind.
+    const last = await call("DELETE", `${C}/templates/${c.data.id}`);
+    expect(last.status).toBe(409);
+    expect(last.data.error).toMatch(/only Generic template for this language/);
+    const second = await call("POST", `${C}/templates`, "ADMIN", { sourceTemplateId: "tpl-hello", kind: "company", name: "Second" });
+    expect(second.status, JSON.stringify(second.data)).toBe(201);
     expect((await call("DELETE", `${C}/templates/${c.data.id}`)).status).toBe(200);
-    expect(fake.tables.followUpTemplateCopy).toHaveLength(0);
+    expect(fake.tables.followUpTemplateCopy.map((x) => x.id)).toEqual([second.data.id]);
     expect(JSON.stringify(fake.tables.whatsAppTemplate)).toBe(before);
   });
 

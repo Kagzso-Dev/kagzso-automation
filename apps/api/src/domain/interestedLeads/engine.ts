@@ -41,6 +41,9 @@ import { setDoNotCallFromStop } from "./doNotCall.js";
 import { effectiveMode, allowedFields, getSettings, latestSend, logEvent, modeOf } from "./store.js";
 import { convertTemplateMapOnce } from "../callFollowups/convert.js";
 import { matchLead } from "../callFollowups/matching.js";
+import { refreshPendingCopies } from "../callFollowups/catalog.js";
+import { runDueFollowUps } from "../callFollowups/schedule.js";
+import { emailTick } from "../emailFollowups/tick.js";
 import { autoSendTick } from "./autoSend.js";
 import { decideForAuto } from "./autoRules.js";
 
@@ -56,18 +59,25 @@ export interface TickSummary {
   /** Phase D: messages Full auto handed to the queue this tick (0 or 1), and why it held back (paused, quality…). */
   autoSent: number;
   autoHeld: string | null;
+  /** 0063: scheduled WhatsApp follow-ups handed over this tick (0 or 1), and emails (scheduled and automatic). */
+  scheduledSent: number;
+  emailSent: number;
 }
 
 export async function interestedLeadsTick(now = new Date()): Promise<TickSummary> {
-  const sum: TickSummary = { mode: "off", scanned: 0, created: 0, analysed: 0, shadowDecisions: 0, synced: 0, autoSent: 0, autoHeld: null };
+  const sum: TickSummary = { mode: "off", scanned: 0, created: 0, analysed: 0, shadowDecisions: 0, synced: 0, autoSent: 0, autoHeld: null, scheduledSent: 0, emailSent: 0 };
   const s = await getSettings();
   sum.mode = effectiveMode(s);
   if (!s.templateMapConvertedAt) await convertTemplateMapOnce(); // Phase C, once; never throws
-  if (modeOf(s) !== "off") {
+  // 0063: with WhatsApp Off, calls are still read while automatic EMAIL is on (it needs the industry of each call).
+  if (modeOf(s) !== "off" || s.emailAutoEnabled) {
     Object.assign(sum, await scanCalls(s, now));
     Object.assign(sum, await analysePending(now));
   }
   sum.synced = await syncResults(now);
+  if (modeOf(s) !== "off") await step("the templates waiting for approval could not be checked", () => refreshPendingCopies(now));
+  // 0063: what a person scheduled goes first, then Full auto (they share the gap between messages).
+  await step("scheduled follow-ups failed this tick", async () => void (sum.scheduledSent = (await runDueFollowUps(now)).sent));
   if (effectiveMode(s) === "full_auto") {
     try {
       const r = await autoSendTick(now);
@@ -77,7 +87,17 @@ export async function interestedLeadsTick(now = new Date()): Promise<TickSummary
       logger.warn({ err: err instanceof Error ? err.message : String(err) }, "interested leads: Full auto step failed — nothing more sent this tick");
     }
   }
+  await step("email follow-ups failed this tick", async () => void (sum.emailSent = (await emailTick(now)).sent));
   return sum;
+}
+
+/** One part of the tick on its own: its failure is logged and never stops the others. */
+async function step(what: string, fn: () => Promise<unknown>) {
+  try {
+    await fn();
+  } catch (err) {
+    logger.warn({ err: err instanceof Error ? err.message : String(err) }, `interested leads: ${what}`);
+  }
 }
 
 /* ------------------------------------------------------------------ 1. read finished calls */
@@ -245,6 +265,8 @@ async function analysePending(now: Date): Promise<{ analysed: number; shadowDeci
         stopRequested: a.stopRequested,
         stopLine: a.stopLine,
         statedBusiness: a.statedBusiness,
+        industryConfidence: a.industryConfidence,
+        transcriptComment: a.summary,
         analysisError: null,
         analysedAt: now,
         ...evidence,
@@ -255,7 +277,8 @@ async function analysePending(now: Date): Promise<{ analysed: number; shadowDeci
       // 0058: a stop request on the call — flagged for a person, or (switch on) straight onto the opt-out list.
       if (count && a.stopRequested) await stopRequestOnCall(lead, a.stopLine, now);
       // Phase C: industry, client, listing suggestions and template copy — before the tag, which carries the industry.
-      const matched = count && next.status !== "not_interested" && next.status !== "dismissed" ? await matchLead(lead.id, now) : null;
+      // 0063: also for an interested customer who said no to WhatsApp (dismissed here): Email follow-ups needs the industry.
+      const matched = count && a.interested ? await matchLead(lead.id, now) : null;
       // 0058: the call names a different industry than the contact record: a person checks first — not tagged, not
       // counted as qualified by the AI.
       if (count && qualified && matched?.conflict) {

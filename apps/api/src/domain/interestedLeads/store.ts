@@ -304,7 +304,7 @@ export const MODE_LABEL: Record<InterestedLeadsMode, string> = { off: "Off", rev
 
 /**
  * Change the mode. Full auto needs, in this order: the server flag, a long enough Shadow run (FULL_AUTO_MIN_DAYS or
- * FULL_AUTO_MIN_DECISIONS, set on the server; no override), the risks confirmed (and FULL_AUTO_BUILT, true since Phase D). Choosing it sends nothing by
+ * FULL_AUTO_MIN_DECISIONS, set on the server) or the admin's confirmation that it is not finished, the risks confirmed (and FULL_AUTO_BUILT, true since Phase D). Choosing it sends nothing by
  * itself: test mode starts ON and every industry's auto-send OFF (0061).
  */
 export async function setMode(next: string, opts: { confirmRisks?: boolean; overrideShadow?: boolean }, actor: Actor): Promise<InterestedLeadSettings> {
@@ -312,12 +312,12 @@ export async function setMode(next: string, opts: { confirmRisks?: boolean; over
   const before = await getSettings();
   if (next === "full_auto") {
     if (!isFullAutoAllowed()) throw new InterestedLeadsError(403, "Full auto is turned off on this server (INTERESTED_LEADS_FULL_AUTO_ENABLED).");
-    // No override (an old page may still send overrideShadow: it is ignored).
+    // 2026-12-19: an unfinished Shadow run is a WARNING, no longer a block: the admin confirms it (overrideShadow), logged.
     const p = await shadowProgress(before);
-    if (!p.ready)
+    if (!p.ready && opts.overrideShadow !== true)
       throw conflict(
-        `Run Shadow mode first: Full auto needs ${p.needDays} days or ${p.needDecisions} decisions in Shadow (so far ${p.days} days, ${p.decisions} decisions).`,
-        { shadow: p },
+        `The Shadow trial is not finished: ${p.needDays} days or ${p.needDecisions} decisions are advised (so far ${p.days} days, ${p.decisions} decisions). Confirm to turn it on anyway.`,
+        { shadow: p, confirm: "overrideShadow" },
       );
     if (opts.confirmRisks !== true) throw bad("Tick the box to confirm you understand the risks of Full auto.", { confirmRisks: "required" });
     if (!FULL_AUTO_BUILT) throw new InterestedLeadsError(403, "Full auto sending is not built yet (Phase 2). Use Review first or Shadow.");
@@ -327,7 +327,8 @@ export async function setMode(next: string, opts: { confirmRisks?: boolean; over
   const now = new Date();
   const data: Prisma.InterestedLeadSettingsUpdateInput = { mode: next, updatedByEmail: actor.email };
   // Leaving Off: only calls that end from now on are read (calls made while it was off are never analysed).
-  if (old === "off") Object.assign(data, { scanFrom: now, scanCursor: now });
+  // 0063: with automatic email on, calls were being read all along: reading just goes on.
+  if (old === "off" && !before.emailAutoEnabled) Object.assign(data, { scanFrom: now, scanCursor: now });
   // Phase D: Full auto picks only leads analysed from now on (never the ones already waiting for a person), and its gap
   // starts fresh. Test mode, the allowlist, the industry switches and a pause are kept as they are.
   if (next === "full_auto") Object.assign(data, { autoFromAt: now, nextAutoSendAt: null });
@@ -336,6 +337,10 @@ export async function setMode(next: string, opts: { confirmRisks?: boolean; over
   if (old === "shadow") Object.assign(data, { shadowEndedAt: now });
   const after = await prisma.interestedLeadSettings.update({ where: { id: SETTINGS_ID }, data });
   await logEvent({ type: "mode_changed", oldValue: old, newValue: next, detail: `${MODE_LABEL[old]} → ${MODE_LABEL[next]}`, actor });
+  if (next === "full_auto") {
+    const p = await shadowProgress(before);
+    if (!p.ready) await logEvent({ type: "shadow_overridden", newValue: next, detail: `Turned on before the Shadow trial was finished (${p.days} of ${p.needDays} days, ${p.decisions} of ${p.needDecisions} decisions), confirmed by ${actor.email}`, actor });
+  }
   return after;
 }
 
@@ -356,7 +361,7 @@ export async function stopAllNow(actor: Actor): Promise<{ cancelled: number; mod
   return { cancelled, mode: next };
 }
 
-/** Cancel every message of this feature still QUEUED in the WhatsApp queue; its lead goes to Needs review. */
+/** Cancel every message of this feature still QUEUED in the WhatsApp queue, and every scheduled one; to Needs review. */
 export async function cancelOpenSends(reason: string): Promise<number> {
   const r = reason.slice(0, 300);
   let stopped = 0;
@@ -368,7 +373,12 @@ export async function cancelOpenSends(reason: string): Promise<number> {
       stopped++;
     }
   }
-  return stopped;
+  // 0063: the ones a person scheduled for later wait here, not in the WhatsApp queue yet.
+  const { count } = await prisma.interestedLead.updateMany({
+    where: { status: "scheduled" },
+    data: { status: "needs_review", scheduledAt: null, scheduledByEmail: null, reason: `Not sent: ${r}`.slice(0, 300) },
+  });
+  return stopped + count;
 }
 
 /** Cancel the one-message batch behind `send` if its message is still QUEUED. True when it was cancelled. */
@@ -391,7 +401,7 @@ export async function logEvent(e: { type: string; leadId?: string | null; oldVal
       oldValue: e.oldValue ? e.oldValue.slice(0, 64) : null,
       newValue: e.newValue ? e.newValue.slice(0, 64) : null,
       detail: e.detail ? e.detail.slice(0, 500) : null,
-      userId: e.actor?.id ?? null,
+      userId: e.actor?.id || null, // "" = the worker, sending what that person scheduled
       userEmail: e.actor?.email ?? null,
     },
   });
@@ -582,7 +592,7 @@ export function leadView(
   templates: Map<string, TemplateLite>,
   mapped: string | null = null,
   suppressed: string | null = null,
-  extra: { businessName?: string | null; sentBy?: string | null; sentByAt?: Date | null; copyName?: string | null; marks?: LeadMarks } = {},
+  extra: { businessName?: string | null; sentBy?: string | null; sentByAt?: Date | null; copyName?: string | null; marks?: LeadMarks; runTotal?: number | null; industryName?: string | null } = {},
 ) {
   return {
     id: l.id,
@@ -652,6 +662,19 @@ export function leadView(
     listingId: l.listingId,
     sentBy: extra.sentBy ?? null,
     sentByAt: extra.sentByAt ?? null,
+    // 0063: the industry verdict (false = Manual Check), who chose it, both comments, the schedule, and how many
+    // numbers the call run had.
+    industryName: extra.industryName ?? null,
+    industryConfirmed: l.industryConfirmed ?? null,
+    industryConfidence: l.industryConfidence ?? null,
+    industryConfirmedByEmail: l.industryConfirmedByEmail ?? null,
+    industryConfirmedAt: l.industryConfirmedAt ?? null,
+    manualCheck: l.industryConfirmed === false,
+    aiComment: l.aiComment ?? null,
+    transcriptComment: l.transcriptComment ?? null,
+    scheduledAt: l.scheduledAt ?? null,
+    scheduledByEmail: l.scheduledByEmail ?? null,
+    runTotal: extra.runTotal ?? null,
     // 0059: a soft delete (admins' Deleted tab only)
     deletedAt: l.deletedAt ?? null,
     deletedByEmail: l.deletedByEmail ?? null,
@@ -668,7 +691,7 @@ async function templatesById(ids: (string | null | undefined)[]): Promise<Map<st
 
 // "deleted" (migration 0059, ADMIN only — the route checks): the soft-deleted leads, any status. Every other tab leaves
 // deleted leads out.
-export const LEAD_TABS = { leads: ["new", "sending", "sent", "failed"], needs_review: ["needs_review"], all: null, deleted: null } as const;
+export const LEAD_TABS = { leads: ["new", "scheduled", "sending", "sent", "failed"], needs_review: ["needs_review"], all: null, deleted: null } as const;
 export type LeadTab = keyof typeof LEAD_TABS;
 
 /** Most Voicecall contacts a business search looks at (their numbers then pick the leads). */
@@ -728,6 +751,8 @@ export async function listLeads(q: { tab: LeadTab; search?: string; language?: s
   const copyNames = new Map(
     copyIds.length ? (await prisma.followUpTemplateCopy.findMany({ where: { id: { in: copyIds } }, select: { id: true, name: true } })).map((c) => [c.id, c.name]) : [],
   );
+  const runTotals = await runTotalsOf(rows);
+  const industryNameOf = await industryNamesOf(rows);
   return {
     total,
     items: rows.map((l, i) => {
@@ -739,9 +764,31 @@ export async function listLeads(q: { tab: LeadTab; search?: string; language?: s
         sentByAt: s ? (s.sentAt ?? s.createdAt) : null,
         copyName: (l.copyId && copyNames.get(l.copyId)) || null,
         marks: marks.get(l.id),
+        runTotal: runTotals.get(l.callLogId) ?? null,
+        industryName: (l.industryId && industryNameOf.get(l.industryId)) || null,
       });
     }),
   };
+}
+
+/** How many numbers the call run of each lead had (call log id → total). Never fails the list. */
+export async function runTotalsOf(rows: Pick<InterestedLead, "callLogId">[]): Promise<Map<string, number>> {
+  if (!rows.length) return new Map();
+  try {
+    const logs = await prisma.aiCallLog.findMany({ where: { id: { in: rows.map((l) => l.callLogId) } }, select: { id: true, runId: true } });
+    const runs = await prisma.aiCallRun.findMany({ where: { id: { in: [...new Set(logs.map((l) => l.runId))] } }, select: { id: true, total: true } });
+    const total = new Map(runs.map((r) => [r.id, r.total]));
+    return new Map(logs.filter((l) => total.has(l.runId)).map((l) => [l.id, total.get(l.runId)!]));
+  } catch (err) {
+    logger.debug({ err: err instanceof Error ? err.message : String(err) }, "interested leads: the call runs' totals could not be read");
+    return new Map();
+  }
+}
+
+export async function industryNamesOf(rows: Pick<InterestedLead, "industryId">[]): Promise<Map<string, string>> {
+  const ids = [...new Set(rows.map((l) => l.industryId).filter((x): x is string => !!x))];
+  if (!ids.length) return new Map();
+  return new Map((await prisma.followUpIndustry.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } })).map((i) => [i.id, i.name]));
 }
 
 export interface LeadMarks {
@@ -894,5 +941,9 @@ export async function publicConfig() {
     fullAutoAvailable: fullAutoAvailable(),
     hasLeads: any > 0,
     paused: !!s.pausedAt, // Phase D: Full auto's auto-pause (the page's banner)
+    // 0063: what the pages' Auto ON / OFF buttons and the schedule dialog need.
+    testMode: s.testMode,
+    autoIndustries: await prisma.followUpIndustry.count({ where: { autoSend: true } }).catch(() => 0),
+    sendingHours: { startTime: s.startTime, endTime: s.endTime, timezone: s.timezone },
   };
 }

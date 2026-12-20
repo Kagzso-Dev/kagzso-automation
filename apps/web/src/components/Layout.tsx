@@ -15,6 +15,10 @@ import { withFollowUpItems } from "../lib/callFollowups";
 import { useInterestedLeadsConfig } from "../lib/interestedLeads";
 import { BrandIcon, type AdBrand, type Brand } from "./automation/BrandIcons";
 import { aiCallLanguagePath, splitAiCallLanguagePath, type AiCallLanguageInfo, type HideableNavItem } from "@dispatch/shared";
+import { t, useUiLanguage } from "../i18n";
+import { languageName } from "../i18n/format";
+import { LanguageSwitcher } from "../i18n/LanguageSwitcher";
+import en from "../i18n/locales/en.json";
 import { Icon, type IconName } from "./icons";
 import { Logo } from "./Logo";
 import { sidebarIcons } from "./SidebarIcons";
@@ -28,7 +32,7 @@ type NavEntry = {
   hideKey?: HideableNavItem;
   /** Automation items only (ENABLE_AUTOMATION): the LinkedIn / Instagram / Meta / Google mark instead of `icon`. */
   brand?: Brand | AdBrand;
-  /** Shown but not a link (Call follow-ups: "Email follow-ups"), with a short note such as "Coming soon". */
+  /** Shown but not a link (a page that is not ready yet), with a short note such as "Coming soon". */
   disabled?: boolean;
   note?: string;
 };
@@ -122,6 +126,16 @@ const COLLAPSE_KEY = "dispatch:sidebar-collapsed";
 /** Open/closed per foldable section, by its label: { "Calls · Tamil": false }. Only the user's own clicks are saved. */
 const GROUP_OPEN_KEY = "dispatch:sidebar-groups-open";
 
+/**
+ * A menu label as shown. The English label stays the item's identity (its icon, the saved open/closed sections, the
+ * rules that look a section up); only what is drawn is translated. A label en.json doesn't have shows as it is.
+ */
+const NAV_KEY = new Map(Object.entries(en.nav).map(([key, label]) => [label, key as keyof typeof en.nav]));
+export function navText(label: string): string {
+  const key = NAV_KEY.get(label);
+  return key ? t(`nav.${key}`) : label;
+}
+
 function cx(...parts: Array<string | false | null | undefined>) {
   return parts.filter(Boolean).join(" ");
 }
@@ -152,6 +166,7 @@ function saveGroupOpen(label: string, open: boolean) {
 export function CollapsibleNavGroup({
   labelId,
   label,
+  text = label,
   defaultOpen = true,
   active = false,
   railCollapsed = false,
@@ -159,7 +174,10 @@ export function CollapsibleNavGroup({
 }: {
   /** Id of the heading; the surrounding role="group" is labelled by it. */
   labelId: string;
+  /** Its name in the saved open/closed state: the same in every display language. */
   label: string;
+  /** The heading as shown (default: the label). */
+  text?: string;
   /** Open when the user hasn't folded it before. */
   defaultOpen?: boolean;
   /** The current page is one of this section's links. */
@@ -206,7 +224,7 @@ export function CollapsibleNavGroup({
           railCollapsed && "md:hidden",
         )}
       >
-        <span className="truncate">{label}</span>
+        <span className="truncate">{text}</span>
         {/* Red arrow that keeps bobbing (outer span) and turns 180° when the section opens (the icon).
             Two elements because both moves use `transform`. Reduced motion stops the bob (global rule). */}
         <span className="flex shrink-0 animate-arrow-nudge text-crit" aria-hidden="true">
@@ -246,6 +264,7 @@ export function CollapsibleNavGroup({
 
 export function Layout({ children }: { children: ReactNode }) {
   const { user, logout } = useAuth();
+  useUiLanguage(); // the menu redraws in a new display language
   const location = useLocation();
   // "Voice Call Flows" (/call-flows) shows for admins and editors while ENABLE_AI_CALLS + ENABLE_CALL_FLOW_EDITOR are on.
   const aiCalls = useAiCallsConfig();
@@ -261,7 +280,7 @@ export function Layout({ children }: { children: ReactNode }) {
   // "Google Ads" in that section: admins only, while ENABLE_GOOGLE_ADS is on (its own config endpoint).
   const showGoogleAds = useGoogleAds(showAutomation && user?.role === "ADMIN").enabled;
   const showLiAssistant = useLinkedInAssistant(showAutomation && user?.role === "ADMIN").enabled;
-  // Call follow-ups: "WhatsApp follow-ups" and "Email follow-ups" (Coming soon) at the end of every Calls section, while
+  // Call follow-ups: "WhatsApp follow-ups" and "Email follow-ups" at the end of every Calls section, while
   // AI calls are on and the API has the feature (its config answers; the mode itself is set in Settings).
   const followUpsConfig = useInterestedLeadsConfig(!!user && !!aiCalls.data?.enabled).data;
   const showFollowUps = !!aiCalls.data?.enabled && !!followUpsConfig;
@@ -296,6 +315,11 @@ export function Layout({ children }: { children: ReactNode }) {
     })),
     user?.role, // editors don't see the template and call-flow editors (lib/navAccess)
   ); // a group with nothing left loses its label too
+  /** "Calls · Tamil" is a language's section; every other heading is a menu label. */
+  const groupText = (label: string) => {
+    const language = aiCalls.data?.languages?.find((l) => label === `Calls · ${l.name}`);
+    return language ? t("shell.callsLanguage", { language: languageName(language.code, language.name) }) : navText(label);
+  };
   // The page's language and its page without the language part ("/ta/call-flows" → "ta", "/call-flows").
   const current = splitAiCallLanguagePath(location.pathname);
 
@@ -343,7 +367,7 @@ export function Layout({ children }: { children: ReactNode }) {
         <button
           type="button"
           className="grid h-9 w-9 place-items-center rounded-lg text-slate-550 transition-colors hover:bg-tint hover:text-ink"
-          aria-label="Open navigation menu"
+          aria-label={t("shell.openMenu")}
           aria-expanded={mobileOpen}
           aria-controls="app-sidebar"
           onClick={() => setMobileOpen(true)}
@@ -407,7 +431,7 @@ export function Layout({ children }: { children: ReactNode }) {
               "hidden h-9 w-9 place-items-center rounded-lg text-slate-550 transition-colors hover:bg-tint hover:text-ink md:grid",
               collapsed ? "md:ml-0" : "md:ml-auto",
             )}
-            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            aria-label={collapsed ? t("shell.expandSidebar") : t("shell.collapseSidebar")}
             aria-pressed={collapsed}
             onClick={() => setCollapsed((v) => !v)}
           >
@@ -418,7 +442,7 @@ export function Layout({ children }: { children: ReactNode }) {
           <button
             type="button"
             className="ml-auto grid h-9 w-9 place-items-center rounded-lg text-slate-550 transition-colors hover:bg-tint hover:text-ink md:hidden"
-            aria-label="Close navigation menu"
+            aria-label={t("shell.closeMenu")}
             onClick={() => setMobileOpen(false)}
           >
             <Icon name="close" size={20} />
@@ -427,7 +451,7 @@ export function Layout({ children }: { children: ReactNode }) {
 
         {/* Primary navigation */}
         {/* Scrolls on its own so the footer below never covers the last item. */}
-        <nav aria-label="Main" className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-4 pt-2">
+        <nav aria-label={t("nav.main")} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-4 pt-2">
           {groups.map((g, gi) => {
             const labelId = `nav-group-${gi}`;
             const links = (
@@ -439,12 +463,12 @@ export function Layout({ children }: { children: ReactNode }) {
                       <li key={n.to}>
                         <span
                           aria-disabled="true"
-                          title={collapsed ? `${n.label} (${n.note ?? "not available"})` : n.note}
+                          title={collapsed ? t("shell.itemWithNote", { item: navText(n.label), note: n.note ? navText(n.note) : t("shell.notAvailable") }) : n.note && navText(n.note)}
                           className={cx("nav-link cursor-not-allowed opacity-60", collapsed && "md:justify-center md:px-0")}
                         >
                           <Icon name={n.icon} size={18} className="shrink-0" />
-                          <span className={cx("nav-label truncate", collapsed && "md:hidden")}>{n.label}</span>
-                          {n.note ? <span className={cx("ml-auto text-[10px] uppercase tracking-wide text-slate-550", collapsed && "md:hidden")}>{n.note}</span> : null}
+                          <span className={cx("nav-label truncate", collapsed && "md:hidden")}>{navText(n.label)}</span>
+                          {n.note ? <span className={cx("ml-auto text-[10px] uppercase tracking-wide text-slate-550", collapsed && "md:hidden")}>{navText(n.note)}</span> : null}
                         </span>
                       </li>
                     );
@@ -453,7 +477,7 @@ export function Layout({ children }: { children: ReactNode }) {
                     <NavLink
                       to={n.to}
                       end={n.end}
-                      title={collapsed ? n.label : undefined}
+                      title={collapsed ? navText(n.label) : undefined}
                       className={({ isActive }) =>
                         cx(
                           "nav-link",
@@ -469,14 +493,14 @@ export function Layout({ children }: { children: ReactNode }) {
                       ) : (
                         <Icon name={n.icon} size={18} className="shrink-0" />
                       )}
-                      <span className={cx("nav-label truncate", collapsed && "md:hidden")}>{n.label}</span>
+                      <span className={cx("nav-label truncate", collapsed && "md:hidden")}>{navText(n.label)}</span>
                       {n.to === "/whatsapp-inbox" && inboxUnread > 0 && (
                         <span
                           className={cx(
                             "pill-gradient ml-auto",
                             collapsed && "md:hidden",
                           )}
-                          aria-label={`${inboxUnread} unread`}
+                          aria-label={t("shell.unread", { count: inboxUnread })}
                         >
                           {inboxUnread > 99 ? "99+" : inboxUnread}
                         </span>
@@ -498,6 +522,7 @@ export function Layout({ children }: { children: ReactNode }) {
                   <CollapsibleNavGroup
                     labelId={labelId}
                     label={g.label}
+                    text={groupText(g.label)}
                     // Closed until clicked; the section holding the current page still opens by itself.
                     defaultOpen={false}
                     // Same rule NavLink uses for its active highlight.
@@ -516,7 +541,7 @@ export function Layout({ children }: { children: ReactNode }) {
                         collapsed && "md:sr-only",
                       )}
                     >
-                      {g.label}
+                      {groupText(g.label)}
                     </div>
                     {links}
                   </>
@@ -538,11 +563,12 @@ export function Layout({ children }: { children: ReactNode }) {
                 <div className="truncate text-sm font-semibold text-ink" title={user?.email}>
                   {user?.email}
                 </div>
-                <span className="sidebar-role">{user?.role}</span>
+                <span className="sidebar-role">{user ? t(`shell.role.${user.role}`) : null}</span>
               </div>
             </div>
+            <LanguageSwitcher />
             <button type="button" className="sidebar-signout" onClick={() => logout()}>
-              <Icon name="logout" size={14} /> Sign out
+              <Icon name="logout" size={14} /> {t("shell.signOut")}
             </button>
           </div>
 
@@ -552,11 +578,12 @@ export function Layout({ children }: { children: ReactNode }) {
               <span className="sidebar-avatar" title={user?.email}>
                 {user?.email?.[0] ?? "?"}
               </span>
+              <LanguageSwitcher compact />
               <button
                 type="button"
                 className="grid h-8 w-8 place-items-center rounded-lg text-slate-550 transition-colors hover:bg-crit-soft hover:text-crit"
-                aria-label="Sign out"
-                title="Sign out"
+                aria-label={t("shell.signOut")}
+                title={t("shell.signOut")}
                 onClick={() => logout()}
               >
                 <Icon name="logout" size={16} />
@@ -580,7 +607,7 @@ export function Layout({ children }: { children: ReactNode }) {
               ? "max-w-[1400px]"
               : current.path.startsWith("/send-queue")
                 ? "max-w-[1264px]"
-                : current.path === "/whatsapp-followups" // a ten-column table
+                : current.path === "/whatsapp-followups" || current.path === "/email-followups" // ten-column tables
                   ? "max-w-[1600px]"
                   : "max-w-[1120px]",
           )}

@@ -50,8 +50,8 @@ const QUESTION = "Agent: May I send the details on WhatsApp?";
 const yes = (key: string) => [QUESTION, `Customer: ${key} yes please, send it on WhatsApp`];
 const ok = (key: string, o: Record<string, unknown>) => ({ interested: true, whatsapp_consent: true, confidence: 0.93, field: null, evidence: "keen", consent_lines: yes(key), ...o });
 const ANSWERS: Record<string, unknown> = {
-  "TX-FLAT": ok("TX-FLAT", { topic: "2BHK flat", location: "Adyar", budget: "1 crore" }),
-  "TX-KOT": ok("TX-KOT", { topic: "KOT", location: null, budget: null }),
+  "TX-FLAT": ok("TX-FLAT", { topic: "2BHK flat", field: "Real estate", location: "Adyar", budget: "1 crore" }),
+  "TX-KOT": ok("TX-KOT", { topic: "KOT", field: "Restaurant", location: null, budget: null }),
   "TX-NONE": ok("TX-NONE", { topic: "pricing", location: null, budget: null }),
   "TX-OLD": ok("TX-OLD", {}), // an answer without topic / location / budget (an older prompt)
 };
@@ -69,7 +69,7 @@ const env = vi.hoisted(() => ({
 }));
 const generate = vi.fn(async (prompt: string) => {
   const key = Object.keys(ANSWERS).find((k) => prompt.includes(k));
-  return key ? ANSWERS[key] : { interested: false, whatsapp_consent: false, confidence: 0.9, field: null, evidence: "", consent_lines: [] };
+  return key ? { industry_confidence: 0.95, ...(ANSWERS[key] as object) } : { interested: false, whatsapp_consent: false, confidence: 0.9, field: null, evidence: "", consent_lines: [] };
 });
 
 async function installDeps() {
@@ -256,15 +256,20 @@ describe("topic and matching", () => {
     expect(list.data.items[0]).toMatchObject({ topic: "2BHK flat", businessName: "Ravi Flat Promoters", copyName: "Flat details", industryId: ids.re });
     // The contact's tag carries the industry id.
     expect(fake.tables.whatsAppContactTag).toEqual([expect.objectContaining({ label: "Interested: Real estate", industryId: ids.re })]);
-    expect(fake.tables.interestedLeadEvent.find((e) => e.type === "matched")?.detail).toMatch(/From the business name: Real estate; client Sea View Homes; 2 listing suggestion\(s\); template copy “Flat details”/);
+    expect(fake.tables.interestedLeadEvent.find((e) => e.type === "matched")?.detail).toMatch(/From the business name: Real estate; industry confirmed; client Sea View Homes; 2 listing suggestion\(s\); template copy “Flat details”/);
   });
 
-  it("topic when the business name says nothing (KOT → Restaurant); no copy for it → Needs review (never the old map)", async () => {
+  it("topic when the business name says nothing (KOT → Restaurant); no copy for it → the Generic one (never the old map); no Generic either → Needs review", async () => {
     await reviewFirst();
     settings({ templateMap: { Restaurant: { ta: "tpl-co" } } }); // the old map is never used to send
     await calls(["+919876500002", "TX-KOT"]);
+    expect(leadOf("+919876500002")).toMatchObject({ topic: "KOT", industryId: ids.rest, matchedBy: "topic", field: "Restaurant", clientId: null, copyId: ids.coCopy, status: "new", industryConfirmed: true });
+
+    fake.tables.interestedLead.length = 0;
+    fake.tables.followUpTemplateCopy = fake.tables.followUpTemplateCopy.filter((x) => x.id !== ids.coCopy);
+    await calls(["+919876500002", "TX-KOT"]);
     const l = leadOf("+919876500002");
-    expect(l).toMatchObject({ topic: "KOT", industryId: ids.rest, matchedBy: "topic", field: "Restaurant", clientId: null, copyId: null, status: "needs_review" });
+    expect(l).toMatchObject({ industryId: ids.rest, copyId: null, status: "needs_review" });
     expect(l.reason).toMatch(/No approved template copy for Restaurant/);
     const r = await call("POST", `${C}/leads/${l.id}/send`, "ADMIN", {});
     expect(r.status).toBe(409);
@@ -272,14 +277,20 @@ describe("topic and matching", () => {
     expect(env.batches).toEqual([]);
   });
 
-  it("neither → no industry: a company copy pre-selected and Needs review", async () => {
+  it("neither → no industry: the Generic copy pre-selected and Manual Check; sent only after a person chooses Generic", async () => {
     await reviewFirst();
     await calls(["+919876500003", "TX-NONE"]);
     const l = leadOf("+919876500003");
     expect(l).toMatchObject({ topic: "pricing", industryId: null, matchedBy: null, copyId: ids.coCopy, status: "needs_review" });
-    expect(l.reason).toMatch(/Industry not found.*company template/);
+    expect(l.reason).toMatch(/Industry not found.*Generic template/);
     expect(fake.tables.followUpIndustry).toHaveLength(2); // never invented
-    // A person can still send the company template from Needs review.
+    expect(l).toMatchObject({ industryConfirmed: false, aiComment: expect.stringMatching(/Industry is unclear.*pricing.*Please check the audio/) });
+    const early = await call("POST", `${C}/leads/${l.id}/send`, "ADMIN", {});
+    expect(early.status).toBe(409);
+    expect(early.data.details.code).toBe("industry_unconfirmed");
+    expect(env.batches).toEqual([]);
+    // Manual Check: a person listens and chooses Generic, then sends.
+    expect((await call("POST", `${C}/leads/${l.id}/industry`, "ADMIN", { industryId: null })).status).toBe(200);
     const r = await call("POST", `${C}/leads/${l.id}/send`, "ADMIN", {});
     expect(r.status, JSON.stringify(r.data)).toBe(200);
     expect(env.batches[0]).toMatchObject({ templateId: "tpl-co", values: { first_name: "Customer" } });

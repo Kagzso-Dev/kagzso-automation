@@ -144,7 +144,8 @@ async function candidates(s: InterestedLeadSettings, now: Date, autoIndustryIds:
   if (out.length >= AUTO_SCAN || !s.autoFromAt) return out;
   const from = new Date(Math.max(s.autoFromAt.getTime(), now.getTime() - AUTO_MAX_AGE_MS));
   const leads = await prisma.interestedLead.findMany({
-    where: { status: "new", deletedAt: null, sentVia: null, industryId: { in: autoIndustryIds }, analysedAt: { gte: from } },
+    // 0063: a lead whose industry a person chose (Manual Check) waits for that person's Send, never sent automatically.
+    where: { status: "new", deletedAt: null, sentVia: null, industryId: { in: autoIndustryIds }, industryConfirmedByEmail: null, analysedAt: { gte: from } },
     orderBy: { analysedAt: "asc" },
     take: AUTO_SCAN * 3,
   });

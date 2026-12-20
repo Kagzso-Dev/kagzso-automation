@@ -6,7 +6,8 @@ what Full auto *would* have sent, so it can be compared with what people did. **
 person's click.** Phase 2a moves real interested leads to **WhatsApp Contacts** with an "Interested: <field>" tag,
 adds this feature's **opt-out list**, the **Approve**, **Add to opt-out** and **Wrong lead** actions, and the measured
 false-positive and opt-out rates. **Phase D** (migration 0061) builds **Full auto**: sending without a click when
-every rule passes, its auto-pause and the **Auto-sent** review tab. It stays off until an admin turns it on, starts in
+every rule passes, its auto-pause and the **Auto-sent** review tab. **Migration 0063** adds the industry check, Manual
+Check, Send / Schedule selected and Email: see [Follow-ups by industry and Email](#follow-ups-by-industry-and-email-migration-0063). It stays off until an admin turns it on, starts in
 test mode and sends nothing until an industry's auto-send switch is on: see [Full auto](#full-auto-phase-d-migration-0061).
 
 - **Settings → Interested leads** (admins only): Off (default) / Review first / Shadow / Full auto (only with the
@@ -116,7 +117,7 @@ test mode and sends nothing until an industry's auto-send switch is on: see [Ful
 | Sending hours | 9:00 AM – 9:00 PM, India (IST) | Uses the same time picker as the other schedules. |
 | Interest fields → template per language | none | |
 | Auto-pause | 3 % opt-outs / blocks in 24 h, 3 failures in a row | Full auto pauses on these, judging the opt-out rate only from 30 auto messages in 24 h. It also pauses on a template no longer approved and on WhatsApp's quality rating Yellow or Red (read from Meta with the existing phone-number call). |
-| Shadow before Full auto | 7 days or 50 decisions | Whichever comes first, counted over the latest Shadow run. Set on the server only (`FULL_AUTO_MIN_DAYS`, `FULL_AUTO_MIN_DECISIONS`) and shown read-only. There is no override. |
+| Shadow before Full auto | 7 days or 50 decisions | Whichever comes first, counted over the latest Shadow run. Set on the server only (`FULL_AUTO_MIN_DAYS`, `FULL_AUTO_MIN_DECISIONS`) and shown read-only. Since 0063 an unfinished trial is a **warning** an admin can accept, no longer a block. |
 
 - **Change log (audit):** every mode change and every changed setting is logged with who, when and old → new, as
   are Stop all now, sends, dismissals and consent lines ticked by a person. The last 10 setting and mode changes
@@ -126,8 +127,9 @@ test mode and sends nothing until an industry's auto-send switch is on: see [Ful
   already being sent finishes.
 - **Full auto:** in order, it needs:
   1. `INTERESTED_LEADS_FULL_AUTO_ENABLED=true`
-  2. the Shadow requirement (`FULL_AUTO_MIN_DAYS` days or `FULL_AUTO_MIN_DECISIONS` decisions; no override). Until
-     then the option stays disabled and says why.
+  2. the Shadow requirement (`FULL_AUTO_MIN_DAYS` days or `FULL_AUTO_MIN_DECISIONS` decisions). Until
+     then Settings keeps the option disabled and says why; the **Auto WhatsApp** button (0063) shows a warning instead
+     and an admin can **Turn ON anyway** (logged).
   3. the risks confirmed
 
   Then see [Full auto](#full-auto-phase-d-migration-0061): test mode, the allowlist and each industry's switch.
@@ -708,7 +710,7 @@ runs in the worker's 15-second tick, only while the effective mode is Full auto 
 ### Safe by default
 
 - **Mode:** still Off, as saved. Full auto can be chosen only with `INTERESTED_LEADS_FULL_AUTO_ENABLED=true`, after a
-  long enough Shadow run (no override), with the risks confirmed.
+  long enough Shadow run (or an admin's **Turn ON anyway**, 0063), with the risks confirmed.
 - **Test mode:** ON. Only the numbers on the test allowlist (at most 20) are sent. Any other lead that passes every
   rule is logged **Test mode: not sent** and stays New for a person to send.
 - **Every industry's auto-send:** OFF. Full auto picks nothing until an admin switches an industry on, under
@@ -854,3 +856,54 @@ it: stop the API and worker, deploy the code from before 0061, then run
    and no unexpected Held for review. Then untick test mode and confirm. Watch the Auto-sent tab and the pause banner
    closely for the first days. Add more industries one at a time.
 
+## Follow-ups by industry and Email (migration 0063)
+
+One set of rules for both channels; each channel has its own template, status, schedule and Auto button. The code:
+`callFollowups/industry.ts` (is the industry clear, the AI comment), `manualCheck.ts` (a person's choice),
+`schedule.ts` (WhatsApp, several leads) and `emailFollowups/` (Email).
+
+### Is the industry clear?
+
+The call analysis also gives how sure it is of the industry (`industry_confidence`) and a short summary of the call.
+The industry is **clear** only when the customer named the business or their words match the industry, nothing
+disagrees (the saved contact, the business named, the AI's pick), and the confidence is at least **0.85**. Anything else
+is **Manual Check**. Two comments are saved on the lead: **AI** (the industry and why, or what is unclear and "Please
+check the audio.") and **Call** (the summary).
+
+**Manual Check** is never sent by anything: not by Auto, Send selected or Schedule selected. A person opens the lead,
+listens to the recording, chooses the industry or **Generic**, saves, then sends. The choice is saved once and counts
+for WhatsApp and Email; the AI never changes it again, and Auto never sends that lead.
+
+### Templates
+
+- The industry's own approved template, else **Generic** (a WhatsApp copy of kind "company"; the email template with no
+  industry). The dropdown marks an industry without its own as "(uses Generic)".
+- The last approved Generic WhatsApp copy of a language can't be deleted, and the Generic email template can't be
+  removed.
+- A new industry: add it under WhatsApp follow-ups → Templates, then add its template copy. While Meta has not approved
+  it, Generic is used; the worker looks again and the new one is used as soon as it is approved.
+- Email: Email follow-ups → Templates. An admin picks a template from Email Templates and approves it. A later change to
+  that template needs a new approval; until then Generic is used.
+
+### Sending
+
+| | WhatsApp | Email |
+| --- | --- | --- |
+| Manual, Send selected (≤ 200) | One at a time with the random gap; only inside the sending hours | The existing email queue, at any hour |
+| Schedule (≤ 60 days ahead) | The time must be inside the sending hours | Any time |
+| Auto ON | Mode Full auto | `emailAutoEnabled` |
+| Auto OFF | Mode Review first | New follow-ups wait for a person |
+| Auto needs | The industry's auto switch, a clear industry, every Full auto rule | The industry's email switch, a clear industry, the customer's **saved** address, not unsubscribed, allowed domain, the sending hours, its daily cap |
+| Starts | OFF, test mode ON | OFF, test mode ON |
+
+Every rule is checked again right before each message. A scheduled one that a rule refuses, or that is more than 36 hours
+late, goes back to a person with the reason. A cancelled one is never sent by Auto. Automatic email turns itself OFF
+after 3 failures in a row. Not-interested calls get no follow-up on either channel.
+
+With WhatsApp Off, calls are still read while automatic email is ON. Sending an email adds the customer to Email Contacts
+when the address is not there yet, so a schedule to "all contacts" includes them later.
+
+### Applying it
+
+Apply migration 0063 **before** restarting the API and the worker. `down.sql` beside it removes it again (the new columns'
+and tables' data is lost; leads, settings and industries stay).

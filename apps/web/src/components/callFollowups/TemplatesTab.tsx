@@ -292,7 +292,7 @@ function CopiesSection(p: {
   const write = useCatalogWrite();
   const toast = useToast();
   const scope = (t: TemplateCopy) => {
-    if (t.kind === "company") return "Company";
+    if (t.kind === "company") return "Generic"; // the fallback of every industry (0063)
     const ind = p.catalog.industries.find((i) => i.id === t.industryId);
     const cl = ind?.clients.find((c) => c.id === t.clientId);
     const li = cl?.listings.find((l) => l.id === t.listingId);
@@ -310,7 +310,7 @@ function CopiesSection(p: {
             Template copies · {p.languageName}
           </h2>
           <p className="text-sm text-slate-600">
-            Company templates ({p.catalog.companyTemplates}) and industry templates. A copy holds the industry, client, listing and placeholder mapping; the message text is the
+            Generic templates ({p.catalog.companyTemplates}; used when an industry has none of its own) and industry templates. A copy holds the industry, client, listing and placeholder mapping; the message text is the
             approved WhatsApp template's and can't be changed here. Editing or deleting a copy never changes the original.
           </p>
         </div>
@@ -609,7 +609,7 @@ function CopyModal({ copy, language, catalog, sources, onClose }: { copy: Templa
       <Field label="Kind" id="cf-copy-kind">
         <select id="cf-copy-kind" className="input" value={kind} onChange={(e) => setKind(e.target.value as CopyKind)}>
           <option value="industry">Industry template</option>
-          <option value="company">Company template (any industry)</option>
+          <option value="company">Generic template (any industry)</option>
         </select>
       </Field>
       {scoped ? (

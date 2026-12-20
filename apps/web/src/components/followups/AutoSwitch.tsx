@@ -1,0 +1,177 @@
+// The Auto ON / OFF button in the header of the WhatsApp and the Email follow-ups pages (migration 0063), one per channel.
+// ON asks first: what will happen, the test mode, the industries switched on, the limits, and for WhatsApp a Shadow trial
+// that is not finished (a warning, no longer a block). OFF needs no question: new follow-ups wait for a person.
+//   WhatsApp   ON = the mode Full auto, OFF = Review first (PUT /api/interested-leads/mode)
+//   Email      PUT /api/email-followups/auto
+
+import { TriangleAlert, Zap } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { t } from "../../i18n";
+import { api } from "../../lib/api";
+import { EMAIL_FOLLOWUPS_API, type EmailConfig } from "../../lib/emailFollowups";
+import { INTERESTED_LEADS_API, INTERESTED_LEADS_KEY, type InterestedLeadsConfig, type SendingHours, type Settings } from "../../lib/interestedLeads";
+import { useToast } from "../toast";
+import { ErrorNote, Modal, Spinner } from "../ui";
+import { useRefreshFollowUps, type Channel } from "./industry";
+
+function Switch({ channel, on, canEdit, blocked, pending, onTurnOn, onTurnOff }: { channel: Channel; on: boolean; canEdit: boolean; /** Why it can't be turned on. */ blocked?: string; pending: boolean; onTurnOn: () => void; onTurnOff: () => void }) {
+  const why = !canEdit ? t("followups.auto.adminHint") : !on ? blocked : undefined;
+  return (
+    <div className={`flex h-10 shrink-0 items-center gap-2 rounded-lg border pl-3 pr-1 text-sm ${on ? "border-ok/40 bg-ok-soft text-ok" : "border-line-strong bg-surface text-slate-600"}`} data-testid="fu-auto">
+      <Zap size={15} aria-hidden="true" />
+      <span className="whitespace-nowrap font-medium">
+        {t(`followups.auto.${channel}`)}: <strong>{on ? t("followups.auto.on") : t("followups.auto.off")}</strong>
+      </span>
+      <button type="button" className="fu-btn fu-btn-sm" title={why} disabled={!!why || pending} onClick={on ? onTurnOff : onTurnOn}>
+        {on ? t("followups.auto.turnOff") : t("followups.auto.turnOn")}
+      </button>
+    </div>
+  );
+}
+
+interface Facts {
+  /** A warning shown first; the button then says "Turn ON anyway". */
+  warning?: string;
+  testMode: boolean;
+  testCount: number;
+  industries: number;
+  cap: number;
+  hours: SendingHours;
+}
+
+function TurnOnModal({ channel, facts: f, pending, error, onConfirm, onClose }: { channel: Channel; facts?: Facts; pending: boolean; error: unknown; onConfirm: () => void; onClose: () => void }) {
+  const [sure, setSure] = useState(false);
+  return (
+    <Modal open onClose={onClose} title={t(`followups.auto.title.${channel}`)}>
+      <div className="space-y-4 text-sm" data-testid="fu-auto-modal">
+        <p className="text-slate-600">{t("followups.auto.body")}</p>
+        {!f ? (
+          error ? null : <Spinner />
+        ) : (
+          <>
+            {f.warning ? <Warning>{f.warning}</Warning> : null}
+            {f.industries ? null : <Warning>{t("followups.auto.noIndustry")}</Warning>}
+            <ul className="list-disc space-y-1 pl-5 text-ink">
+              <li className={f.testMode ? "" : "font-semibold text-warn"}>{f.testMode ? t("followups.auto.testOn", { count: f.testCount }) : t("followups.auto.testOff")}</li>
+              {f.industries ? <li>{t("followups.auto.industries", { count: f.industries })}</li> : null}
+              <li>{t("followups.auto.limits", { cap: f.cap, start: f.hours.startTime, end: f.hours.endTime, zone: f.hours.timezone })}</li>
+            </ul>
+            <label className="flex items-start gap-2 font-medium text-ink">
+              <input type="checkbox" className="mt-0.5" checked={sure} onChange={(e) => setSure(e.target.checked)} />
+              {t("followups.auto.confirm")}
+            </label>
+          </>
+        )}
+        {error ? <ErrorNote error={error} /> : null}
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-ghost" onClick={onClose}>
+            {t("common.cancel")}
+          </button>
+          <button type="button" className="btn-primary" disabled={!f || !sure || pending} onClick={onConfirm}>
+            {f?.warning ? t("followups.auto.anyway") : t("followups.auto.turnOn")}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+const Warning = ({ children }: { children: ReactNode }) => (
+  <p role="alert" className="flex gap-2 rounded-lg border border-warn-bright/40 bg-warn-soft px-3 py-2 text-[13px] leading-relaxed text-warn">
+    <TriangleAlert size={16} className="mt-0.5 shrink-0" aria-hidden="true" /> <span>{children}</span>
+  </p>
+);
+
+/** One save for both; the toast says the new state. */
+function useAutoSave(save: (on: boolean) => Promise<unknown>, close: () => void) {
+  const toast = useToast();
+  const refresh = useRefreshFollowUps();
+  return useMutation({
+    mutationFn: save,
+    onSuccess: (_r, on) => {
+      toast.success(t(on ? "followups.auto.turnedOn" : "followups.auto.turnedOff"));
+      close();
+    },
+    onSettled: refresh,
+  });
+}
+
+export function WhatsAppAutoSwitch({ config: c }: { config: InterestedLeadsConfig }) {
+  const toast = useToast();
+  const [asking, setAsking] = useState(false);
+  const settings = useQuery({
+    queryKey: [...INTERESTED_LEADS_KEY, "settings"],
+    queryFn: () => api<Settings>(`${INTERESTED_LEADS_API}/settings`, { notify: false }),
+    enabled: asking,
+    retry: false,
+  });
+  const s = settings.data;
+  const unfinished = !!s && !s.shadow.ready;
+  const save = useAutoSave(
+    (on) => api(`${INTERESTED_LEADS_API}/mode`, { method: "PUT", json: on ? { mode: "full_auto", confirmRisks: true, ...(unfinished ? { overrideShadow: true } : {}) } : { mode: "review_first" }, notify: false }),
+    () => setAsking(false),
+  );
+  return (
+    <>
+      <Switch
+        channel="whatsapp"
+        on={c.effectiveMode === "full_auto"}
+        canEdit={c.canEdit}
+        blocked={c.fullAutoAvailable ? undefined : t("followups.auto.serverOff")}
+        pending={save.isPending}
+        onTurnOn={() => setAsking(true)}
+        onTurnOff={() => save.mutate(false, { onError: (err) => toast.fromError(err) })}
+      />
+      {asking ? (
+        <TurnOnModal
+          channel="whatsapp"
+          facts={
+            s && {
+              warning: unfinished ? t("followups.auto.shadow", { days: s.shadow.days, needDays: s.shadow.needDays, decisions: s.shadow.decisions, needDecisions: s.shadow.needDecisions }) : undefined,
+              testMode: s.testMode ?? true,
+              testCount: s.testAllowlist?.length ?? 0,
+              industries: c.autoIndustries ?? 0,
+              cap: s.autoDailyCap ?? 20,
+              hours: s,
+            }
+          }
+          pending={save.isPending}
+          error={save.error ?? settings.error}
+          onConfirm={() => save.mutate(true)}
+          onClose={() => {
+            setAsking(false);
+            save.reset();
+          }}
+        />
+      ) : null}
+    </>
+  );
+}
+
+export function EmailAutoSwitch({ config: c }: { config: EmailConfig }) {
+  const toast = useToast();
+  const [asking, setAsking] = useState(false);
+  const save = useAutoSave(
+    (on) => api(`${EMAIL_FOLLOWUPS_API}/auto`, { method: "PUT", json: { enabled: on, ...(on ? { confirmRisks: true } : {}) }, notify: false }),
+    () => setAsking(false),
+  );
+  return (
+    <>
+      <Switch channel="email" on={c.autoEnabled} canEdit={c.canEdit} pending={save.isPending} onTurnOn={() => setAsking(true)} onTurnOff={() => save.mutate(false, { onError: (err) => toast.fromError(err) })} />
+      {asking ? (
+        <TurnOnModal
+          channel="email"
+          facts={{ testMode: c.testMode, testCount: c.testAllowlist.length, industries: c.industriesOn, cap: c.dailyCap, hours: c.sendingHours }}
+          pending={save.isPending}
+          error={save.error}
+          onConfirm={() => save.mutate(true)}
+          onClose={() => {
+            setAsking(false);
+            save.reset();
+          }}
+        />
+      ) : null}
+    </>
+  );
+}

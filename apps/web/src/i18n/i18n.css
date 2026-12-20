@@ -1,0 +1,93 @@
+/* The display language (src/i18n). Everything under html:not(:lang(en)) leaves the English pages exactly as they are. */
+
+/* The switcher at the bottom of the sidebar: looks like the Sign out button under it. */
+.ui-language-select {
+  width: 100%;
+  height: 36px;
+  appearance: none;
+  border: 1px solid rgb(var(--c-line) / 0.7);
+  border-radius: 12px;
+  background: rgb(var(--c-surface));
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' fill='none' stroke='%238a94a6' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' viewBox='0 0 24 24'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-position: right 10px center;
+  background-repeat: no-repeat;
+  padding: 0 28px 0 32px;
+  font-size: 12px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  color: rgb(var(--c-text-body));
+  cursor: pointer;
+}
+.ui-language-select:hover {
+  color: rgb(var(--c-ink));
+}
+.ui-language-globe {
+  position: relative;
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border-radius: 8px;
+  color: rgb(var(--c-text-body));
+}
+.ui-language-globe:hover {
+  background: var(--hover-tint);
+  color: rgb(var(--c-ink));
+}
+.ui-language-globe:focus-within {
+  box-shadow: var(--focus-ring);
+}
+
+/* The script's font after the Latin one, so numbers and names look the same in every language. */
+html:not(:lang(en)) body {
+  font-family: "IBM Plex Sans", var(--ui-script-font, "IBM Plex Sans"), "Nirmala UI", ui-sans-serif, system-ui, sans-serif;
+}
+html:not(:lang(en)) .font-mono {
+  font-family: "IBM Plex Mono", var(--ui-script-font, "IBM Plex Mono"), "Nirmala UI", ui-monospace, monospace;
+}
+/* Spaced-out or squeezed letters break joined scripts (the top line of Devanagari). */
+html:not(:lang(en)) * {
+  letter-spacing: normal !important;
+}
+
+/* Longer words: boxes made for English text grow or wrap instead of cutting it. */
+html:not(:lang(en)) .nav-link {
+  height: auto;
+  min-height: 40px;
+}
+html:not(:lang(en)) .nav-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+html:not(:lang(en)) .fu-pill {
+  height: auto;
+  min-height: 24px;
+  border-radius: 12px;
+  padding-block: 2px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+html:not(:lang(en)) .fu-btn {
+  height: auto;
+  min-height: 40px;
+  flex-shrink: 1;
+  padding-block: 4px;
+  white-space: normal;
+  line-height: 1.35;
+}
+html:not(:lang(en)) .fu-btn-sm {
+  min-height: 32px;
+}
+@media (min-width: 640px) {
+  html:not(:lang(en)) select.fu-field:not(.fu-field-sm) {
+    width: auto;
+    max-width: 240px;
+  }
+}
+@media (max-width: 1023px) {
+  html:not(:lang(en)) .fu-actions {
+    flex-wrap: wrap;
+  }
+}

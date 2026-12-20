@@ -54,8 +54,8 @@ const QUESTION = "Agent: May I send the details on WhatsApp?";
 const yes = (key: string) => [QUESTION, `Customer: ${key} yes please, send it on WhatsApp`];
 const ok = (key: string, o: Record<string, unknown>) => ({ interested: true, whatsapp_consent: true, confidence: 0.93, field: null, evidence: "keen", consent_lines: yes(key), location: null, budget: null, ...o });
 const ANSWERS: Record<string, unknown> = {
-  "TX-KOT": ok("TX-KOT", { topic: "KOT billing" }),
-  "TX-LOW": ok("TX-LOW", { topic: "KOT billing", confidence: 0.8 }),
+  "TX-KOT": ok("TX-KOT", { topic: "KOT billing", field: "Restaurant" }),
+  "TX-LOW": ok("TX-LOW", { topic: "KOT billing", field: "Restaurant", confidence: 0.8 }),
   "TX-NONE": ok("TX-NONE", { topic: "pricing" }),
 };
 const env = vi.hoisted(() => ({
@@ -73,7 +73,7 @@ const env = vi.hoisted(() => ({
 }));
 const generate = vi.fn(async (prompt: string) => {
   const key = Object.keys(ANSWERS).find((k) => prompt.includes(k));
-  return key ? ANSWERS[key] : { interested: false, whatsapp_consent: false, confidence: 0.9, field: null, evidence: "", consent_lines: [] };
+  return key ? { industry_confidence: 0.95, ...(ANSWERS[key] as object) } : { interested: false, whatsapp_consent: false, confidence: 0.9, field: null, evidence: "", consent_lines: [] };
 });
 
 async function installDeps() {

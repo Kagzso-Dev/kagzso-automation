@@ -99,7 +99,7 @@ async function call(method: string, path: string, body?: unknown) {
 }
 
 const QUESTION = "Agent: WhatsApp-ல் விவரங்களை அனுப்பலாமா?";
-const ANSWER = { interested: true, whatsapp_consent: true, confidence: 0.93, field: null, evidence: "keen", consent_lines: [QUESTION, "Customer: TX-LS yes please"], topic: "2BHK flat", location: "Anna Nagar", budget: "70 lakh" };
+const ANSWER = { interested: true, whatsapp_consent: true, confidence: 0.93, field: "Real estate", industry_confidence: 0.95, evidence: "keen", consent_lines: [QUESTION, "Customer: TX-LS yes please"], topic: "2BHK flat", location: "Anna Nagar", budget: "70 lakh" };
 const env = { batches: [] as any[] };
 
 async function installDeps() {

@@ -4,6 +4,7 @@ import { useAuth } from "./lib/auth";
 import { useAiCallsConfig } from "./lib/aiCalls";
 import { AiCallLanguageProvider } from "./lib/aiCallLanguage";
 import { Spinner } from "./components/ui";
+import { t, useUiLanguage } from "./i18n";
 import { Layout } from "./components/Layout";
 import { LoginPage } from "./pages/Login";
 import { DashboardPage } from "./pages/Dashboard";
@@ -33,6 +34,7 @@ import { GoogleAdsAutomationPage } from "./pages/GoogleAdsAutomation";
 import { GoogleInsightsAutomationPage } from "./pages/GoogleInsightsAutomation";
 import { LinkedInAssistantPage } from "./pages/LinkedInAssistant";
 import { WhatsAppFollowUpsPage } from "./pages/WhatsAppFollowUps";
+import { EmailFollowUpsPage } from "./pages/EmailFollowUps";
 import { MetaInsightsAutomationPage } from "./pages/MetaInsightsAutomation";
 import { canSeePath } from "./lib/navAccess";
 import type { ReactNode } from "react";
@@ -63,10 +65,11 @@ function LanguageRoute({ children }: { children: ReactNode }) {
 }
 
 export function App() {
+  useUiLanguage(); // a new display language redraws every page from here
   const { user, loading } = useAuth();
 
   if (loading) {
-    return <div className="grid min-h-screen place-items-center text-sm text-slate-550">Loading…</div>;
+    return <div className="grid min-h-screen place-items-center text-sm text-slate-550">{t("common.loading")}</div>;
   }
 
   if (!user) {
@@ -93,6 +96,8 @@ export function App() {
         <Route path="/whatsapp-followups" element={<WhatsAppFollowUpsPage />} /> {/* Call follow-ups (migrations 0053-0055): admins + editors */}
         <Route path="/whatsapp-followups/preview" element={<Navigate to="/whatsapp-followups" replace />} /> {/* the redesign's old preview address */}
         <Route path="/:lang/whatsapp-followups" element={<LanguageRoute><WhatsAppFollowUpsPage /></LanguageRoute>} />
+        <Route path="/email-followups" element={<EmailFollowUpsPage />} /> {/* migration 0063: admins + editors */}
+        <Route path="/:lang/email-followups" element={<LanguageRoute><EmailFollowUpsPage /></LanguageRoute>} />
         <Route path="/lists" element={<ListsPage />} />
         <Route path="/lists/:id" element={<ListDetailPage />} />
         <Route path="/templates" element={<RoleRoute path="/templates"><TemplatesPage /></RoleRoute>} />

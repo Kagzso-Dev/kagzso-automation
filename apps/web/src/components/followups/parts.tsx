@@ -1,13 +1,15 @@
 // WhatsApp follow-ups: the small pieces shared by the table, the cards and the drawer.
 
-import { Ban, Check, CheckCheck, Clock, Copy, Loader2, MoreHorizontal, Reply, Tag, TriangleAlert, UserRound, X, type LucideIcon } from "lucide-react";
+import { Ban, CalendarClock, Check, CheckCheck, Clock, Copy, Headphones, Loader2, MoreHorizontal, Reply, Tag, TriangleAlert, UserRound, X, type LucideIcon } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import { t } from "../../i18n";
+import { languageName } from "../../i18n/format";
 import { RESULT_LABEL, SUPPRESSION_LABEL, type Lead, type LeadStatus } from "../../lib/interestedLeads";
 import { ConsentState } from "../interestedLeads/LeadDialogs";
 import { Tooltip } from "../Tooltip";
 import { useToast } from "../toast";
-import { fmtWhen, followUpStatus, initials, isTagged, language, metaError, who } from "./leads";
+import { fmtWhen, followUpStatus, initials, isTagged, language, metaError, needsIndustry, who } from "./leads";
 
 /* ================================================================== layers: Escape, Tab, focus */
 
@@ -215,12 +217,12 @@ export function PhoneLine({ lead }: { lead: Lead }) {
       <button
         type="button"
         className="fu-icon-btn !h-6 !w-6"
-        aria-label={copied ? "Copied" : `Copy ${who(lead)}'s number`}
-        title="Copy number"
+        aria-label={copied ? t("leads.copied") : t("leads.copyNumberOf", { name: who(lead) })}
+        title={t("leads.copyNumber")}
         onClick={() =>
           void (navigator.clipboard?.writeText(lead.phone.replace(/\s/g, "")) ?? Promise.reject()).then(
             () => setCopied(true),
-            () => toast.error("Couldn't copy the number", ["Select it and copy it by hand."]),
+            () => toast.error(t("leads.copyFailed"), [t("leads.copyByHand")]),
           )
         }
       >
@@ -232,28 +234,29 @@ export function PhoneLine({ lead }: { lead: Lead }) {
 
 export function LangChip({ code }: { code: string }) {
   const l = language(code);
+  const name = languageName(code, l.name);
   return (
-    <span className="inline-flex h-6 items-center gap-1.5 rounded-full border border-line px-2 text-xs font-semibold text-slate-600" title={l.name}>
+    <span className="inline-flex h-6 items-center gap-1.5 rounded-full border border-line px-2 text-xs font-semibold text-slate-600" title={name}>
       <span aria-hidden="true" className="h-2 w-2 rounded-full" style={{ background: l.color }} />
       <span aria-hidden="true">{code.toUpperCase()}</span>
-      <span className="sr-only">{l.name}</span>
+      <span className="sr-only">{name}</span>
     </span>
   );
 }
 
 function ConfidenceBar({ value }: { value: number | null }) {
-  if (value == null) return <p className="text-xs text-slate-550">Confidence: not known</p>;
+  if (value == null) return <p className="text-xs text-slate-550">{t("lead.confidenceUnknown")}</p>;
   const pct = Math.round(value * 100);
   const tone = value >= 0.8 ? ["bg-ok-bright", "text-ok"] : value >= 0.6 ? ["bg-warn-bright", "text-warn"] : ["bg-crit-bright", "text-crit"];
   return (
     <div>
       <div className="mb-1.5 flex justify-between text-xs">
-        <span className="text-slate-550">Confidence</span>
+        <span className="text-slate-550">{t("lead.confidence")}</span>
         <span className={`font-semibold tabular-nums ${tone[1]}`}>
           {value.toFixed(2)} ({pct}%)
         </span>
       </div>
-      <div className="h-2 overflow-hidden rounded-full bg-surface-muted" role="meter" aria-label="Confidence" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+      <div className="h-2 overflow-hidden rounded-full bg-surface-muted" role="meter" aria-label={t("lead.confidence")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
         <div className={`h-full rounded-full ${tone[0]}`} style={{ width: `${pct}%` }} />
       </div>
     </div>
@@ -279,7 +282,7 @@ function Interest({ lead, clamp = false }: { lead: Lead; clamp?: boolean }) {
       ) : null}
       {lead.matchedBy === "stated_conflict" ? (
         <p className="text-warn" data-testid={clamp ? "il-industry-conflict" : undefined}>
-          Call says: {lead.statedBusiness ?? "—"} · contact record: {lead.businessName ?? "—"}
+          {t("lead.conflict", { stated: lead.statedBusiness ?? "—", record: lead.businessName ?? "—" })}
         </p>
       ) : null}
     </>
@@ -294,7 +297,7 @@ export function InterestDetail({ lead, canUndo }: { lead: Lead; canUndo: boolean
         <Interest lead={lead} />
       </div>
       <div>
-        <div className="mb-1 text-xs text-slate-550">WhatsApp consent</div>
+        <div className="mb-1 text-xs text-slate-550">{t("consent.title")}</div>
         <ConsentState lead={lead} canUndo={canUndo} open />
       </div>
       <ConfidenceBar value={lead.confidence} />
@@ -305,14 +308,14 @@ export function InterestDetail({ lead, canUndo }: { lead: Lead; canUndo: boolean
 /** The consent in a few words, for the list; InterestDetail has the lines. */
 function ConsentFlag({ lead: l }: { lead: Lead }) {
   const [tone, text] = l.stopRequested
-    ? ["text-crit", "Asked not to be contacted"]
+    ? ["text-crit", t("consent.stop")]
     : l.consent.lines.length
-      ? ["text-ok", "Agreed to WhatsApp"]
+      ? ["text-ok", t("consent.agreed")]
       : l.whatsappConsent !== false
-        ? ["text-crit", "No consent evidence"]
+        ? ["text-crit", t("consent.noEvidence")]
         : l.whatsappDeclined === true
-          ? ["text-crit", "Said no to WhatsApp"]
-          : ["text-warn", "No WhatsApp consent"];
+          ? ["text-crit", t("consent.declined")]
+          : ["text-warn", t("consent.none")];
   const Icon = tone === "text-ok" ? Check : TriangleAlert;
   return (
     <span className={`inline-flex items-center gap-1 ${tone}`}>
@@ -335,14 +338,14 @@ export function InterestCell({ lead, canUndo }: { lead: Lead; canUndo: boolean }
           className="font-medium text-accent-ink hover:underline"
           aria-haspopup="dialog"
           aria-expanded={open}
-          aria-label={`Expand ${who(lead)}'s interest`}
+          aria-label={t("lead.expandInterest", { name: who(lead) })}
           onClick={() => setOpen((o) => !o)}
         >
-          Expand
+          {t("lead.expand")}
         </button>
       </div>
       {open ? (
-        <Floating anchor={button} onClose={() => setOpen(false)} role="dialog" label={`${who(lead)}'s interest`} className="scroll-thin max-h-[min(480px,calc(100vh-16px))] w-[min(360px,calc(100vw-16px))] overflow-y-auto p-4">
+        <Floating anchor={button} onClose={() => setOpen(false)} role="dialog" label={t("lead.interestOf", { name: who(lead) })} className="scroll-thin max-h-[min(480px,calc(100vh-16px))] w-[min(360px,calc(100vw-16px))] overflow-y-auto p-4">
           <InterestDetail lead={lead} canUndo={canUndo} />
         </Floating>
       ) : null}
@@ -352,8 +355,8 @@ export function InterestCell({ lead, canUndo }: { lead: Lead; canUndo: boolean }
 
 /* ================================================================== status */
 
-const PILL = "inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-full px-2 text-xs font-medium [&>svg]:shrink-0";
-const TONE = {
+export const PILL = "fu-pill inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-full px-2 text-xs font-medium [&>svg]:shrink-0";
+export const TONE = {
   ok: "bg-ok-soft text-ok",
   crit: "bg-crit-soft text-crit",
   warn: "bg-warn-soft text-warn",
@@ -364,6 +367,7 @@ const STATUS_LOOK: Record<LeadStatus, { tone: string; icon: LucideIcon }> = {
   analysing: { tone: TONE.grey, icon: Loader2 },
   new: { tone: TONE.accent, icon: Clock },
   needs_review: { tone: TONE.warn, icon: TriangleAlert },
+  scheduled: { tone: TONE.accent, icon: CalendarClock },
   sending: { tone: TONE.accent, icon: Loader2 },
   sent: { tone: TONE.ok, icon: Check },
   failed: { tone: TONE.crit, icon: TriangleAlert },
@@ -377,7 +381,7 @@ function ResultPill({ lead }: { lead: Lead }) {
   if (r === "read")
     return (
       <span className={PILL} style={{ background: "var(--fu-read-soft)", color: "var(--fu-read)" }}>
-        <CheckCheck size={14} aria-hidden="true" /> Read
+        <CheckCheck size={14} aria-hidden="true" /> {RESULT_LABEL.read}
       </span>
     );
   const Icon = r === "delivered" ? CheckCheck : r === "replied" ? Reply : r === "opted_out" ? Ban : Clock;
@@ -389,7 +393,7 @@ function ResultPill({ lead }: { lead: Lead }) {
 }
 
 export function StatusPills({ lead }: { lead: Lead }) {
-  const { tone, icon: Icon } = STATUS_LOOK[lead.status] ?? STATUS_LOOK.analysing;
+  const { tone, icon: Icon } = needsIndustry(lead) ? { tone: TONE.warn, icon: Headphones } : (STATUS_LOOK[lead.status] ?? STATUS_LOOK.analysing);
   const failed = lead.status === "failed";
   const error = failed ? metaError(lead.reason) : null;
   return (
@@ -400,7 +404,7 @@ export function StatusPills({ lead }: { lead: Lead }) {
           label={
             error?.text ? (
               <>
-                <strong className="block">Meta error {error.code}</strong>
+                <strong className="block">{t("metaError.title", { code: error.code })}</strong>
                 {error.text}
               </>
             ) : (
@@ -409,7 +413,7 @@ export function StatusPills({ lead }: { lead: Lead }) {
           }
         >
           <span tabIndex={0} className={`${PILL} ${tone}`}>
-            <Icon size={12} aria-hidden="true" /> Failed{error ? ` · ${error.code}` : ""}
+            <Icon size={12} aria-hidden="true" /> {error ? t("status.failedCode", { code: error.code }) : t("status.failed")}
           </span>
         </Tooltip>
       ) : (
@@ -419,18 +423,18 @@ export function StatusPills({ lead }: { lead: Lead }) {
       )}
       <ResultPill lead={lead} />
       {isTagged(lead) ? (
-        <span className={`${PILL} border border-line text-slate-600`} data-testid="il-contact-state" title={lead.contact.result === "created" ? "Added to WhatsApp Contacts" : "Tagged in WhatsApp Contacts"}>
-          <Tag size={11} aria-hidden="true" /> Tagged
-          <span className="sr-only">{lead.contact.result === "created" ? ": Added to WhatsApp Contacts" : " in WhatsApp Contacts"}</span>
+        <span className={`${PILL} border border-line text-slate-600`} data-testid="il-contact-state" title={lead.contact.result === "created" ? t("lead.addedToContacts") : t("lead.taggedInContacts")}>
+          <Tag size={11} aria-hidden="true" /> {t("status.tagged")}
+          <span className="sr-only">{lead.contact.result === "created" ? t("lead.addedToContactsSr") : t("lead.taggedInContactsSr")}</span>
         </span>
       ) : null}
       {lead.wrongLead ? (
-        <span className={`${PILL} ${TONE.crit}`} title={`Flagged by ${lead.wrongLead.byEmail ?? "someone"}, ${fmtWhen(lead.wrongLead.at)}`}>
-          Wrong lead
+        <span className={`${PILL} ${TONE.crit}`} title={t("lead.flaggedBy", { name: lead.wrongLead.byEmail ?? t("common.someone"), when: fmtWhen(lead.wrongLead.at) })}>
+          {t("status.wrongLead")}
         </span>
       ) : null}
       {lead.suppressed && lead.suppressed !== "wrong_lead" ? (
-        <span className={`${PILL} ${TONE.crit}`} title="On the opt-out list">
+        <span className={`${PILL} ${TONE.crit}`} title={t("lead.onOptOutList")}>
           <Ban size={12} aria-hidden="true" /> {SUPPRESSION_LABEL[lead.suppressed]}
         </span>
       ) : null}
@@ -441,12 +445,14 @@ export function StatusPills({ lead }: { lead: Lead }) {
 /** Why the lead is where it is, under its status. A known Meta error is already in the Failed label's tooltip. */
 export function StatusNotes({ lead, full = false }: { lead: Lead; full?: boolean }) {
   const error = metaError(lead.reason);
-  const reason = error?.text ? (full || lead.status !== "failed" ? `Meta error ${error.code}: ${error.text}` : null) : lead.reason;
-  const contact = lead.contact.result === "skipped" ? `Not added to WhatsApp Contacts: ${lead.contact.note}` : null;
+  const reason = error?.text ? (full || lead.status !== "failed" ? t("metaError.full", { code: error.code, text: error.text }) : null) : lead.reason;
+  const contact = lead.contact.result === "skipped" ? t("lead.notAdded", { note: lead.contact.note ?? "" }) : null;
   const look = full ? "" : "line-clamp-2";
-  if (!reason && !contact) return null;
+  const scheduled = lead.status === "scheduled" && lead.scheduledAt ? t("followups.scheduledFor", { when: fmtWhen(lead.scheduledAt), name: lead.scheduledByEmail ?? t("common.anAdmin") }) : null;
+  if (!reason && !contact && !scheduled) return null;
   return (
     <div className="mt-1 space-y-0.5 text-xs leading-snug text-slate-550">
+      {scheduled ? <p>{scheduled}</p> : null}
       {reason ? (
         <p className={look} title={full ? undefined : reason}>
           {reason}

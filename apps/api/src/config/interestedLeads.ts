@@ -87,6 +87,25 @@ export const AUTO_RETRY_MS = 60_000;
 /** Meta's quality rating is read at most this often; the approved copies of the auto industries are re-checked this often. */
 export const QUALITY_CACHE_MS = 5 * 60_000;
 export const TEMPLATE_RECHECK_MS = 15 * 60_000;
+/** Follow-ups by industry (0063): below this the AI's industry is unclear → Manual Check (the same floor as Full auto). */
+export const INDUSTRY_MIN_CONFIDENCE = FULL_AUTO_MIN_THRESHOLD;
+/** Room for the AI's answer (the consent lines, the industry and the short summary of the call). */
+export const ANALYSIS_MAX_TOKENS = 800;
+/** One "Send selected" / "Schedule selected" takes at most this many leads. */
+export const BULK_SEND_MAX = 200;
+/** A follow-up can be scheduled at most this far ahead. */
+export const SCHEDULE_MAX_AHEAD_MS = 60 * 24 * 3_600_000;
+/** A scheduled follow-up that could not go out this long after its time is never sent late: a person decides. */
+export const SCHEDULE_LATE_MS = 36 * 3_600_000;
+/** Scheduled leads looked at per tick (at most one WhatsApp message goes out per tick: the gap). */
+export const SCHEDULE_SCAN = 10;
+/** Template copies Meta has not approved yet are asked about again this often, so an approval shows up by itself. */
+export const PENDING_TEMPLATE_RECHECK_MS = 15 * 60_000;
+/** Email follow-ups: rows prepared per pass, emails handed over per tick, failures in a row that turn the switch off. */
+export const EMAIL_PREPARE_BATCH = 200;
+export const EMAIL_DUE_BATCH = 100;
+export const EMAIL_FAILURE_PAUSE = 3;
+export const EMAIL_MAX_ATTEMPTS = 3;
 /** Test mode's allowlist: at most this many numbers. */
 export const ALLOWLIST_MAX = 20;
 /** Meta's quality ratings that pause Full auto. GREEN sends; anything else (unknown, unreadable) waits. */

@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { ApiError, setMutationNotifier, type MutationNotice } from "../lib/api";
+import { labels, t } from "../i18n";
 import { Icon, type IconName } from "./icons";
 
 type ToastTone = "error" | "success" | "info";
@@ -77,7 +78,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     show,
     success: (title, lines) => show({ title, lines, tone: "success" }),
     error: (title, lines) => show({ title, lines, tone: "error" }),
-    fromError: (err, fallbackTitle = "Something went wrong") =>
+    fromError: (err, fallbackTitle = t("common.somethingWrong")) =>
       show({ ...describeError(err, fallbackTitle), tone: "error" }),
   };
 
@@ -148,7 +149,7 @@ function ToastCard({ toast, onClose }: { toast: Toast; onClose: () => void }) {
         </div>
         <button
           type="button"
-          aria-label="Dismiss"
+          aria-label={t("common.dismiss")}
           onClick={onClose}
           className="-m-1 shrink-0 rounded-md p-1 opacity-60 hover:bg-black/5 hover:opacity-100"
         >
@@ -167,56 +168,57 @@ function ToastCard({ toast, onClose }: { toast: Toast; onClose: () => void }) {
 }
 
 /** Route + method from a successful `api()` mutation → a human headline. */
-const NOTICE_NOUNS: Array<[RegExp, string]> = [
-  [/^\/api\/whatsapp\/templates/, "WhatsApp template"],
-  [/^\/api\/whatsapp\/contacts/, "Contact"],
-  [/^\/api\/whatsapp/, "WhatsApp"],
-  [/^\/api\/campaigns/, "Campaign"],
-  [/^\/api\/lists/, "List"],
-  [/^\/api\/templates/, "Template"],
-  [/^\/api\/contacts/, "Contact"],
-  [/^\/api\/triggers/, "Trigger"],
-  [/^\/api\/api-keys/, "API key"],
-  [/^\/api\/settings\/allowed-domains/, "Domain"],
-  [/^\/api\/settings/, "Settings"],
-  [/^\/api\/jobs/, "Job"],
+const THING = labels("toast.thing", ["whatsappTemplate", "contact", "whatsapp", "campaign", "list", "template", "trigger", "apiKey", "domain", "settings", "job"]);
+const NOTICE_NOUNS: Array<[RegExp, keyof typeof THING]> = [
+  [/^\/api\/whatsapp\/templates/, "whatsappTemplate"],
+  [/^\/api\/whatsapp\/contacts/, "contact"],
+  [/^\/api\/whatsapp/, "whatsapp"],
+  [/^\/api\/campaigns/, "campaign"],
+  [/^\/api\/lists/, "list"],
+  [/^\/api\/templates/, "template"],
+  [/^\/api\/contacts/, "contact"],
+  [/^\/api\/triggers/, "trigger"],
+  [/^\/api\/api-keys/, "apiKey"],
+  [/^\/api\/settings\/allowed-domains/, "domain"],
+  [/^\/api\/settings/, "settings"],
+  [/^\/api\/jobs/, "job"],
 ];
 
 export function noticeTitle({ method, path, message }: MutationNotice): string {
   if (message) return message;
-  const noun = NOTICE_NOUNS.find(([re]) => re.test(path))?.[1] ?? "Changes";
-  const own = (verb: string) => (noun === "Changes" ? verb : `${noun} ${verb.toLowerCase()}`);
+  const noun = NOTICE_NOUNS.find(([re]) => re.test(path))?.[1];
+  const thing = noun && THING[noun];
 
-  if (/\/send-test(\/|$)/.test(path)) return "Test email sent";
-  if (/\/campaigns\/[^/]+\/send-now(\/|$)/.test(path)) return "Campaign sent";
-  if (/\/contacts\/send(\/|$)/.test(path)) return "Bulk send started";
-  if (/\/send(\/|$)/.test(path)) return "Message sent";
-  if (/\/import(\/|$)/.test(path)) return "Import started";
-  if (/\/retry(\/|$)/.test(path)) return "Retry queued";
-  if (/\/cancel(\/|$)/.test(path)) return "Send cancelled";
-  if (/\/pause(\/|$)/.test(path)) return "Campaign paused";
-  if (/\/schedule(\/|$)/.test(path)) return "Campaign scheduled";
-  if (/\/members(\/|$)/.test(path)) return "List updated";
+  if (/\/send-test(\/|$)/.test(path)) return t("toast.testEmailSent");
+  if (/\/campaigns\/[^/]+\/send-now(\/|$)/.test(path)) return t("toast.campaignSent");
+  if (/\/contacts\/send(\/|$)/.test(path)) return t("toast.bulkSendStarted");
+  if (/\/send(\/|$)/.test(path)) return t("toast.messageSent");
+  if (/\/import(\/|$)/.test(path)) return t("toast.importStarted");
+  if (/\/retry(\/|$)/.test(path)) return t("toast.retryQueued");
+  if (/\/cancel(\/|$)/.test(path)) return t("toast.sendCancelled");
+  if (/\/pause(\/|$)/.test(path)) return t("toast.campaignPaused");
+  if (/\/schedule(\/|$)/.test(path)) return t("toast.campaignScheduled");
+  if (/\/members(\/|$)/.test(path)) return t("toast.listUpdated");
 
-  if (method === "DELETE") return noun === "Changes" ? "Deleted" : own("deleted");
-  if (method === "POST") return noun === "Changes" ? "Saved" : own("created");
-  return noun === "Changes" ? "Saved" : own("saved");
+  if (method === "DELETE") return thing ? t("toast.thingDeleted", { thing }) : t("toast.deleted");
+  if (method === "POST") return thing ? t("toast.thingCreated", { thing }) : t("toast.saved");
+  return thing ? t("toast.thingSaved", { thing }) : t("toast.saved");
 }
 
 /** Turn a field name from a Zod path ("sendAt") into a human label ("Send date"). */
-const FIELD_LABELS: Record<string, string> = {
-  name: "Name",
-  templateId: "Template",
-  listId: "List",
-  scheduleType: "Schedule",
-  sendAt: "Send date and time",
-  cronExpression: "Repeat schedule",
-  subject: "Subject",
-  bodyText: "Message body",
-  email: "Email",
-  eventKey: "Event key",
-  domain: "Domain",
-};
+const FIELD_LABELS: Record<string, string> = labels("toast.field", [
+  "name",
+  "templateId",
+  "listId",
+  "scheduleType",
+  "sendAt",
+  "cronExpression",
+  "subject",
+  "bodyText",
+  "email",
+  "eventKey",
+  "domain",
+]);
 
 function labelFor(field: string): string {
   return FIELD_LABELS[field] ?? field.replace(/([A-Z])/g, " $1").replace(/^./, (c) => c.toUpperCase());
@@ -228,7 +230,7 @@ function labelFor(field: string): string {
  */
 export function describeError(
   err: unknown,
-  fallbackTitle = "Something went wrong",
+  fallbackTitle = t("common.somethingWrong"),
 ): { title: string; lines: string[] } {
   if (err instanceof ApiError) {
     const details = err.details as
@@ -237,13 +239,13 @@ export function describeError(
     const lines: string[] = [];
     if (details?.fieldErrors) {
       for (const [field, msgs] of Object.entries(details.fieldErrors)) {
-        for (const m of msgs ?? []) lines.push(`${labelFor(field)}: ${m}`);
+        for (const m of msgs ?? []) lines.push(t("toast.fieldError", { field: labelFor(field), message: m }));
       }
     }
     if (details?.formErrors) lines.push(...details.formErrors);
 
     if (lines.length > 0) {
-      return { title: "Please fix these fields", lines };
+      return { title: t("toast.fixFields"), lines };
     }
     return { title: err.message || fallbackTitle, lines: [] };
   }

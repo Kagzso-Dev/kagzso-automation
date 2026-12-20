@@ -50,8 +50,8 @@ describe("migration 0053_interested_leads", () => {
   it("the Prisma schema maps exactly these tables, with no relation either way", async () => {
     const schema = await read("prisma/schema.prisma");
     const mapped = [...schema.matchAll(/@@map\("(interested_leads[a-z_]*|whatsapp_contact_tags)"\)/g)].map((m) => m[1]);
-    // + interested_leads_auto (0061, Full auto's claims; il-0061-migration-check.mjs checks that migration).
-    expect(mapped.sort()).toEqual([...TABLES, ...TABLES_0054, "interested_leads_auto"].sort());
+    // + interested_leads_emails (0063), and interested_leads_auto (0061, Full auto's claims; il-0061-migration-check.mjs checks that migration).
+    expect(mapped.sort()).toEqual([...TABLES, ...TABLES_0054, "interested_leads_auto", "interested_leads_emails"].sort());
     for (const m of schema.split(/\nmodel /).slice(1)) {
       const name = m.split(/\s/)[0];
       if (name.startsWith("InterestedLead") || name === "WhatsAppContactTag") {

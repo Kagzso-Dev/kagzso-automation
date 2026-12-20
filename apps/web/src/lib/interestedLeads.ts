@@ -6,35 +6,27 @@
 // Contacts: "Interested: <field>" tag badges and a tag filter (components/interestedLeads/ContactTags.tsx).
 
 import { useQuery } from "@tanstack/react-query";
+import { labels } from "../i18n";
 import { api } from "./api";
 
 /** The page (Call follow-ups Phase A: "WhatsApp follow-ups"; /interested-leads redirects here). */
 /** How the industry was found: business name, the business named on the call (0058; "stated_conflict" = it differs
- * from the contact record), or the topic asked. */
-export type MatchedBy = "business" | "topic" | "stated" | "stated_conflict";
+ * from the contact record), the topic asked, or a person's own choice (0063, Manual Check). */
+export type MatchedBy = "business" | "topic" | "stated" | "stated_conflict" | "person";
 
 export const INTERESTED_LEADS_PATH = "/whatsapp-followups";
 export const INTERESTED_LEADS_API = "/api/interested-leads";
 export const INTERESTED_LEADS_KEY = ["interested-leads"] as const;
 
 export type Mode = "off" | "review_first" | "shadow" | "full_auto";
-export type LeadStatus = "analysing" | "new" | "needs_review" | "sending" | "sent" | "failed" | "not_interested" | "dismissed";
+export type LeadStatus = "analysing" | "new" | "needs_review" | "scheduled" | "sending" | "sent" | "failed" | "not_interested" | "dismissed";
 export type SendResult = "queued" | "sent" | "delivered" | "read" | "replied" | "failed" | "opted_out";
 export type ShadowDecision = "would_send" | "would_queue" | "would_review";
 export type PersonAction = "sent" | "dismissed" | "pending";
 
-export const MODE_LABEL: Record<Mode, string> = { off: "Off", review_first: "Review first", shadow: "Shadow", full_auto: "Full auto" };
-export const STATUS_LABEL: Record<LeadStatus, string> = {
-  analysing: "Analysing",
-  new: "Waiting for a click",
-  needs_review: "Needs review",
-  sending: "Sending",
-  sent: "Sent",
-  failed: "Failed",
-  not_interested: "Not interested",
-  dismissed: "Dismissed",
-};
-export const RESULT_LABEL: Record<SendResult, string> = { queued: "Queued", sent: "Sent", delivered: "Delivered", read: "Read", replied: "Replied", failed: "Failed", opted_out: "Opted out" };
+export const MODE_LABEL: Record<Mode, string> = labels("mode", ["off", "review_first", "shadow", "full_auto"]);
+export const STATUS_LABEL: Record<LeadStatus, string> = labels("status", ["analysing", "new", "needs_review", "scheduled", "sending", "sent", "failed", "not_interested", "dismissed"]);
+export const RESULT_LABEL: Record<SendResult, string> = labels("result", ["queued", "sent", "delivered", "read", "replied", "failed", "opted_out"]);
 export const DECISION_LABEL: Record<ShadowDecision, string> = { would_send: "Would send", would_queue: "Would send later", would_review: "Would hold for review" };
 export const ACTION_LABEL: Record<PersonAction, string> = { sent: "Sent by a person", dismissed: "Dismissed", pending: "Not decided yet" };
 
@@ -52,6 +44,17 @@ export interface InterestedLeadsConfig {
   decisions: ShadowDecision[];
   /** Phase D (0061): Full auto is paused (its banner). Absent on an older API. */
   paused?: boolean;
+  /** 0063: for the Auto ON / OFF button and the schedule dialog. Absent on an older API. */
+  testMode?: boolean;
+  autoIndustries?: number;
+  sendingHours?: SendingHours;
+}
+
+/** Automatic and scheduled messages go out only between these times (in this time zone). */
+export interface SendingHours {
+  startTime: string;
+  endTime: string;
+  timezone: string;
 }
 
 export function useInterestedLeadsConfig(enabled = true) {
@@ -227,11 +230,21 @@ export interface Lead {
   /** Migration 0059: a soft delete (admins' Deleted tab only). */
   deletedAt?: string | null;
   deletedByEmail?: string | null;
+  // Migration 0063 (absent on an older API). industryConfirmed: true = the AI is sure or a person chose it, false = Manual
+  // Check, null = a call from before 0063. The industry and both comments are shared by WhatsApp and Email.
+  industryName?: string | null;
+  industryConfirmed?: boolean | null;
+  industryConfirmedByEmail?: string | null;
+  industryConfirmedAt?: string | null;
+  manualCheck?: boolean;
+  aiComment?: string | null;
+  transcriptComment?: string | null;
+  scheduledAt?: string | null;
+  scheduledByEmail?: string | null;
+  /** How many numbers were in the call run this call belongs to. */
+  runTotal?: number | null;
   createdAt: string;
 }
-
-/** The box a person ticks with transcript lines (the API refuses ticked lines without it). */
-export const CONSENT_CONFIRM_TEXT = "I confirm this line shows the customer agreed to WhatsApp";
 
 /** POST /leads/:id/undo-do-not-call (admins). */
 export interface UndoDoNotCallResult {
@@ -247,12 +260,10 @@ export interface RemoveOptOutResult {
   reason: SuppressionReason;
   contactNote: string | null;
 }
-export const SUPPRESSION_LABEL: Record<SuppressionReason, string> = { opted_out: "Opted out", wrong_lead: "Wrong lead", do_not_contact: "Do not contact" };
+export const SUPPRESSION_LABEL: Record<SuppressionReason, string> = labels("suppression", ["opted_out", "wrong_lead", "do_not_contact"]);
 
 /* ------------------------------------------------------------------ migration 0059: delete (soft) + the Opt-outs tab */
 
-/** The confirmation dialog's text (the API's DELETE_EFFECT_TEXT). */
-export const DELETE_EFFECT_TEXT = "Hides the lead from every list. The opt-out list, the WhatsApp contact and any AI call settings are not changed";
 /** The most leads one "Delete selected" takes (the API refuses more). */
 export const BULK_DELETE_MAX = 50;
 

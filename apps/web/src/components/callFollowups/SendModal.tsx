@@ -1,6 +1,6 @@
 // Call follow-ups, Phase C — the "WhatsApp" modal on a lead row (admins). The matched template COPY and the first
 // suggested listing are pre-selected; a person can pick another copy of the call's language and ONE listing (the
-// suggestions first — one listing per message, no carousel). The preview shows the message exactly as it will be
+// suggestions first — one listing per message, no carousel). Picking another industry (0063) loads its template. The preview shows the message exactly as it will be
 // sent (the listing's photo as a link in the text) and every rule that blocks it now, with the reason. The server
 // checks every rule again when Send is clicked (Meta's approval asked fresh) and queues the message on the existing
 // WhatsApp queue.
@@ -9,19 +9,21 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { labels, t } from "../../i18n";
 import { api } from "../../lib/api";
 import { CALL_FOLLOWUPS_API, CALL_FOLLOWUPS_KEY, listingLine, type SendOptions, type SendPreview } from "../../lib/callFollowups";
 import { INTERESTED_LEADS_KEY, type Lead } from "../../lib/interestedLeads";
+import { IndustrySelect } from "../followups/industry";
 import { useToast } from "../toast";
 import { ErrorNote, Modal, Spinner } from "../ui";
 
 /** How the industry was found (0058 adds the business named on the call, and its conflict with the contact record). */
-const MATCHED_BY_TEXT: Record<string, string> = {
-  business: "from the business name",
-  topic: "from the topic asked",
-  stated: "from the business named on the call",
-  stated_conflict: "named on the call; differs from the contact record",
-};
+const MATCHED_BY_TEXT: Record<string, string> = labels("sendDialog.matchedBy", ["business", "topic", "stated", "stated_conflict", "person"]);
+
+function copyLabel(c: SendOptions["copies"][number]): string {
+  const name = t(c.kind === "company" ? "sendDialog.copyCompany" : "sendDialog.copyIndustry", { name: c.name });
+  return c.usable ? name : t("sendDialog.cantSend", { name });
+}
 
 export function FollowUpSendModal({
   lead,
@@ -67,7 +69,7 @@ export function FollowUpSendModal({
   const send = useMutation({
     mutationFn: () => api<Lead>(`${CALL_FOLLOWUPS_API}/leads/${lead.id}/send`, { method: "POST", json: body, notify: false }),
     onSuccess: () => {
-      toast.success(`Queued for ${lead.customerName ?? lead.phone}`);
+      toast.success(t("sendDialog.queued", { name: lead.customerName ?? lead.phone }));
       onClose();
     },
     onSettled: () => {
@@ -83,53 +85,57 @@ export function FollowUpSendModal({
   const p = preview.data;
   const blocks = p?.blocks ?? [];
   return (
-    <Modal open onClose={onClose} title={`WhatsApp follow-up to ${lead.customerName ?? lead.phone}`} wide>
+    <Modal open onClose={onClose} title={t("sendDialog.title", { name: lead.customerName ?? lead.phone })} wide>
       <div className="space-y-3 text-sm" data-testid="cf-send-modal">
         {options.isLoading ? <Spinner /> : options.error ? <ErrorNote error={options.error} /> : null}
         {o ? (
           <>
             <p className="text-xs text-slate-600" data-testid="cf-send-match">
-              {o.industry ? `Industry: ${o.industry.name} (${MATCHED_BY_TEXT[o.matchedBy ?? "topic"]})` : "Industry not found: a company template is pre-selected"}
-              {" · "}Client: {o.client?.name ?? "none for this call's AI agent"}
-              {o.topic ? ` · Topic: ${o.topic}` : ""}
-              {o.location ? ` · Place: ${o.location}` : ""}
-              {o.budget ? ` · Budget: ${o.budget}` : ""}
+              {o.industry ? t("sendDialog.industry", { name: o.industry.name, how: MATCHED_BY_TEXT[o.matchedBy ?? "topic"] ?? "" }) : t("sendDialog.noIndustry")}
+              {" · "}
+              {o.client ? t("sendDialog.client", { name: o.client.name }) : t("sendDialog.noClient")}
+              {o.topic ? ` · ${t("sendDialog.topic", { name: o.topic })}` : ""}
+              {o.location ? ` · ${t("sendDialog.place", { name: o.location })}` : ""}
+              {o.budget ? ` · ${t("sendDialog.budget", { name: o.budget })}` : ""}
             </p>
             {consent}
+            <div>
+              <div className="label">{t("followups.industry.label")}</div>
+              <IndustrySelect lead={{ ...lead, industryId: o.industry?.id ?? null, industryName: o.industry?.name ?? null, industryConfirmedByEmail: o.industryConfirmedByEmail ?? null, manualCheck: o.industryConfirmed === false }} channel="whatsapp" editable className="!h-10 !text-sm" />
+            </div>
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
                 <label className="label" htmlFor="cf-send-copy">
-                  Template
+                  {t("sendDialog.template")}
                 </label>
                 <select id="cf-send-copy" className="input" value={copyId} onChange={(e) => setCopyId(e.target.value)}>
-                  <option value="">Choose…</option>
+                  <option value="">{t("sendDialog.choose")}</option>
                   {o.copies.map((c) => (
                     <option key={c.id} value={c.id} disabled={!c.usable}>
-                      {c.name} ({c.kind === "company" ? "company" : "industry"}){c.usable ? "" : " — can't be sent"}
+                      {copyLabel(c)}
                     </option>
                   ))}
                 </select>
-                {!o.copies.length ? <p className="mt-1 text-xs text-slate-550">No template copies for this language yet: add one in the Templates tab.</p> : null}
+                {!o.copies.length ? <p className="mt-1 text-xs text-slate-550">{t("sendDialog.noCopies")}</p> : null}
               </div>
               <div>
                 <label className="label" htmlFor="cf-send-listing">
-                  Listing (one per message)
+                  {t("sendDialog.listing")}
                 </label>
                 <select id="cf-send-listing" className="input" value={fixedListing ?? listingId} disabled={!!fixedListing} onChange={(e) => setListingId(e.target.value)}>
-                  <option value="">No listing</option>
+                  <option value="">{t("sendDialog.noListing")}</option>
                   {o.listings.map((l) => (
                     <option key={l.id} value={l.id} disabled={!l.active}>
                       {l.suggested ? "★ " : ""}
-                      {listingLine(l)}
-                      {l.active ? "" : " (inactive)"}
+                      {l.active ? listingLine(l) : t("sendDialog.inactive", { name: listingLine(l) })}
                     </option>
                   ))}
                 </select>
-                {o.listings.some((l) => l.suggested) ? <p className="mt-1 text-xs text-slate-550">★ suggested from the place and budget heard on the call</p> : null}
+                {o.listings.some((l) => l.suggested) ? <p className="mt-1 text-xs text-slate-550">{t("sendDialog.suggested")}</p> : null}
               </div>
             </div>
             <div>
-              <div className="label">Preview</div>
+              <div className="label">{t("sendDialog.preview")}</div>
               {preview.isLoading ? (
                 <Spinner />
               ) : preview.error ? (
@@ -141,7 +147,7 @@ export function FollowUpSendModal({
                   </p>
                 </div>
               ) : (
-                <p className="text-xs text-slate-550">Pick a template to see the message.</p>
+                <p className="text-xs text-slate-550">{t("sendDialog.pickTemplate")}</p>
               )}
             </div>
             {blocks.length ? (
@@ -158,10 +164,10 @@ export function FollowUpSendModal({
         {send.error ? <ErrorNote error={send.error} /> : null}
         <div className="flex justify-end gap-2">
           <button type="button" className="btn-ghost" onClick={onClose}>
-            Cancel
+            {t("common.cancel")}
           </button>
           <button type="button" className="btn-primary" disabled={!copyId || !consentReady || !p?.canSend || send.isPending} onClick={() => send.mutate()}>
-            Send
+            {t("common.send")}
           </button>
         </div>
       </div>

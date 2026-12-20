@@ -1,5 +1,7 @@
 // WhatsApp follow-ups: the pure rules the page uses (languages, tabs, filters, today's numbers, Meta's error codes, dates).
 
+import { labels, t as text } from "../../i18n";
+import { formatShortDate, formatTime, joinDayTime, relativeDay } from "../../i18n/format";
 import { MODE_LABEL, STATUS_LABEL, type InterestedLeadsConfig, type Lead } from "../../lib/interestedLeads";
 
 /** One colour per language: the chip's dot and the row's left border. Kept clear of the status colours. */
@@ -22,33 +24,34 @@ export const who = (l: Pick<Lead, "customerName" | "phone">) => l.customerName ?
 
 export type Tab = "leads" | "needs_review" | "templates" | "shadow" | "auto" | "optouts" | "deleted" | "all";
 export type LeadListTab = Extract<Tab, "leads" | "needs_review" | "deleted" | "all">;
-const TABS: { value: Tab; label: string; adminOnly?: boolean }[] = [
-  { value: "leads", label: "Leads" },
-  { value: "needs_review", label: "Needs review" },
-  { value: "templates", label: "Templates" },
-  { value: "shadow", label: "Shadow decisions" },
-  { value: "auto", label: "Auto-sent" },
-  { value: "optouts", label: "Opt-outs", adminOnly: true }, // the API answers 403 to editors
-  { value: "deleted", label: "Deleted", adminOnly: true },
-  { value: "all", label: "All" },
+const TABS: { value: Tab; adminOnly?: boolean }[] = [
+  { value: "leads" },
+  { value: "needs_review" },
+  { value: "templates" },
+  { value: "shadow" },
+  { value: "auto" },
+  { value: "optouts", adminOnly: true }, // the API answers 403 to editors
+  { value: "deleted", adminOnly: true },
+  { value: "all" },
 ];
-export const tabsFor = (canEdit: boolean) => TABS.filter((t) => canEdit || !t.adminOnly);
+export const tabsFor = (canEdit: boolean) => TABS.filter((t) => canEdit || !t.adminOnly).map(({ value }) => ({ value, label: text(`leads.tab.${value}`) }));
 
 /* ================================================================== status */
 
-/** The follow-up status shown in the list (New / Sent manually / Sent automatically / Needs review, else the lead's own). */
-export function followUpStatus(l: Pick<Lead, "status" | "sentBy">): string {
-  if (l.status === "new") return "New";
-  if (l.status === "needs_review") return "Needs review";
-  if (l.status === "sent") return l.sentBy === "Full auto" ? "Sent automatically" : "Sent manually";
+/** What the API puts in sentBy when no person sent it. */
+const FULL_AUTO = "Full auto";
+/** Who sent it, as shown: a person's email stays as it is. */
+export const senderName = (sentBy: string) => (sentBy === FULL_AUTO ? MODE_LABEL.full_auto : sentBy);
+
+/** The follow-up status shown in the list (New / Manual Check / Sent manually / Sent automatically / Needs review, else the lead's own). */
+export function followUpStatus(l: Pick<Lead, "status" | "sentBy" | "manualCheck">): string {
+  if (needsIndustry(l)) return text("followups.manualCheck");
+  if (l.status === "new") return text("status.newLead");
+  if (l.status === "sent") return l.sentBy === FULL_AUTO ? text("status.sentAutomatically") : text("status.sentManually");
   return STATUS_LABEL[l.status] ?? l.status;
 }
 
-const META_ERROR: Record<string, string> = {
-  "131049": "Marketing message limit reached for this customer. Send by SMS or email, or retry after 24 hours",
-  "131026": "Number not on WhatsApp or app outdated. Verify the number",
-  "131042": "Payment/billing issue",
-};
+const META_ERROR: Record<string, string> = labels("metaError", ["131049", "131026", "131042"]);
 /** Meta's error code in a lead's reason ("Meta 131049: …"), with what it means when it is one of the known ones. */
 export function metaError(reason: string | null): { code: string; text: string | null } | null {
   const known = reason?.match(/\b(131049|131026|131042)\b/)?.[1];
@@ -60,9 +63,14 @@ export const isTagged = (l: Lead) => l.contact.result === "created" || l.contact
 
 /* ================================================================== who may do what (the API checks the same rules) */
 
+/** 0063: the AI could not tell the industry: a person listens and chooses it before anything can be sent. */
+export const needsIndustry = (l: Pick<Lead, "status" | "manualCheck">) => !!l.manualCheck && ["new", "needs_review", "failed"].includes(l.status);
+/** The industry can still be changed (the API refuses it while a message is scheduled). */
+export const canSetIndustry = (l: Lead, c: InterestedLeadsConfig) => c.canEdit && !l.deletedAt && ["new", "needs_review", "failed"].includes(l.status);
+
 const consentAllows = (l: Lead) => l.whatsappConsent !== false || !!l.canOverrideConsent;
 export const canSend = (l: Lead, c: InterestedLeadsConfig) =>
-  c.canEdit && !l.deletedAt && ["new", "needs_review", "failed"].includes(l.status) && l.canRetry && c.mode !== "off" && consentAllows(l);
+  c.canEdit && !l.deletedAt && ["new", "needs_review", "failed"].includes(l.status) && l.canRetry && c.mode !== "off" && consentAllows(l) && !l.manualCheck;
 export const canApprove = (l: Lead, c: InterestedLeadsConfig) =>
   c.canEdit && !l.deletedAt && ["new", "needs_review"].includes(l.status) && !l.qualifiedAt && !l.wrongLead && !l.suppressed && c.mode !== "off" && consentAllows(l);
 export const canDismiss = (l: Lead, c: InterestedLeadsConfig) => c.canEdit && ["new", "needs_review", "failed", "not_interested"].includes(l.status);
@@ -70,31 +78,33 @@ export const modeLabel = (c: InterestedLeadsConfig) => MODE_LABEL[c.effectiveMod
 
 /* ================================================================== filters (in the browser: the API has none for these) */
 
-export type StatusFilter = "all" | "new" | "needs_review" | "sending" | "sent" | "delivered" | "read" | "replied" | "failed" | "tagged" | "not_interested" | "dismissed";
-const STATUS_FILTERS: { value: StatusFilter; label: string; notInLeads?: boolean }[] = [
-  { value: "all", label: "Any status" },
-  { value: "new", label: "New" },
-  { value: "needs_review", label: "Needs review", notInLeads: true },
-  { value: "sending", label: "Sending" },
-  { value: "sent", label: "Sent (all)" },
-  { value: "delivered", label: "Delivered" },
-  { value: "read", label: "Read" },
-  { value: "replied", label: "Replied" },
-  { value: "failed", label: "Failed" },
-  { value: "tagged", label: "Tagged" },
-  { value: "not_interested", label: "Not interested", notInLeads: true },
-  { value: "dismissed", label: "Dismissed", notInLeads: true },
-];
-export const statusFiltersFor = (tab: LeadListTab) => STATUS_FILTERS.filter((s) => tab !== "leads" || !s.notInLeads);
+export type StatusFilter = "all" | "new" | "needs_review" | "manual_check" | "scheduled" | "sending" | "sent" | "delivered" | "read" | "replied" | "failed" | "tagged" | "not_interested" | "dismissed";
+const STATUS_FILTERS = [
+  { value: "all", text: "filter.anyStatus" },
+  { value: "new", text: "status.newLead" },
+  { value: "needs_review", text: "status.needs_review", notInLeads: true },
+  { value: "manual_check", text: "followups.manualCheck", notInLeads: true },
+  { value: "scheduled", text: "status.scheduled" },
+  { value: "sending", text: "status.sending" },
+  { value: "sent", text: "filter.sentAll" },
+  { value: "delivered", text: "result.delivered" },
+  { value: "read", text: "result.read" },
+  { value: "replied", text: "result.replied" },
+  { value: "failed", text: "status.failed" },
+  { value: "tagged", text: "status.tagged" },
+  { value: "not_interested", text: "status.not_interested", notInLeads: true },
+  { value: "dismissed", text: "status.dismissed", notInLeads: true },
+] as const satisfies { value: StatusFilter; text: string; notInLeads?: boolean }[];
+export const statusFiltersFor = (tab: LeadListTab) => STATUS_FILTERS.filter((s) => tab !== "leads" || !("notInLeads" in s)).map((s) => ({ value: s.value, label: text(s.text) }));
 
 export type DateFilter = "any" | "today" | "yesterday" | "7d" | "30d" | "custom";
-export const DATE_FILTERS: { value: DateFilter; label: string }[] = [
-  { value: "any", label: "Any date" },
-  { value: "today", label: "Today" },
-  { value: "yesterday", label: "Yesterday" },
-  { value: "7d", label: "Last 7 days" },
-  { value: "30d", label: "Last 30 days" },
-  { value: "custom", label: "Custom range" },
+export const dateFilters = (): { value: DateFilter; label: string }[] => [
+  { value: "any", label: text("filter.anyDate") },
+  { value: "today", label: relativeDay(0) },
+  { value: "yesterday", label: relativeDay(-1) },
+  { value: "7d", label: text("filter.last7") },
+  { value: "30d", label: text("filter.last30") },
+  { value: "custom", label: text("filter.custom") },
 ];
 
 export interface Filters {
@@ -125,6 +135,7 @@ function inDateRange(t: string, f: Filters, now: number): boolean {
 function hasStatus(l: Lead, s: StatusFilter): boolean {
   if (s === "all") return true;
   if (s === "tagged") return isTagged(l);
+  if (s === "manual_check") return needsIndustry(l);
   if (s === "delivered" || s === "read" || s === "replied") return l.status === "sent" && l.result === s;
   return l.status === s;
 }
@@ -161,12 +172,9 @@ export const initials = (name: string) =>
     .slice(0, 2)
     .map((w) => [...w][0]!.toUpperCase())
     .join("");
-export const fmtTime = (t: string) => new Date(t).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
+export const fmtTime = (t: string) => formatTime(t);
 export function fmtDay(t: string): string {
   const d = daysAgo(t);
-  if (d === 0) return "Today";
-  if (d === 1) return "Yesterday";
-  const date = new Date(t);
-  return date.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: date.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
+  return d === 0 || d === 1 ? relativeDay(-d) : formatShortDate(t);
 }
-export const fmtWhen = (t: string) => `${fmtDay(t)}, ${fmtTime(t)}`;
+export const fmtWhen = (t: string) => joinDayTime(fmtDay(t), fmtTime(t));

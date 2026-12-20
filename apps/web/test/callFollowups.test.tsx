@@ -11,10 +11,10 @@ import { followUpStatus } from "../src/components/followups/leads";
 import { FOLLOWUP_NAV_ITEMS, sourcesForScope, splitList, withFollowUpItems } from "../src/lib/callFollowups";
 
 // Call follow-ups, Phase A (web). lib/api is mocked (nothing reaches the API):
-//   - menu: "WhatsApp follow-ups" + a disabled "Email follow-ups" (Coming soon) at the end of EVERY Calls section, with
+//   - menu: "WhatsApp follow-ups" and "Email follow-ups" (0063) at the end of EVERY Calls section, with
 //     that language's address; nothing new when the feature's API doesn't answer; editors see it too
 //   - the old /interested-leads redirects to /whatsapp-followups; /ta/whatsapp-followups asks for Tamil leads only
-//   - the Leads columns: contact, business, language, call, interest (industry · topic, "-" when none), template copy, status
+//   - the Leads columns: contact, business, language, call, interest (industry · topic, "-" when none), industry + template, comments, status
 //     (New / Sent manually / Sent automatically / Needs review), who sent it and when
 //   - Templates: the Industry → Clients → Listings tree with counts, admin-only add / edit / delete, the copies with
 //     their problems and "Re-check status"
@@ -221,19 +221,17 @@ afterEach(() => {
 });
 
 describe("menu", () => {
-  it("adds WhatsApp follow-ups and a disabled Email follow-ups (Coming soon) at the end of every Calls section", async () => {
+  it("adds WhatsApp follow-ups and Email follow-ups at the end of every Calls section", async () => {
     renderAt("/", "layout");
     const en = await menu().findByRole("button", { name: "Calls · English" });
     const ta = await menu().findByRole("button", { name: "Calls · Tamil" });
-    await waitFor(() => expect(within(region(ta)).getAllByRole("link")).toHaveLength(4));
-    expect(within(region(en)).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["/ai-call-customers", "/call-flows", "/ai-agents", "/whatsapp-followups"]);
-    expect(within(region(ta)).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["/ta/ai-call-customers", "/ta/call-flows", "/ta/ai-agents", "/ta/whatsapp-followups"]);
+    await waitFor(() => expect(within(region(ta)).getAllByRole("link")).toHaveLength(5));
+    expect(within(region(en)).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["/ai-call-customers", "/call-flows", "/ai-agents", "/whatsapp-followups", "/email-followups"]);
+    expect(within(region(ta)).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["/ta/ai-call-customers", "/ta/call-flows", "/ta/ai-agents", "/ta/whatsapp-followups", "/ta/email-followups"]);
     for (const r of [region(en), region(ta)]) {
       expect(within(r).getByRole("link", { name: "WhatsApp follow-ups" })).toBeTruthy();
-      const email = within(r).getByText("Email follow-ups").closest("[aria-disabled]")!;
-      expect(email.getAttribute("aria-disabled")).toBe("true");
-      expect(email.tagName).toBe("SPAN"); // not a link
-      expect(within(email as HTMLElement).getByText("Coming soon")).toBeTruthy();
+      expect(within(r).getByRole("link", { name: "Email follow-ups" })).toBeTruthy();
+      expect(within(r).queryByText("Coming soon")).toBeNull();
     }
     // Nothing moved to WhatsApp: its section is exactly as before.
     expect(menu().queryByRole("link", { name: "Interested leads" })).toBeNull();
@@ -249,7 +247,7 @@ describe("menu", () => {
     renderAt("/", "layout");
     expect(await menu().findByRole("link", { name: "WhatsApp follow-ups" })).toBeTruthy();
     const calls = menu().getByRole("group", { name: "Calls" });
-    expect(within(calls).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["/ai-call-customers", "/call-flows", "/ai-agents", "/whatsapp-followups"]);
+    expect(within(calls).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["/ai-call-customers", "/call-flows", "/ai-agents", "/whatsapp-followups", "/email-followups"]);
   });
 
   it("editors see WhatsApp follow-ups (they lose only the call-flow and agent editors)", async () => {
@@ -257,7 +255,7 @@ describe("menu", () => {
     s.languages = [EN_TA[0]!];
     renderAt("/", "layout");
     expect(await menu().findByRole("link", { name: "WhatsApp follow-ups" })).toBeTruthy();
-    expect(within(menu().getByRole("group", { name: "Calls" })).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["/ai-call-customers", "/whatsapp-followups"]);
+    expect(within(menu().getByRole("group", { name: "Calls" })).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["/ai-call-customers", "/whatsapp-followups", "/email-followups"]);
   });
 
   it("nothing new while the feature's API doesn't answer", async () => {
@@ -299,12 +297,12 @@ describe("pages", () => {
     expect(s.calls.find((c) => c.path.startsWith("/api/interested-leads/leads"))!.path).toMatch(/[?&]language=ta(&|$)/);
   });
 
-  it("the Leads columns: contact, business, language, call, interest (industry · topic), template copy, status, who sent it", async () => {
+  it("the Leads columns: contact, business, language, call, interest (industry · topic), industry and template, comments, status, who sent it", async () => {
     s.languages = [EN_TA[0]!];
     renderAt("/whatsapp-followups", "app");
     const ravi = (await screen.findByText("Ravi")).closest("tr")!;
     const table = ravi.closest("table")!;
-    expect(within(table).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["", "Contact", "Business", "Language", "Call", "Interest", "Template", "Status", "Sent by", "Actions"]); // 0059: admins' row checkboxes first
+    expect(within(table).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["", "Contact", "Business", "Language", "Call", "Interest", "Industry and template", "Comments", "Status", "Sent by", "Actions"]); // 0059: admins' row checkboxes first
     expect(within(ravi).getByText("Ravi Foods")).toBeTruthy();
     expect(within(ravi).getByTestId("il-interest").textContent).toBe("Restaurant · KOT"); // Phase C: the topic asked
     expect(within(ravi).getByText("Restaurant intro")).toBeTruthy(); // Phase C: the pre-selected template copy

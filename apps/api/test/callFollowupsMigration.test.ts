@@ -52,7 +52,8 @@ describe("migration 0055_call_followups", () => {
   it("the Prisma schema maps exactly these tables, with no relation either way", async () => {
     const schema = await read("prisma/schema.prisma");
     const mapped = [...schema.matchAll(/@@map\("(followup_[a-z_]+)"\)/g)].map((m) => m[1]);
-    expect(mapped.sort()).toEqual([...TABLES].sort());
+    // + followup_email_templates (0063).
+    expect(mapped.sort()).toEqual([...TABLES, "followup_email_templates"].sort());
     for (const m of schema.split(/\nmodel /).slice(1)) {
       const name = m.split(/\s/)[0]!;
       if (MODELS.includes(name)) {

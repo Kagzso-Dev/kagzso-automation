@@ -54,7 +54,7 @@ const ANSWERS: Record<string, unknown> = {
 const env = vi.hoisted(() => ({ dnc: new Set<string>(), approved: new Set<string>() }));
 const generate = vi.fn(async (prompt: string) => {
   const key = Object.keys(ANSWERS).find((k) => prompt.includes(k));
-  return key ? ANSWERS[key] : { interested: false, whatsapp_consent: false, confidence: 0.9, field: null, evidence: "", consent_lines: [] };
+  return key ? { industry_confidence: 0.95, ...(ANSWERS[key] as object) } : { interested: false, whatsapp_consent: false, confidence: 0.9, field: null, evidence: "", consent_lines: [] };
 });
 const sendBatches: { templateId: string; phone: string | null | undefined }[] = [];
 

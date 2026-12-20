@@ -24,6 +24,13 @@
 //                                                  and every rule it breaks now (nothing is written)
 //   POST   /leads/:id/send                  ADMIN  { copyId?, listingId?, consentLines?, consentConfirmed? } checks every rule again (Meta's
 //                                                  approval asked fresh) and queues ONE message; 409 + { code, blocks }
+//
+// Follow-ups by industry (migration 0063):
+//   GET    /industry-options?language=             every industry and the template it would send in this language
+//   POST   /leads/:id/industry              ADMIN  { industryId | null = Generic } the person's choice (Manual Check); both channels
+//   POST   /bulk-send                       ADMIN  { items: [{ leadId, copyId?, listingId? }], scheduledAt? } now or at a time,
+//                                                  one at a time with the gap; one result per lead
+//   POST   /cancel-schedule                 ADMIN  { ids }
 
 import { Router, type NextFunction, type Request, type Response } from "express";
 import { rateLimit } from "express-rate-limit";
@@ -31,8 +38,12 @@ import { z } from "zod";
 import { AI_CALL_LANGUAGES } from "@dispatch/shared";
 import * as catalog from "../../domain/callFollowups/catalog.js";
 import { convertTemplateMapOnce } from "../../domain/callFollowups/convert.js";
+import { setLeadIndustry } from "../../domain/callFollowups/manualCheck.js";
+import * as schedule from "../../domain/callFollowups/schedule.js";
 import * as followUpSend from "../../domain/callFollowups/send.js";
-import { InterestedLeadsError } from "../../domain/interestedLeads/store.js";
+import { refreshEmailRow } from "../../domain/emailFollowups/service.js";
+import { InterestedLeadsError, leadView } from "../../domain/interestedLeads/store.js";
+import { BULK_SEND_MAX } from "../../config/interestedLeads.js";
 import { assertLeadNotDeleted } from "../../domain/interestedLeads/deleteLeads.js";
 import { COPY_KINDS, PLACEHOLDER_SOURCES, SOURCE_LABEL } from "../../domain/callFollowups/rules.js";
 import { authRequired, requireRole } from "../middleware/auth.js";
@@ -107,7 +118,7 @@ callFollowupsRouter.patch(
   write,
   admin,
   safe(async (req, res) => {
-    res.json(await catalog.updateIndustry(req.params.id, parse(industryBody.partial().extend({ autoSend: z.boolean().optional() }), req.body ?? {}), me(req)));
+    res.json(await catalog.updateIndustry(req.params.id, parse(industryBody.partial().extend({ autoSend: z.boolean().optional(), emailAutoSend: z.boolean().optional() }), req.body ?? {}), me(req)));
   }),
 );
 callFollowupsRouter.delete(
@@ -251,6 +262,55 @@ callFollowupsRouter.post(
 );
 
 /* ================================================================== Phase C: the manual WhatsApp send */
+
+/* 0063: the industry a person chooses (Manual Check, the row's dropdown), and sending or scheduling several leads. */
+
+callFollowupsRouter.get(
+  "/industry-options",
+  read,
+  viewer,
+  safe(async (req, res) => {
+    const language = String(req.query.language ?? "");
+    if (!(AI_CALL_LANGUAGES as readonly string[]).includes(language)) throw badRequest("Unknown language");
+    res.json({ items: await followUpSend.industryOptions(language) });
+  }),
+);
+callFollowupsRouter.post(
+  "/leads/:id/industry",
+  write,
+  admin,
+  liveLead,
+  safe(async (req, res) => {
+    const b = parse(z.object({ industryId: id.nullable() }), req.body ?? {}); // null = Generic
+    const lead = await setLeadIndustry(req.params.id, b.industryId, me(req));
+    await refreshEmailRow(lead.id);
+    res.json(leadView(lead, new Map()));
+  }),
+);
+callFollowupsRouter.post(
+  "/bulk-send",
+  write,
+  admin,
+  safe(async (req, res) => {
+    const b = parse(
+      z.object({
+        items: z.array(z.object({ leadId: id, copyId: id.nullish(), listingId: id.nullish() })).min(1, "Pick at least one lead.").max(BULK_SEND_MAX, `At most ${BULK_SEND_MAX} leads at a time.`),
+        scheduledAt: z.string().datetime({ offset: true }).nullish(), // none = now
+      }),
+      req.body ?? {},
+    );
+    res.json(await schedule.scheduleFollowUps({ items: b.items, at: b.scheduledAt ? new Date(b.scheduledAt) : null }, me(req)));
+  }),
+);
+callFollowupsRouter.post(
+  "/cancel-schedule",
+  write,
+  admin,
+  safe(async (req, res) => {
+    const b = parse(z.object({ ids: z.array(id).min(1, "Pick at least one lead.").max(BULK_SEND_MAX) }), req.body ?? {});
+    res.json(await schedule.cancelSchedules(b.ids, me(req)));
+  }),
+);
 
 const sendBody = z.object({
   copyId: id.nullish(),

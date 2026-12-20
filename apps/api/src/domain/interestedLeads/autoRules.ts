@@ -66,6 +66,8 @@ async function leadReview(lead: InterestedLead): Promise<{ code: GateCode; reaso
   if (lead.wrongLeadAt) return { code: "wrong_lead", reason: "Marked as a wrong lead" };
   if (!lead.industryId) return { code: "no_industry", reason: "No industry matched: a person decides" };
   if (lead.matchedBy === "stated_conflict") return { code: "industry_conflict", reason: "The call names a different industry than the contact record" };
+  // 0063: only an industry the customer said clearly on the call. Unclear, or a lead from before 0063: a person decides.
+  if (lead.industryConfirmed !== true) return { code: "industry_unconfirmed", reason: "The industry is unclear: Manual Check" };
   const industry = await prisma.followUpIndustry.findUnique({ where: { id: lead.industryId }, select: { name: true, autoSend: true } });
   if (!industry) return { code: "no_industry", reason: "The matched industry no longer exists" };
   if (!industry.autoSend) return { code: "industry_auto_off", reason: `Auto-send is off for ${industry.name}` };

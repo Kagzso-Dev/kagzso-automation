@@ -281,23 +281,26 @@ describe("Delete selected (admins)", () => {
     expect(screen.getByTestId("il-bulk-refused").textContent).toBe(`Sent (+91******0001): ${SEND_REFUSED}`);
   });
 
-  it("at most 50: once 50 are ticked the other boxes are disabled", async () => {
-    s.leads = Array.from({ length: 60 }, (_, i) => lead(`L${i}`));
+  it("at most 200 ticked (0063: Send selected), and Delete takes at most 50 of them", async () => {
+    s.leads = Array.from({ length: 205 }, (_, i) => lead(`L${i}`));
     renderAt("/kn/whatsapp-followups");
-    await rowOf("L0");
-    const boxes = screen.getAllByRole("checkbox", { name: /^Select L/ }) as HTMLInputElement[];
-    expect(boxes).toHaveLength(60);
-    for (const b of boxes.slice(0, 50)) fireEvent.click(b);
-    expect(screen.getByTestId("il-selection-bar").textContent).toMatch(/^50 selected \(at most 50 at a time\)/);
-    expect(boxes[50]!.disabled).toBe(true);
-    expect(boxes[0]!.disabled).toBe(false); // a ticked one can be unticked
-    fireEvent.click(boxes[50]!);
-    expect(screen.getByTestId("il-selection-bar").textContent).toMatch(/^50 selected/);
-    // "select every lead on this page" stops at the cap too
-    fireEvent.click(screen.getByRole("button", { name: "Clear selection" }));
-    fireEvent.click(screen.getByRole("checkbox", { name: "Select every lead on this page" }));
-    expect(screen.getByTestId("il-selection-bar").textContent).toMatch(/^50 selected/);
-  });
+    // Plain selectors: role and label lookups take seconds with 205 rows.
+    const boxes = () => [...document.querySelectorAll<HTMLInputElement>('input[aria-label^="Select L"]')];
+    await waitFor(() => expect(boxes()).toHaveLength(205));
+    const bar = () => screen.getByTestId("il-selection-bar");
+    const remove = () => within(bar()).getByText("Delete selected").closest("button")!;
+    // "select every lead on this page" stops at the cap
+    fireEvent.click(document.querySelector('input[aria-label="Select every lead on this page"]')!);
+    expect(bar().textContent).toMatch(/^200 selected \(at most 200 at a time\)/);
+    expect(boxes()[200]!.disabled).toBe(true);
+    expect(boxes()[0]!.disabled).toBe(false); // a ticked one can be unticked
+    expect(remove().disabled).toBe(true);
+    expect(remove().title).toBe("At most 50 leads can be deleted at a time");
+    fireEvent.click(within(bar()).getByText("Clear selection"));
+    fireEvent.click(boxes()[0]!);
+    expect(bar().textContent).toMatch(/^1 selected/);
+    expect(remove().disabled).toBe(false);
+  }, 20_000);
 });
 
 describe("the Deleted tab (admins)", () => {

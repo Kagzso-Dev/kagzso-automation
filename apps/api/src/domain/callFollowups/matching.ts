@@ -11,8 +11,11 @@
 //   client     the client linked to the AI agent that made the call (in the matched industry).
 //   listings   up to 3 suggestions from the location and budget heard on the call (the client's listings, else the
 //              industry's). A person picks ONE when sending.
-//   copy       the template copy to pre-select (rules.pickCopy): copies only — no copy for the industry and language
-//              means Needs review, never the old Settings map.
+//   copy       the template copy to pre-select: the industry's own, else the Generic (company) one in the call's language
+//              (rules.pickCopyOrGeneric); neither → Needs review. Never the old Settings map.
+//   verdict    0063 (industry.ts judgeIndustry): is the industry clear from the customer's own words? No → Manual Check
+//              (industryConfirmed false + the AI comment): never sent automatically, a person chooses it
+//              (manualCheck.ts). An industry a person chose is never changed here.
 
 import type { FollowUpTemplateCopy, InterestedLead, Prisma } from "@prisma/client";
 import { logger } from "../../logger.js";
@@ -21,7 +24,8 @@ import { deps as leadDeps } from "../interestedLeads/deps.js";
 import { logEvent } from "../interestedLeads/store.js";
 import { copyUnusable, sourcesById } from "./catalog.js";
 import { followUpDeps } from "./deps.js";
-import { INDUSTRY_CONFLICT_REASON, matchIndustry, pickCopy, stringList, suggestListings, type CopyLite, type IndustryLite, type ListingLite } from "./rules.js";
+import { judgeIndustry } from "./industry.js";
+import { INDUSTRY_CONFLICT_REASON, matchIndustry, pickCopyOrGeneric, stringList, suggestListings, type CopyLite, type IndustryLite, type ListingLite } from "./rules.js";
 
 export const copyLite = (c: FollowUpTemplateCopy, unusable: string | null): CopyLite => ({
   id: c.id,
@@ -73,7 +77,7 @@ export async function clientForAgent(agentId: string | null, industryId: string 
 export async function matchLead(leadId: string, now = new Date()) {
   try {
     const lead = await prisma.interestedLead.findUnique({ where: { id: leadId } });
-    if (!lead) return null;
+    if (!lead || lead.industryConfirmedByEmail) return null;
     const industries: IndustryLite[] = (await prisma.followUpIndustry.findMany({ orderBy: { name: "asc" } })).map((i) => ({
       id: i.id,
       name: i.name,
@@ -90,20 +94,24 @@ export async function matchLead(leadId: string, now = new Date()) {
     const listings = m.industry ? await listingsFor(m.industry.id, client?.id ?? null) : [];
     const suggested = suggestListings(listings.map(listingLite), { location: lead.locationHint, budget: lead.budgetHint });
     const copies = await copiesFor(lead.language);
-    const copy = pickCopy(
+    const verdict = judgeIndustry({ match: m, stated: lead.statedBusiness, topic: lead.topic, aiField: lead.field, industryConfidence: lead.industryConfidence }, industries);
+    const copy = pickCopyOrGeneric(
       copies.map((c) => copyLite(c.row, c.unusable)),
       { industryId: m.industry?.id ?? null, clientId: client?.id ?? null, listingId: suggested[0] ?? null, language: lead.language },
     );
 
-    // Needs review: no industry (a company template is pre-selected), an industry conflict (0058), or no copy to send.
+    // Needs review: no industry (the Generic template is pre-selected), an industry conflict (0058), an unclear industry
+    // (0063, Manual Check), or no copy to send.
     // Only an open lead moves.
     const review = !m.industry
       ? m.reason
       : m.conflict
         ? m.reason
-        : !copy
-          ? `No approved template copy for ${m.industry.name} in this call's language: add one in WhatsApp follow-ups → Templates`
-          : null;
+        : !verdict.confirmed
+          ? verdict.aiComment
+          : !copy
+            ? `No approved template copy for ${m.industry.name} in this call's language, and no Generic one: add one in WhatsApp follow-ups → Templates`
+            : null;
     const data: Prisma.InterestedLeadUpdateManyMutationInput = {
       industryId: m.industry?.id ?? null,
       matchedBy: m.matchedBy,
@@ -113,6 +121,8 @@ export async function matchLead(leadId: string, now = new Date()) {
       clientId: client?.id ?? null,
       suggestedListingIds: suggested,
       copyId: copy?.id ?? null,
+      industryConfirmed: verdict.confirmed,
+      aiComment: verdict.aiComment,
     };
     await prisma.interestedLead.update({ where: { id: lead.id }, data });
     if (review && lead.status === "new") {
@@ -126,7 +136,7 @@ export async function matchLead(leadId: string, now = new Date()) {
       type: "matched",
       leadId: lead.id,
       newValue: (m.industry?.name ?? "no industry").slice(0, 64),
-      detail: [m.reason, client ? `client ${client.name}` : "no client for the call's AI agent", `${suggested.length} listing suggestion(s)`, copy ? `template copy “${copy.name}”` : "no template copy"]
+      detail: [m.reason, verdict.confirmed ? "industry confirmed" : "Manual Check", client ? `client ${client.name}` : "no client for the call's AI agent", `${suggested.length} listing suggestion(s)`, copy ? `template copy “${copy.name}”` : "no template copy"]
         .join("; ")
         .slice(0, 500),
     });

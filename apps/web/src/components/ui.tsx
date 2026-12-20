@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Icon, type IconName } from "./icons";
 import { prefersReducedMotion } from "../lib/motion";
+import { t } from "../i18n";
 
 export function Badge({ children, tone = "neutral" }: { children: ReactNode; tone?: BadgeTone }) {
   const tones: Record<BadgeTone, string> = {
@@ -50,7 +51,7 @@ export function EmptyState({
 }
 
 export function Spinner() {
-  return <div className="p-8 text-sm text-slate-550">Loading…</div>;
+  return <div className="p-8 text-sm text-slate-550">{t("common.loading")}</div>;
 }
 
 /** Shimmer placeholder block. Width/height via className (e.g. "h-4 w-32"). */
@@ -64,7 +65,7 @@ export function SkeletonCards({ count = 4 }: { count?: number }) {
     <div
       className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"
       role="status"
-      aria-label="Loading"
+      aria-label={t("common.loadingLabel")}
     >
       {Array.from({ length: count }).map((_, i) => (
         <div key={i} className="card">
@@ -77,7 +78,7 @@ export function SkeletonCards({ count = 4 }: { count?: number }) {
 }
 
 export function ErrorNote({ error }: { error: unknown }) {
-  const msg = error instanceof Error ? error.message : "Something went wrong";
+  const msg = error instanceof Error ? error.message : t("common.somethingWrong");
   return <div className="rounded-lg border border-crit-line bg-crit-soft px-3 py-2 text-sm text-crit">{msg}</div>;
 }
 
@@ -135,7 +136,7 @@ export function Modal({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close"
+            aria-label={t("common.close")}
             className="-m-1.5 grid h-8 w-8 place-items-center rounded-lg text-slate-400 transition-colors hover:bg-tint hover:text-ink"
           >
             <Icon name="close" size={18} />

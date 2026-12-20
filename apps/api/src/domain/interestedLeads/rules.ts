@@ -24,13 +24,14 @@ export function isValidTimezone(tz: string): boolean {
  * analysing     waiting for the AI to read the transcript
  * new           waits for a person to click "Send template" (Review first and Shadow)
  * needs_review  no consent evidence, the analysis failed, or the analysis could not tell — a person decides
+ * scheduled     a person picked a time (0063): the worker sends it then, through every check of a person's send
  * sending       handed to the WhatsApp queue
  * sent          WhatsApp accepted it (the result column follows delivered / read / replied / opted out)
  * failed        the send failed (a person may try once more)
  * not_interested  the analysis says the customer was not interested (shown only under "All")
  * dismissed     a person closed it without sending
  */
-export const LEAD_STATUSES = ["analysing", "new", "needs_review", "sending", "sent", "failed", "not_interested", "dismissed"] as const;
+export const LEAD_STATUSES = ["analysing", "new", "needs_review", "scheduled", "sending", "sent", "failed", "not_interested", "dismissed"] as const;
 export type LeadStatus = (typeof LEAD_STATUSES)[number];
 
 export const RESULTS = ["queued", "sent", "delivered", "read", "replied", "failed", "opted_out"] as const;
@@ -299,6 +300,7 @@ export type GateCode =
   | "no_industry"
   | "industry_auto_off"
   | "industry_conflict"
+  | "industry_unconfirmed" // 0063: Manual Check
   | "stop_requested"
   | "wrong_lead"
   | "listing_ambiguous"

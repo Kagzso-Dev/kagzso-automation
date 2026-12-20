@@ -1,11 +1,14 @@
-// WhatsApp follow-ups → Leads, Needs review, All and Deleted: search, filters, the list, "Delete selected" and every
-// action on a lead. GET /leads pages and searches on the server; it has no filter for the industry, the status or the
+// WhatsApp follow-ups → Leads, Needs review, All and Deleted: search, filters, the list, the actions for the selected leads
+// (send, schedule, cancel a schedule, delete) and every action on a lead. GET /leads pages and searches on the server; it has no filter for the industry, the status or the
 // call date, so with one of those on, the newest leads (FILTER_MAX) are read and filtered here.
 
-import { ChevronLeft, ChevronRight, ListFilter, Trash2 } from "lucide-react";
+import { CalendarClock, CalendarX, ChevronLeft, ChevronRight, ListFilter, Send, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { t } from "../../i18n";
+import { formatCount } from "../../i18n/format";
 import { api } from "../../lib/api";
+import { BULK_SEND_MAX, CALL_FOLLOWUPS_API, type BulkSendResult } from "../../lib/callFollowups";
 import { BULK_DELETE_MAX, INTERESTED_LEADS_API, INTERESTED_LEADS_KEY, type InterestedLeadsConfig, type Lead, type RestoreResult } from "../../lib/interestedLeads";
 import { useRecordingStatuses } from "../CallRecording";
 import { useConfirm } from "../confirm";
@@ -14,9 +17,11 @@ import { ApproveModal, FlagModal, SendModal } from "../interestedLeads/LeadDialo
 import { RemoveOptOutModal } from "../interestedLeads/RemoveOptOutModal";
 import { useToast } from "../toast";
 import { ErrorNote } from "../ui";
+import { BulkSendModal, type BulkRow } from "./BulkSend";
+import { useRefreshFollowUps } from "./industry";
 import { LeadDrawer } from "./LeadDrawer";
-import { ALL, applyFilters, DATE_FILTERS, filterCount, NO_FILTERS, statusFiltersFor, who, type Filters, type LeadListTab } from "./leads";
-import { LeadCards, LeadsTable, ListSkeleton, useDesktop, type LeadActions } from "./LeadsList";
+import { ALL, applyFilters, canSend, dateFilters, filterCount, followUpStatus, NO_FILTERS, statusFiltersFor, who, type Filters, type LeadListTab } from "./leads";
+import { LeadCards, LeadsTable, ListSkeleton, templateOf, useDesktop, type LeadActions } from "./LeadsList";
 import { Empty } from "./parts";
 import { ListSearch, useSearchTerm } from "../ListSearch";
 
@@ -39,6 +44,13 @@ async function fetchNewest(q: { tab: LeadListTab; language: string; search?: str
   return { total: first.total, items: [first, ...rest].flatMap((p) => p.items) };
 }
 
+/** Why a picked lead can't go out with the others (the API has the last word); null = it goes. */
+function bulkProblem(l: Lead, c: InterestedLeadsConfig): string | null {
+  if (l.manualCheck && ["new", "needs_review", "failed"].includes(l.status)) return t("followups.manualCheck");
+  if (!canSend(l, c)) return ["new", "needs_review", "failed"].includes(l.status) ? t("consent.none") : t("followups.bulk.notOpen", { status: followUpStatus(l) });
+  return l.consent.lines.length ? null : t("followups.bulk.needsConsent");
+}
+
 type Dialog = { kind: "send" | "approve" | "opt-out" | "wrong-lead" | "unlist" | "delete"; lead: Lead };
 
 export function LeadsTab({ tab, config, language, industries }: { tab: LeadListTab; config: InterestedLeadsConfig; language: string; industries: string[] }) {
@@ -55,7 +67,7 @@ export function LeadsTab({ tab, config, language, industries }: { tab: LeadListT
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [openLead, setOpenLead] = useState<Lead | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
-  const [bulk, setBulk] = useState(false);
+  const [bulk, setBulk] = useState<"send" | "schedule" | "delete" | null>(null);
   const [selected, setSelected] = useState<Map<string, Lead>>(new Map()); // kept across pages and searches
   const [restoreWarning, setRestoreWarning] = useState<string | null>(null);
 
@@ -90,16 +102,23 @@ export function LeadsTab({ tab, config, language, industries }: { tab: LeadListT
   const recorded = new Set(Object.keys(recordings).filter((id) => recordings[id] === "completed"));
 
   const settled = () => void qc.invalidateQueries({ queryKey: INTERESTED_LEADS_KEY });
+  const refreshAll = useRefreshFollowUps();
+  const cancelSchedule = useMutation({
+    mutationFn: (ids: string[]) => api<{ cancelled: number }>(`${CALL_FOLLOWUPS_API}/cancel-schedule`, { method: "POST", json: { ids }, notify: false }),
+    onSuccess: (r) => (r.cancelled ? toast.success(t("followups.bulk.cancelled", { count: r.cancelled })) : toast.error(t("followups.bulk.noneScheduled"))),
+    onError: (err) => toast.fromError(err),
+    onSettled: refreshAll,
+  });
   const dismiss = useMutation({
     mutationFn: (id: string) => api(`${INTERESTED_LEADS_API}/leads/${id}/dismiss`, { method: "POST", notify: false }),
-    onSuccess: () => toast.success("Dismissed"),
+    onSuccess: () => toast.success(t("status.dismissed")),
     onError: (err) => toast.fromError(err),
     onSettled: settled,
   });
   const restore = useMutation({
     mutationFn: (id: string) => api<RestoreResult>(`${INTERESTED_LEADS_API}/leads/${id}/restore`, { method: "POST", notify: false }),
     onSuccess: (r) => {
-      toast.success(`${r.lead.customerName ?? "The lead"} restored`);
+      toast.success(t("leads.restored", { name: r.lead.customerName ?? t("leads.theLead") }));
       setRestoreWarning(r.warning);
     },
     onError: (err) => toast.fromError(err),
@@ -120,16 +139,26 @@ export function LeadsTab({ tab, config, language, industries }: { tab: LeadListT
     unlist: (l) => show("unlist", l),
     remove: (l) => show("delete", l),
     dismiss: async (l) => {
-      if (await confirm({ title: `Dismiss ${who(l)}?`, body: "Nothing is sent. The lead stays under All.", confirmText: "Dismiss" })) dismiss.mutate(l.id);
+      if (await confirm({ title: t("leads.dismissTitle", { name: who(l) }), body: t("leads.dismissBody"), confirmText: t("common.dismiss") })) dismiss.mutate(l.id);
     },
     restore: (l) => {
       setOpenLead(null);
       restore.mutate(l.id);
     },
     restoring: restore.isPending,
+    cancelSchedule: (l) => cancelSchedule.mutate([l.id]),
   };
 
-  const full = selected.size >= BULK_DELETE_MAX;
+  // The picked leads as the list last read them (an industry picked since then has another template).
+  const picked = [...selected.values()].map((l) => rows.find((r) => r.id === l.id) ?? l);
+  const bulkRows: BulkRow[] = picked.map((l) => ({ id: l.id, name: who(l), template: templateOf(l), problem: bulkProblem(l, config) }));
+  const deselect = (ids: string[]) =>
+    setSelected((m) => {
+      const next = new Map(m);
+      for (const id of ids) next.delete(id);
+      return next;
+    });
+  const full = selected.size >= BULK_SEND_MAX;
   const canSelect = config.canEdit && tab !== "deleted";
   const selection = canSelect
     ? {
@@ -140,7 +169,7 @@ export function LeadsTab({ tab, config, language, industries }: { tab: LeadListT
             const next = new Map(m);
             for (const l of leads) {
               if (!on) next.delete(l.id);
-              else if (next.size < BULK_DELETE_MAX) next.set(l.id, l);
+              else if (next.size < BULK_SEND_MAX) next.set(l.id, l);
             }
             return next;
           }),
@@ -167,27 +196,38 @@ export function LeadsTab({ tab, config, language, industries }: { tab: LeadListT
         <div role="alert" className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-warn-bright/40 bg-warn-soft px-4 py-2.5 text-sm text-warn" data-testid="il-restore-warning">
           <span>{restoreWarning}</span>
           <button type="button" className="fu-btn fu-btn-sm" onClick={() => setRestoreWarning(null)}>
-            Close
+            {t("common.close")}
           </button>
         </div>
       ) : null}
       {canSelect && selected.size ? (
         // Pinned to the bottom of the screen, so ticking a row never moves the list.
-        <div className="fixed inset-x-4 bottom-4 z-30 mx-auto flex w-fit max-w-full flex-wrap items-center gap-2 rounded-xl border border-line bg-surface px-4 py-2.5 shadow-pop" role="group" aria-label="Actions for the selected leads" data-testid="il-selection-bar">
+        <div className="fixed inset-x-4 bottom-4 z-30 mx-auto flex w-fit max-w-full flex-wrap items-center gap-2 rounded-xl border border-line bg-surface px-4 py-2.5 shadow-pop" role="group" aria-label={t("leads.selectedActions")} data-testid="il-selection-bar">
           <span className="mr-2 text-sm font-semibold text-ink">
-            {selected.size} selected{full ? ` (at most ${BULK_DELETE_MAX} at a time)` : ""}
+            {full ? t("leads.selectedFull", { selected: selected.size, max: BULK_SEND_MAX }) : t("leads.selected", { selected: selected.size })}
           </span>
-          <button type="button" className="fu-btn fu-btn-danger" onClick={() => setBulk(true)}>
-            <Trash2 size={15} aria-hidden="true" /> Delete selected
+          <button type="button" className="fu-btn fu-btn-primary" disabled={config.mode === "off"} onClick={() => setBulk("send")}>
+            <Send size={15} aria-hidden="true" /> {t("followups.bulk.send")}
+          </button>
+          <button type="button" className="fu-btn" disabled={config.mode === "off"} onClick={() => setBulk("schedule")}>
+            <CalendarClock size={15} aria-hidden="true" /> {t("followups.bulk.schedule")}
+          </button>
+          {picked.some((l) => l.status === "scheduled") ? (
+            <button type="button" className="fu-btn" disabled={cancelSchedule.isPending} onClick={() => cancelSchedule.mutate(picked.filter((l) => l.status === "scheduled").map((l) => l.id))}>
+              <CalendarX size={15} aria-hidden="true" /> {t("followups.bulk.cancel")}
+            </button>
+          ) : null}
+          <button type="button" className="fu-btn fu-btn-danger" disabled={selected.size > BULK_DELETE_MAX} title={selected.size > BULK_DELETE_MAX ? t("followups.bulk.deleteMax", { max: BULK_DELETE_MAX }) : undefined} onClick={() => setBulk("delete")}>
+            <Trash2 size={15} aria-hidden="true" /> {t("leads.deleteSelected")}
           </button>
           <button type="button" className="fu-btn !border-transparent" onClick={() => setSelected(new Map())}>
-            Clear selection
+            {t("leads.clearSelection")}
           </button>
         </div>
       ) : null}
       {filtering && q.data && q.data.total > FILTER_MAX ? (
         <p className="mb-3 text-xs text-slate-550">
-          These filters look through the newest {FILTER_MAX} of {q.data.total} leads.
+          {t("filter.limited", { newest: FILTER_MAX, total: formatCount(q.data.total) })}
         </p>
       ) : null}
 
@@ -205,14 +245,14 @@ export function LeadsTab({ tab, config, language, industries }: { tab: LeadListT
       ) : search || filtering ? (
         <Empty
           kind="search"
-          title="No results"
+          title={t("common.noResults")}
           action={
             <button type="button" className="fu-btn" onClick={clear}>
-              {search && !filtering ? "Clear search" : "Clear search and filters"}
+              {search && !filtering ? t("common.clearSearch") : t("filter.clearAll")}
             </button>
           }
         >
-          {search ? `Nothing matches “${search}”${filtering ? " with these filters" : ""}.` : "No lead here fits these filters."}
+          {!search ? t("filter.noneForFilters") : filtering ? t("filter.noneForSearchAndFilters", { term: search }) : t("filter.noneForSearch", { term: search })}
         </Empty>
       ) : (
         <NoLeads tab={tab} />
@@ -226,17 +266,16 @@ export function LeadsTab({ tab, config, language, industries }: { tab: LeadListT
       ) : null}
       {dialogLead && dialog.kind === "unlist" ? <RemoveOptOutModal lead={dialogLead} onClose={closeDialog} /> : null}
       {dialogLead && dialog.kind === "delete" ? <DeleteLeadModal lead={dialogLead} onClose={closeDialog} /> : null}
-      {bulk ? (
-        <BulkDeleteModal
-          leads={[...selected.values()]}
-          onClose={() => setBulk(false)}
-          onDone={(ids) =>
-            setSelected((m) => {
-              const next = new Map(m);
-              for (const id of ids) next.delete(id);
-              return next;
-            })
-          }
+      {bulk === "delete" ? <BulkDeleteModal leads={[...selected.values()]} onClose={() => setBulk(null)} onDone={deselect} /> : null}
+      {bulk === "send" || bulk === "schedule" ? (
+        <BulkSendModal
+          channel="whatsapp"
+          rows={bulkRows}
+          schedule={bulk === "schedule"}
+          hours={config.sendingHours}
+          submit={(ids, scheduledAt) => api<BulkSendResult>(`${CALL_FOLLOWUPS_API}/bulk-send`, { method: "POST", json: { items: ids.map((leadId) => ({ leadId })), ...(scheduledAt ? { scheduledAt } : {}) }, notify: false })}
+          onDone={deselect}
+          onClose={() => setBulk(null)}
         />
       ) : null}
     </div>
@@ -262,26 +301,26 @@ function Toolbar({
   const used = filterCount(f);
   const options = f.field === "all" || industries.includes(f.field) ? industries : [f.field, ...industries];
   return (
-    <div className="mb-4 flex flex-wrap items-center gap-2" role="group" aria-label="Find leads">
+    <div className="mb-4 flex flex-wrap items-center gap-2" role="group" aria-label={t("filter.group")}>
       <button type="button" className="fu-btn sm:!hidden" aria-expanded={open} aria-controls="fu-filters" onClick={() => setOpen(!open)}>
-        <ListFilter size={16} aria-hidden="true" /> Filters{used ? ` (${used})` : ""}
+        <ListFilter size={16} aria-hidden="true" /> {used ? t("filter.buttonUsed", { used }) : t("filter.button")}
       </button>
       <div id="fu-filters" className={`${open ? "grid" : "hidden"} w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap`}>
-        <select className="fu-field sm:w-[160px]" aria-label="Filter by business type" value={f.field} onChange={(e) => onChange({ field: e.target.value })}>
-          <option value="all">Any business</option>
+        <select className="fu-field sm:w-[160px]" aria-label={t("filter.business")} value={f.field} onChange={(e) => onChange({ field: e.target.value })}>
+          <option value="all">{t("filter.anyBusiness")}</option>
           {options.map((b) => (
             <option key={b}>{b}</option>
           ))}
         </select>
-        <select className="fu-field sm:w-[140px]" aria-label="Filter by status" value={f.status} onChange={(e) => onChange({ status: e.target.value as Filters["status"] })}>
+        <select className="fu-field sm:w-[140px]" aria-label={t("filter.statusLabel")} value={f.status} onChange={(e) => onChange({ status: e.target.value as Filters["status"] })}>
           {statusFiltersFor(tab).map((s) => (
             <option key={s.value} value={s.value}>
               {s.label}
             </option>
           ))}
         </select>
-        <select className="fu-field sm:w-[136px]" aria-label="Filter by call date" value={f.date} onChange={(e) => onChange({ date: e.target.value as Filters["date"] })}>
-          {DATE_FILTERS.map((d) => (
+        <select className="fu-field sm:w-[136px]" aria-label={t("filter.dateLabel")} value={f.date} onChange={(e) => onChange({ date: e.target.value as Filters["date"] })}>
+          {dateFilters().map((d) => (
             <option key={d.value} value={d.value}>
               {d.label}
             </option>
@@ -289,12 +328,12 @@ function Toolbar({
         </select>
         {f.date === "custom" ? (
           <>
-            <input type="date" className="fu-field" aria-label="From date" max={f.to || undefined} value={f.from} onChange={(e) => onChange({ from: e.target.value })} />
-            <input type="date" className="fu-field" aria-label="To date" min={f.from || undefined} value={f.to} onChange={(e) => onChange({ to: e.target.value })} />
+            <input type="date" className="fu-field" aria-label={t("filter.from")} max={f.to || undefined} value={f.from} onChange={(e) => onChange({ from: e.target.value })} />
+            <input type="date" className="fu-field" aria-label={t("filter.to")} min={f.from || undefined} value={f.to} onChange={(e) => onChange({ to: e.target.value })} />
           </>
         ) : null}
       </div>
-      <ListSearch value={search} onChange={onSearch} label="Search leads" placeholder="Search name, business or phone" inputClassName="fu-field w-full" />
+      <ListSearch value={search} onChange={onSearch} label={t("filter.search")} placeholder={t("search.placeholder")} inputClassName="fu-field w-full" />
     </div>
   );
 }
@@ -302,30 +341,30 @@ function Toolbar({
 function NoLeads({ tab }: { tab: LeadListTab }) {
   if (tab === "needs_review")
     return (
-      <Empty kind="done" title="Nothing needs review">
-        Leads without consent evidence, and failed analyses, show up here with the reason.
+      <Empty kind="done" title={t("empty.review")}>
+        {t("empty.reviewBody")}
       </Empty>
     );
   if (tab === "deleted")
     return (
-      <Empty kind="done" title="No deleted leads">
-        Leads an admin deletes show up here and can be restored.
+      <Empty kind="done" title={t("empty.deleted")}>
+        {t("empty.deletedBody")}
       </Empty>
     );
   return (
-    <Empty kind="leads" title="No interested leads yet">
-      Interested customers from AI calls show up here a few minutes after the call ends.
+    <Empty kind="leads" title={t("empty.leads")}>
+      {t("empty.leadsBody")}
     </Empty>
   );
 }
 
-function Pagination({ page, pages, pageSize, total, onPage, onPageSize }: { page: number; pages: number; pageSize: number; total: number; onPage: (p: number) => void; onPageSize: (n: number) => void }) {
+export function Pagination({ page, pages, pageSize, total, onPage, onPageSize }: { page: number; pages: number; pageSize: number; total: number; onPage: (p: number) => void; onPageSize: (n: number) => void }) {
   return (
-    <nav aria-label="Pages" className="mt-4 flex flex-wrap items-center justify-between gap-3 text-[13px] text-slate-550">
-      <span role="status">{total} total</span>
+    <nav aria-label={t("leads.pages")} className="mt-4 flex flex-wrap items-center justify-between gap-3 text-[13px] text-slate-550">
+      <span role="status">{t("leads.total", { total: formatCount(total) })}</span>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <label className="flex items-center gap-2">
-          Rows per page
+          {t("leads.rowsPerPage")}
           <select className="fu-field fu-field-sm" value={pageSize} onChange={(e) => onPageSize(Number(e.target.value))}>
             {[10, 25, 50, 100].map((n) => (
               <option key={n}>{n}</option>
@@ -333,13 +372,13 @@ function Pagination({ page, pages, pageSize, total, onPage, onPageSize }: { page
           </select>
         </label>
         <div className="flex items-center gap-1">
-          <button type="button" className="fu-icon-btn disabled:pointer-events-none disabled:opacity-40" aria-label="Previous page" disabled={page <= 1} onClick={() => onPage(page - 1)}>
+          <button type="button" className="fu-icon-btn disabled:pointer-events-none disabled:opacity-40" aria-label={t("leads.previousPage")} disabled={page <= 1} onClick={() => onPage(page - 1)}>
             <ChevronLeft size={18} aria-hidden="true" />
           </button>
           <span className="tabular-nums text-ink">
-            Page {page} of {pages}
+            {t("leads.pageOf", { page, pages })}
           </span>
-          <button type="button" className="fu-icon-btn disabled:pointer-events-none disabled:opacity-40" aria-label="Next page" disabled={page >= pages} onClick={() => onPage(page + 1)}>
+          <button type="button" className="fu-icon-btn disabled:pointer-events-none disabled:opacity-40" aria-label={t("leads.nextPage")} disabled={page >= pages} onClick={() => onPage(page + 1)}>
             <ChevronRight size={18} aria-hidden="true" />
           </button>
         </div>
