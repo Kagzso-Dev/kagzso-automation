@@ -884,7 +884,7 @@ describe("Shadow predicts Full auto (same function, 0.85 floor, extended rules)"
   it("the same three calls: the same verdicts", async () => {
     const shadow = await run("shadow");
     const auto = await run("full_auto");
-    expect(shadow).toEqual({ "+919876500001": "send", "+919876500002": "review:low_confidence", "+919876500003": "review:field_not_allowed" });
+    expect(shadow).toEqual({ "+919876500001": "send", "+919876500002": "review:low_confidence", "+919876500003": "review:no_industry" });
     // No industry: Full auto never picks it (matching left it in Needs review) — the same outcome: a person decides.
     expect(auto).toEqual({ "+919876500001": "send", "+919876500002": "review:low_confidence", "+919876500003": "never picked (Needs review)" });
     const isSend = (o: Record<string, string>) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v === "send"]));

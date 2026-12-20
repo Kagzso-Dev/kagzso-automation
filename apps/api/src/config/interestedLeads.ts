@@ -175,5 +175,7 @@ export const SNIPPET_MAX = 300;
 /** Consent evidence: at most this many transcript lines are kept, each cut to EVIDENCE_LINE_MAX characters. */
 export const EVIDENCE_MAX_LINES = 6;
 export const EVIDENCE_LINE_MAX = 300;
+/** The reason of a lead whose "do not contact me" the AI heard but could not quote (engine.ts): never anything automatic. */
+export const STOP_HEARD_REASON = "The AI heard a request not to be contacted";
 /** Meta's messaging limit is read at most this often (one GET, cached). */
 export const MESSAGING_LIMIT_CACHE_MS = 10 * 60_000;

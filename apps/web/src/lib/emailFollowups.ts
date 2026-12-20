@@ -23,6 +23,8 @@ export interface EmailState {
   addressTyped: boolean;
   templateName: string | null;
   generic: boolean;
+  /** 0065: automatic email used the default message (or waits to), and why. */
+  defaultUsed?: "missing" | "unclear" | null;
   sentVia: "manual" | "auto" | null;
   scheduledAt: string | null;
   scheduledByEmail: string | null;
@@ -53,6 +55,9 @@ export interface EmailConfig {
 /** GET /leads/:id/preview. `blocks` stop everybody; `warnings` only keep it from being sent automatically. */
 export interface EmailPreview {
   email: string | null;
+  /** The one shown, and every approved one a person may choose (absent on an older API). */
+  templateId?: string | null;
+  templates?: { id: string; name: string; generic: boolean }[];
   templateName: string | null;
   generic: boolean;
   subject: string | null;

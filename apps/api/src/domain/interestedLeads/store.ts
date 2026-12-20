@@ -593,7 +593,7 @@ export function leadView(
   templates: Map<string, TemplateLite>,
   mapped: string | null = null,
   suppressed: string | null = null,
-  extra: { businessName?: string | null; sentBy?: string | null; sentByAt?: Date | null; copyName?: string | null; marks?: LeadMarks; runTotal?: number | null; industryName?: string | null } = {},
+  extra: { businessName?: string | null; sentBy?: string | null; sentByAt?: Date | null; copyName?: string | null; defaultUsed?: string | null; marks?: LeadMarks; runTotal?: number | null; industryName?: string | null } = {},
 ) {
   return {
     id: l.id,
@@ -660,6 +660,7 @@ export function leadView(
     suggestedListingIds: Array.isArray(l.suggestedListingIds) ? (l.suggestedListingIds as unknown[]).filter((x): x is string => typeof x === "string") : [],
     copyId: l.copyId,
     copyName: extra.copyName ?? null,
+    defaultUsed: extra.defaultUsed ?? null, // 0065: missing | unclear: Full auto used the default message
     listingId: l.listingId,
     sentBy: extra.sentBy ?? null,
     sentByAt: extra.sentByAt ?? null,
@@ -756,6 +757,9 @@ export async function listLeads(q: { tab: LeadTab; search?: string; language?: s
   const copyNames = new Map(
     copyIds.length ? (await prisma.followUpTemplateCopy.findMany({ where: { id: { in: copyIds } }, select: { id: true, name: true } })).map((c) => [c.id, c.name]) : [],
   );
+  // 0065: the default message Full auto sent (or tried to send) it with, and why.
+  const autoIds = rows.filter((l) => l.sentVia === "auto").map((l) => l.id);
+  const defaultUsed = new Map(autoIds.length ? (await prisma.interestedLeadAuto.findMany({ where: { leadId: { in: autoIds } }, select: { leadId: true, defaultUsed: true } })).map((a) => [a.leadId, a.defaultUsed]) : []);
   const runTotals = await runTotalsOf(rows);
   const industryNameOf = await industryNamesOf(rows);
   return {
@@ -768,6 +772,7 @@ export async function listLeads(q: { tab: LeadTab; search?: string; language?: s
         sentBy,
         sentByAt: s ? (s.sentAt ?? s.createdAt) : null,
         copyName: (l.copyId && copyNames.get(l.copyId)) || null,
+        defaultUsed: defaultUsed.get(l.id) ?? null,
         marks: marks.get(l.id),
         runTotal: runTotals.get(l.callLogId) ?? null,
         industryName: (l.industryId && industryNameOf.get(l.industryId)) || null,

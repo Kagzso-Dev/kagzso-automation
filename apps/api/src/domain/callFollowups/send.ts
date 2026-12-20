@@ -34,6 +34,7 @@ import {
   type Actor,
 } from "../interestedLeads/store.js";
 import { copyUnusable, copyView, sourcesById, templateCheck } from "./catalog.js";
+import { waDefaultIds } from "./defaults.js";
 import { followUpDeps } from "./deps.js";
 import { isManualCheck } from "./industry.js";
 import { copiesFor, copyLite, listingsFor, suggestedOf } from "./matching.js";
@@ -97,7 +98,7 @@ export interface Evaluation {
 export async function evaluate(
   lead: InterestedLead,
   input: SendInput,
-  o: { s: InterestedLeadSettings; fresh: boolean; actor: Actor | null; now: Date; sentToday: number; dnc?: Set<string>; sendable?: readonly string[] },
+  o: { s: InterestedLeadSettings; fresh: boolean; actor: Actor | null; now: Date; sentToday: number; dnc?: Set<string>; sendable?: readonly string[]; defaultForUnclear?: boolean },
 ): Promise<Evaluation> {
   const copyId = input.copyId || lead.copyId;
   const copy = copyId ? await prisma.followUpTemplateCopy.findUnique({ where: { id: copyId } }) : null;
@@ -170,7 +171,8 @@ export async function evaluate(
   const blocks = followUpBlocks({
     modeOff: modeOf(o.s) === "off",
     notSendable,
-    manualCheck: isManualCheck(lead),
+    // 0065: Full auto sending the default message because the industry is unclear (its option is ON): that is the point.
+    manualCheck: isManualCheck(lead) && !o.defaultForUnclear,
     consentProblem,
     suppressed,
     copyName: copy?.name ?? null,
@@ -218,11 +220,14 @@ export async function sendOptions(leadId: string) {
   const suggested = suggestedOf(lead).filter((id) => listings.some((l) => l.id === id && l.active));
   const listingId = suggested[0] ?? null;
   const lites = copies.map((c) => copyLite(c.row, c.unusable));
+  const defaultId = waDefaultIds(await getSettings())[lead.language];
   const current = lead.copyId ? copies.find((c) => c.row.id === lead.copyId) : undefined;
   const pre =
-    current && !current.unusable && current.row.approvalStatus !== "not_approved"
+    // The lead's own pick, unless it is only a Generic one that was never sent: then the industry's own (it may have been
+    // approved since), else the default message (0065).
+    current && !current.unusable && current.row.approvalStatus !== "not_approved" && (current.row.kind !== "company" || lead.sendAttempts > 0)
       ? current.row.id
-      : (pickCopyOrGeneric(lites, { industryId: lead.industryId, clientId: lead.clientId, listingId, language: lead.language })?.id ?? null);
+      : (pickCopyOrGeneric(lites, { industryId: lead.industryId, clientId: lead.clientId, listingId, language: lead.language }, defaultId)?.id ?? null);
   const [industry, client] = await Promise.all([
     lead.industryId ? prisma.followUpIndustry.findUnique({ where: { id: lead.industryId }, select: { id: true, name: true } }) : null,
     lead.clientId ? prisma.followUpClient.findUnique({ where: { id: lead.clientId }, select: { id: true, name: true } }) : null,
@@ -246,7 +251,7 @@ export async function sendOptions(leadId: string) {
     listingId,
     // 0063: the industry dropdown (picking one loads its template), the verdict on this call and both comments.
     industryOptions: await industryOptions(lead.language, lites),
-    genericCopyId: pickCopy(lites, { industryId: null, clientId: null, listingId: null, language: lead.language })?.id ?? null,
+    genericCopyId: pickCopyOrGeneric(lites, { industryId: null, clientId: null, listingId: null, language: lead.language }, defaultId)?.id ?? null,
     industryConfirmed: lead.industryConfirmed,
     industryConfirmedByEmail: lead.industryConfirmedByEmail,
     aiComment: lead.aiComment,

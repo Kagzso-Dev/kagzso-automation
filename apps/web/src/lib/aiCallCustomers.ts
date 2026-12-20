@@ -129,6 +129,8 @@ export interface TimelineItem {
   stage: AiCallStage | null;
   detail: string | null;
   actor: string | null;
+  /** 0065: an automatic message that was the default one, and why. */
+  defaultUsed?: "missing" | "unclear" | null;
 }
 
 export interface AiCallCustomerDetail {

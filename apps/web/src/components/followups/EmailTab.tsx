@@ -15,6 +15,7 @@ import { ListSearch, useSearchTerm } from "../ListSearch";
 import { useToast } from "../toast";
 import { ErrorNote } from "../ui";
 import { BulkSendModal, type BulkRow } from "./BulkSend";
+import { withDefault } from "./DefaultMessage";
 import { EmailSendModal } from "./EmailSendModal";
 import { Comments, IndustrySelect, RunNumbers, useRefreshFollowUps } from "./industry";
 import { LeadDrawer } from "./LeadDrawer";
@@ -49,7 +50,7 @@ function resultText(e: EmailState): string | null {
 }
 const noteOf = (e: EmailState) =>
   e.status === "scheduled" && e.scheduledAt ? t("followups.scheduledFor", { when: fmtWhen(e.scheduledAt), name: e.scheduledByEmail ?? t("common.anAdmin") }) : e.reason;
-const templateText = (e: EmailState) => (!e.templateName ? "—" : e.generic ? t("emailFollowups.preview.generic", { name: e.templateName }) : e.templateName);
+const templateText = (e: EmailState) => (e.defaultUsed ? withDefault(e.templateName, e.defaultUsed)! : !e.templateName ? "—" : e.generic ? t("emailFollowups.preview.generic", { name: e.templateName }) : e.templateName);
 const sender = (e: EmailState) => (e.sentVia === "auto" ? t("emailFollowups.automatic") : e.sentByEmail);
 
 /* ================================================================== the tab */

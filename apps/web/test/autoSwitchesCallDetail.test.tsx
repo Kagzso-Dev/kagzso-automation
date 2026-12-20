@@ -1,0 +1,250 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
+import { ConfirmProvider } from "../src/components/confirm";
+import { ToastProvider } from "../src/components/toast";
+import { Switch } from "../src/components/Switch";
+import { AiCallLanguageProvider } from "../src/lib/aiCallLanguage";
+import { AiCallCustomersPanel } from "../src/components/AiCallCustomersPanel";
+import type { AiCallsConfig } from "../src/lib/aiCalls";
+import { showLanguage } from "../src/i18n";
+
+// Call detail → "Auto WhatsApp" and "Auto Email" next to "Add follow-up": the channel's own settings (the ones of the
+// follow-ups pages), not the customer's. State, colours, ON (asks first, with the test mode warning), OFF, admins only,
+// the Timeline's automatic entries, and the texts in every language. lib/api is mocked: nothing reaches the API.
+
+const s = vi.hoisted(() => ({
+  role: "ADMIN" as "ADMIN" | "EDITOR",
+  wa: {} as Record<string, unknown>,
+  email: {} as Record<string, unknown>,
+  shadowReady: true,
+  dnc: false,
+  timeline: [] as unknown[],
+  writes: [] as { path: string; json?: unknown }[],
+}));
+
+vi.mock("../src/lib/auth", () => ({ useAuth: () => ({ user: { role: s.role, email: "a@example.com" }, loading: false, logout: () => undefined }) }));
+
+const AI_CONFIG: AiCallsConfig = {
+  enabled: true, configured: true, canStart: true, maxPerRun: 10, minGapSec: 10, defaultGapSec: 30, defaultCountryCode: "91",
+  flowEditor: false, testCallNumbers: [], languages: [{ code: "en", name: "English", configured: true, enabled: true }],
+};
+const HOURS = { startTime: "09:00", endTime: "21:00", timezone: "Asia/Kolkata" };
+const customer = () => ({
+  id: "c-1", customerName: "Asha", gender: "female", phone: "+919876543210", businessName: null, followUpDetail: null, email: null,
+  whatsappOptIn: true, stage: "INTERESTED", needsReview: true, doNotCall: s.dnc, doNotCallSetIn: null, language: "en", archivedAt: null,
+  archiveReason: null, deletedAt: null, createdAt: "2026-12-01T10:00:00Z", lastInsight: null,
+});
+
+vi.mock("../src/lib/api", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../src/lib/api")>();
+  return {
+    ...real,
+    api: vi.fn(async (path: string, opts: { method?: string; json?: any } = {}) => {
+      if ((opts.method ?? "GET") !== "GET") {
+        s.writes.push({ path, json: opts.json });
+        // The one shared setting: every page reads it back from here.
+        if (path === "/api/interested-leads/mode") Object.assign(s.wa, { mode: opts.json.mode, effectiveMode: opts.json.mode });
+        if (path === "/api/email-followups/auto") s.email.autoEnabled = opts.json.enabled;
+        return {};
+      }
+      if (path === "/api/interested-leads/config") return { canEdit: s.role === "ADMIN", languages: [], ...s.wa };
+      if (path === "/api/interested-leads/settings")
+        return { ...s.wa, ...HOURS, testAllowlist: ["919800000001"], autoDailyCap: 20, shadow: { ready: s.shadowReady, days: 2, needDays: 7, decisions: 11, needDecisions: 50 } };
+      if (path === "/api/email-followups/config") return { canEdit: s.role === "ADMIN", dailyCap: 20, sentToday: 0, testAllowlist: ["t@example.com"], sendingHours: HOURS, genericLanguages: [], reading: true, ...s.email };
+      if (path === "/api/ai-call-customers/c-1") return { customer: customer(), noAnswerMax: 0, calls: [], followups: [], timeline: s.timeline };
+      if (path.startsWith("/api/ai-call-customers?")) return { items: [customer()], total: 1, page: 1, pageSize: 25, noAnswerMax: 0 };
+      if (path === "/api/ai-calls/config") return AI_CONFIG;
+      return { items: [] };
+    }),
+  };
+});
+
+async function open() {
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <ToastProvider>
+        <ConfirmProvider>
+          <MemoryRouter>
+            <AiCallLanguageProvider language="en">
+              <AiCallCustomersPanel config={AI_CONFIG} />
+            </AiCallLanguageProvider>
+          </MemoryRouter>
+        </ConfirmProvider>
+      </ToastProvider>
+    </QueryClientProvider>,
+  );
+  fireEvent.click(await screen.findByText("Asha"));
+  await screen.findByText("Call detail — Asha");
+}
+const box = (c: "whatsapp" | "email") => screen.findByTestId(`auto-${c}`);
+const toggle = async (c: "whatsapp" | "email") => within(await box(c)).getByRole("switch") as HTMLButtonElement;
+
+beforeEach(() => {
+  Object.assign(s, {
+    role: "ADMIN", shadowReady: true, dnc: false, timeline: [], writes: [],
+    wa: { mode: "review_first", effectiveMode: "review_first", fullAutoAvailable: true, testMode: true, autoIndustries: 1, paused: false, sendingHours: HOURS },
+    email: { autoEnabled: false, testMode: true, industriesOn: 1 },
+  });
+});
+afterEach(async () => {
+  cleanup();
+  await showLanguage("en");
+});
+
+describe("Auto WhatsApp and Auto Email in the Call detail", () => {
+  it("both OFF: gray, with the state and the test mode beside each, next to Add follow-up, for all customers", async () => {
+    await open();
+    const [wa, email] = [await toggle("whatsapp"), await toggle("email")];
+    for (const b of [wa, email]) {
+      expect(b.getAttribute("aria-checked")).toBe("false");
+      expect(b.className).toContain("bg-gray-300");
+      expect(b.className).not.toMatch(/green|red|gradient/);
+    }
+    expect((await box("whatsapp")).textContent).toBe("Auto WhatsApp: OFFTest mode ON: only test contacts");
+    expect((await box("email")).textContent).toBe("Auto Email: OFFTest mode ON: only test contacts");
+    const group = screen.getByRole("group", { name: "Automatic messages" });
+    expect(group.textContent).toContain("Applies to all customers");
+    expect(group.previousElementSibling?.textContent).toBe("Add follow-up");
+    expect(screen.getByText(/“Add follow-up” only: it is not sent until approved/)).toBeTruthy();
+    expect(screen.queryByText(/^Nothing is sent until approved/)).toBeNull();
+  });
+
+  it("both ON: light green and light red with a white knob; test mode off is said", async () => {
+    Object.assign(s.wa, { mode: "full_auto", effectiveMode: "full_auto", testMode: false });
+    Object.assign(s.email, { autoEnabled: true, testMode: false });
+    await open();
+    const [wa, email] = [await toggle("whatsapp"), await toggle("email")];
+    expect([wa, email].map((b) => b.getAttribute("aria-checked"))).toEqual(["true", "true"]);
+    expect(wa.className).toContain("bg-green-300");
+    expect(email.className).toContain("bg-red-300");
+    for (const b of [wa, email]) expect(b.firstElementChild!.className).toContain("bg-white");
+    expect((await box("whatsapp")).textContent).toBe("Auto WhatsApp: ONTest mode OFF: real customers");
+    expect((await box("email")).textContent).toBe("Auto Email: ONTest mode OFF: real customers");
+  });
+
+  it("WhatsApp ON but paused says Paused; OFF never does", async () => {
+    Object.assign(s.wa, { mode: "full_auto", effectiveMode: "full_auto", paused: true });
+    await open();
+    expect((await box("whatsapp")).textContent).toContain("ON · Paused");
+    cleanup();
+    Object.assign(s.wa, { mode: "review_first", effectiveMode: "review_first" });
+    await open();
+    expect((await box("whatsapp")).textContent).not.toContain("Paused");
+  });
+
+  it("WhatsApp ON asks first, warns about the test mode, then saves the shared setting; OFF needs no question", async () => {
+    s.shadowReady = false;
+    await open();
+    fireEvent.click(await toggle("whatsapp"));
+    const modal = await screen.findByTestId("fu-auto-modal");
+    const warnings = (await within(modal).findAllByRole("alert")).map((a) => a.textContent);
+    expect(warnings).toEqual([expect.stringContaining("The Shadow trial is not finished"), expect.stringContaining("Test mode is ON: only the 1 test contact gets messages.")]);
+    const on = within(modal).getByRole("button", { name: "Turn ON anyway" }) as HTMLButtonElement;
+    expect(on.disabled).toBe(true);
+    expect(s.writes).toEqual([]);
+    fireEvent.click(within(modal).getByRole("checkbox"));
+    fireEvent.click(on);
+    await waitFor(() => expect(s.writes).toEqual([{ path: "/api/interested-leads/mode", json: { mode: "full_auto", confirmRisks: true, overrideShadow: true } }]));
+    await waitFor(async () => expect((await toggle("whatsapp")).getAttribute("aria-checked")).toBe("true"));
+    expect((await toggle("email")).getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(await toggle("whatsapp"));
+    await waitFor(() => expect(s.writes[1]).toEqual({ path: "/api/interested-leads/mode", json: { mode: "review_first" } }));
+  });
+
+  it("Email ON and OFF: its own setting; cancelling the question changes nothing", async () => {
+    await open();
+    fireEvent.click(await toggle("email"));
+    let modal = await screen.findByTestId("fu-auto-modal");
+    expect(within(modal).getByRole("alert").textContent).toContain("Test mode is ON: only the 1 test contact gets messages.");
+    fireEvent.click(within(modal).getByRole("button", { name: "Cancel" }));
+    expect(s.writes).toEqual([]);
+    fireEvent.click(await toggle("email"));
+    modal = await screen.findByTestId("fu-auto-modal");
+    fireEvent.click(within(modal).getByRole("checkbox"));
+    fireEvent.click(within(modal).getByRole("button", { name: "Turn ON" }));
+    await waitFor(() => expect(s.writes).toEqual([{ path: "/api/email-followups/auto", json: { enabled: true, confirmRisks: true } }]));
+    await waitFor(async () => expect((await toggle("email")).getAttribute("aria-checked")).toBe("true"));
+    fireEvent.click(await toggle("email"));
+    await waitFor(() => expect(s.writes[1]).toEqual({ path: "/api/email-followups/auto", json: { enabled: false } }));
+  });
+
+  it("editors see the state but can't change it; without the server flag WhatsApp can't be turned on", async () => {
+    s.role = "EDITOR";
+    await open();
+    for (const c of ["whatsapp", "email"] as const) {
+      expect((await toggle(c)).disabled).toBe(true);
+      expect((await box(c)).title).toBe("Only an admin can change this");
+      fireEvent.click(await toggle(c));
+    }
+    expect(screen.queryByTestId("fu-auto-modal")).toBeNull();
+    expect(s.writes).toEqual([]);
+    cleanup();
+    Object.assign(s, { role: "ADMIN" });
+    s.wa.fullAutoAvailable = false;
+    await open();
+    expect((await toggle("whatsapp")).disabled).toBe(true);
+    expect((await toggle("email")).disabled).toBe(false);
+  });
+
+  it("the Timeline names the automatic results, sent or not, with the template or the reason", async () => {
+    const at = "2026-12-17T10:00:00Z";
+    s.timeline = [
+      { at, type: "auto_whatsapp_sent", stage: null, detail: "Doctor template · delivered", actor: null },
+      { at, type: "auto_email_not_sent", stage: null, detail: "No email address is saved for this customer.", actor: null },
+      { at, type: "auto_whatsapp_queued", stage: null, detail: "Generic template", actor: null },
+    ];
+    await open();
+    const entry = (label: string) => screen.getByText(label).closest("li")!.textContent;
+    expect(entry("WhatsApp sent automatically")).toContain("Doctor template · delivered");
+    expect(entry("Email not sent automatically")).toContain("No email address is saved for this customer.");
+    expect(entry("WhatsApp queued automatically")).toContain("Generic template");
+  });
+
+  it("the Timeline says the default message was used and why, also when it failed, in the reader's language", async () => {
+    const at = "2026-12-17T10:00:00Z";
+    s.timeline = [
+      { at, type: "auto_whatsapp_sent", stage: null, detail: "delivered", actor: null, defaultUsed: "missing" },
+      { at, type: "auto_email_not_sent", stage: null, detail: "The mail server refused it", actor: null, defaultUsed: "unclear" },
+      { at, type: "auto_whatsapp_queued", stage: null, detail: "Doctor template", actor: null, defaultUsed: null },
+    ];
+    await open();
+    const entry = (label: string) => screen.getByText(label).closest("li")!.textContent;
+    expect(entry("WhatsApp sent automatically")).toContain("Default message, industry template missingdelivered");
+    expect(entry("Email not sent automatically")).toContain("Default message, industry unclearThe mail server refused it");
+    expect(entry("WhatsApp queued automatically")).not.toContain("Default message");
+    cleanup();
+    await showLanguage("ta");
+    await open();
+    expect(entry("WhatsApp sent automatically")).toContain("இயல்புச் செய்தி, தொழில் வகை வார்ப்புரு இல்லை");
+  });
+
+  it.each(["ta", "hi", "te", "kn", "ml"])("%s: the switches, the notes and the question are translated", async (code) => {
+    const auto = (l: string) => JSON.parse(readFileSync(resolve(__dirname, `../src/i18n/locales/${l}.json`), "utf8")).followups.auto;
+    const [own, en] = [auto(code), auto("en")];
+    expect(Object.keys(own).sort()).toEqual(Object.keys(en).sort());
+    await showLanguage(code);
+    await open();
+    expect((await box("whatsapp")).textContent).toBe(`${own.whatsapp}: ${own.off}${own.testModeOn}`);
+    expect(screen.getByText(own.everyone)).toBeTruthy();
+    expect(screen.getByText(own.addFollowUpNote)).toBeTruthy();
+    fireEvent.click(await toggle("email"));
+    const modal = await screen.findByTestId("fu-auto-modal");
+    expect(modal.textContent).toContain(own.body);
+    expect(modal.textContent).toContain(own.testOn_one.replace("{count}", "1"));
+    for (const k of ["body", "confirm", "testOff", "noIndustry", "everyone", "email"]) expect(own[k], k).not.toBe(en[k]);
+  });
+});
+
+describe("the shared Switch", () => {
+  it("without a colour it looks as before: the app's accent ON, the line colour OFF", () => {
+    const { rerender } = render(<Switch on label="x" onChange={() => undefined} />);
+    expect(screen.getByRole("switch").className).toContain("bg-gradient-accent shadow-[0_2px_8px_rgba(0,194,255,0.3)]");
+    rerender(<Switch on={false} label="x" onChange={() => undefined} />);
+    expect(screen.getByRole("switch").className).toContain("bg-line-strong");
+    expect(screen.getByRole("switch").className).not.toContain("gray");
+  });
+});

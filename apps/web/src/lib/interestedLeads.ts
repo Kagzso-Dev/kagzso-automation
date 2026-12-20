@@ -223,6 +223,8 @@ export interface Lead {
   suggestedListingIds?: string[];
   copyId?: string | null;
   copyName?: string | null;
+  /** 0065: Full auto sent (or tried to send) the default message, and why. */
+  defaultUsed?: "missing" | "unclear" | null;
   listingId?: string | null;
   /** "Full auto" or the person's email, for the last send. */
   sentBy?: string | null;

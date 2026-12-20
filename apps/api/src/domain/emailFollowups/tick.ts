@@ -3,14 +3,17 @@
 //   2. follow    emails handed to the queue: sent / failed, then delivered / opened / bounced
 //   3. schedule  emails whose time came, every rule checked again
 //   4. auto      only while a person turned it ON: ONE email per tick, with the gap, in the sending hours, up to the daily
-//                limit; only a clear industry the AI read on the call, whose switch is on; test mode → test addresses only
+//                limit; only a clear industry the AI read on the call, whose switch is on, or an unclear one while the
+//                default message is ON for it (0065); test mode → test addresses only
 // Three automatic emails failing in a row turn it OFF. A claim without a queue batch after 10 minutes (the worker
 // stopped mid-way) is never sent again by itself: Manual Check.
 
-import type { InterestedLeadEmail } from "@prisma/client";
+import type { InterestedLead, InterestedLeadEmail } from "@prisma/client";
 import { AUTO_CLAIM_STALE_MS, AUTO_MAX_AGE_MS, EMAIL_DUE_BATCH, EMAIL_FAILURE_PAUSE, RESULT_FOLLOW_MS, SCHEDULE_LATE_MS } from "../../config/interestedLeads.js";
 import { logger } from "../../logger.js";
 import { prisma } from "../../prisma.js";
+import { defaultOff, defaultOnSince } from "../callFollowups/defaults.js";
+import { noteNotSent } from "../interestedLeads/autoTimeline.js";
 import { deps } from "../interestedLeads/deps.js";
 import { windowState } from "../interestedLeads/rules.js";
 import { getSettings, logEvent } from "../interestedLeads/store.js";
@@ -43,8 +46,11 @@ async function followEmails(now: Date) {
   });
   for (const r of rows) {
     if (r.batchId) await followOne(r, now);
-    else if (r.status === "sending" && (r.claimedAt?.getTime() ?? 0) < now.getTime() - AUTO_CLAIM_STALE_MS)
-      await prisma.interestedLeadEmail.updateMany({ where: { id: r.id, status: "sending", batchId: null }, data: { status: "manual_check", reason: "The send was interrupted: check before sending again" } });
+    else if (r.status === "sending" && (r.claimedAt?.getTime() ?? 0) < now.getTime() - AUTO_CLAIM_STALE_MS) {
+      const reason = "The send was interrupted: check before sending again";
+      const { count } = await prisma.interestedLeadEmail.updateMany({ where: { id: r.id, status: "sending", batchId: null }, data: { status: "manual_check", reason } });
+      if (count && r.sentVia === "auto") await noteNotSent("email", r.leadId, reason, r.defaultUsed);
+    }
   }
 }
 
@@ -52,7 +58,10 @@ async function followOne(r: InterestedLeadEmail, now: Date) {
   const item = await prisma.manualSendBatchItem.findFirst({ where: { batchId: r.batchId!, contactId: r.contactId! }, select: { status: true, error: true, sentAt: true, emailLogId: true } });
   if (!item || item.status === "PENDING" || item.status === "SENDING") return;
   if (item.status !== "SENT") {
-    if (r.status === "sending") await prisma.interestedLeadEmail.update({ where: { id: r.id }, data: { status: "failed", result: "failed", resultAt: now, reason: (item.error ?? "The email was not sent").slice(0, 300) } });
+    if (r.status !== "sending") return;
+    const reason = (item.error ?? "The email was not sent").slice(0, 300);
+    await prisma.interestedLeadEmail.update({ where: { id: r.id }, data: { status: "failed", result: "failed", resultAt: now, reason } });
+    if (r.sentVia === "auto") await noteNotSent("email", r.leadId, reason, r.defaultUsed);
     return;
   }
   const log = item.emailLogId ? await prisma.emailLog.findUnique({ where: { id: item.emailLogId }, select: { status: true } }) : null;
@@ -70,13 +79,13 @@ async function runDueEmails(now: Date): Promise<number> {
   const addresses = new Set<string>();
   for (const row of due) {
     const back = (reason: string) =>
-      prisma.interestedLeadEmail.updateMany({ where: { id: row.id, status: "scheduled" }, data: { status: "manual_check", scheduledAt: null, scheduledByEmail: null, reason: `Not sent: ${reason}`.slice(0, 300) } });
+      prisma.interestedLeadEmail.updateMany({ where: { id: row.id, status: "scheduled" }, data: { status: "manual_check", scheduledAt: null, scheduledByEmail: null, templateId: null, reason: `Not sent: ${reason}`.slice(0, 300) } });
     if (now.getTime() - row.scheduledAt!.getTime() > SCHEDULE_LATE_MS) {
       await back("it could not go out at its time and waited too long. Check it and send again.");
       continue;
     }
     const lead = await prisma.interestedLead.findUnique({ where: { id: row.leadId } });
-    const e = lead && (await evaluateEmail(lead, row, s, ["scheduled"]));
+    const e = lead && (await evaluateEmail(lead, row, s, { from: ["scheduled"], templateId: row.templateId }));
     if (!lead || !e || e.blocks[0] || addresses.has(e.email!)) {
       await back(e?.blocks[0]?.reason ?? (lead ? "another customer with the same email address was scheduled too." : "the lead is gone."));
       continue;
@@ -106,39 +115,48 @@ async function autoEmails(now: Date): Promise<{ sent: number; held: string | nul
   if (!windowState({ startTime: s.startTime, endTime: s.endTime, timezone: s.timezone, startDate: null, endDate: null }, now).open) return no("Outside the sending hours");
   if ((await autoEmailsToday(s, now)) >= s.emailAutoDailyCap) return no("Today's limit is reached");
   const industries = (await prisma.followUpIndustry.findMany({ where: { emailAutoSend: true }, select: { id: true } })).map((i) => i.id);
-  if (!industries.length) return no("No industry is switched on for automatic email");
+  const unclearFrom = defaultOnSince(s, "email", "unclear");
+  if (!industries.length && !unclearFrom) return no("No industry is switched on for automatic email");
 
   const from = new Date(Math.max(s.emailAutoFromAt.getTime(), now.getTime() - AUTO_MAX_AGE_MS));
-  const rows = await prisma.interestedLeadEmail.findMany({ where: { status: "new", result: null, createdAt: { gte: from } }, orderBy: { createdAt: "asc" }, take: 1000 });
+  const rows = await prisma.interestedLeadEmail.findMany({ where: { OR: [{ status: "new" }, ...(unclearFrom ? [{ status: "manual_check", defaultUsed: "unclear", attempts: 0 }] : [])], result: null, createdAt: { gte: from } }, orderBy: { createdAt: "asc" }, take: 1000 });
   if (!rows.length) return no(null);
   const leads = await prisma.interestedLead.findMany({
-    // Only an industry the customer said clearly (the AI's verdict); one a person chose waits for that person's Send.
-    where: { id: { in: rows.map((r) => r.leadId) }, deletedAt: null, interested: true, industryConfirmed: true, industryConfirmedByEmail: null, industryId: { in: industries }, analysedAt: { gte: from } },
+    // Only an industry the customer said clearly (the AI's verdict), or an unclear one for the default message; one a
+    // person chose waits for that person's Send.
+    where: { id: { in: rows.map((r) => r.leadId) }, deletedAt: null, interested: true, industryConfirmed: { not: null }, industryConfirmedByEmail: null, analysedAt: { gte: from } },
   });
-  const byId = new Map(leads.map((l) => [l.id, l]));
+  const mayGo = (l: InterestedLead) => (l.industryConfirmed ? !!l.industryId && industries.includes(l.industryId) : defaultOff(s, "email", "unclear", l) === null);
+  const byId = new Map(leads.filter(mayGo).map((l) => [l.id, l]));
   const allow = emailAllowlistOf(s);
   for (const row of rows) {
     const lead = byId.get(row.leadId);
     if (!lead) continue;
-    const e = await evaluateEmail(lead, row, s, ["new"]);
+    const e = await evaluateEmail(lead, row, s, { from: [row.status], auto: true });
     const problem = e.blocks[0] ?? e.warnings[0];
     if (problem) {
-      await prisma.interestedLeadEmail.updateMany({ where: { id: row.id, status: "new" }, data: { status: "manual_check", reason: problem.reason.slice(0, 300) } });
+      const { count } = await prisma.interestedLeadEmail.updateMany({ where: { id: row.id, status: row.status }, data: { status: "manual_check", defaultUsed: null, reason: problem.reason.slice(0, 300) } });
+      if (count) await noteNotSent("email", lead.id, problem.reason, e.defaultUsed);
       continue;
     }
     if (s.emailTestMode && !allow.includes(e.email!)) {
-      await prisma.interestedLeadEmail.updateMany({ where: { id: row.id, status: "new" }, data: { result: "test_skipped", reason: "Test mode: not one of the test addresses. Send it by hand." } });
+      const reason = "Test mode: not one of the test addresses. Send it by hand.";
+      const { count } = await prisma.interestedLeadEmail.updateMany({ where: { id: row.id, status: row.status }, data: { result: "test_skipped", reason } });
+      if (count) await noteNotSent("email", lead.id, reason, e.defaultUsed);
       continue;
     }
     // Read again right before the claim: OFF applies at once.
     if (!(await getSettings()).emailAutoEnabled) return no("Turned off");
-    const c = await claimEmail(lead, row, e, { via: "auto", from: ["new"], byEmail: null, now });
+    const c = await claimEmail(lead, row, e, { via: "auto", from: [row.status], byEmail: null, now });
     if (!c) continue;
     const gap = s.gapMinSec + deps().rand() * Math.max(0, s.gapMaxSec - s.gapMinSec);
     await prisma.interestedLeadSettings.update({ where: { id: s.id }, data: { emailNextAutoSendAt: new Date(now.getTime() + gap * 1000) } });
     const failed = await handOver([c]);
-    if (failed.length) return no(failed[0]!.error);
-    await logEvent({ type: "email_auto_sent", leadId: lead.id, newValue: e.templateName, detail: `${lead.field ?? "industry"}${e.generic ? ", Generic template" : ""}${s.emailTestMode ? "; test mode" : ""}` });
+    if (failed.length) {
+      await noteNotSent("email", lead.id, failed[0]!.error, e.defaultUsed);
+      return no(failed[0]!.error);
+    }
+    await logEvent({ type: "email_auto_sent", leadId: lead.id, newValue: e.templateName, detail: `${lead.field ?? "industry"}${e.defaultUsed ? `, default message (${e.defaultUsed})` : e.generic ? ", Generic template" : ""}${s.emailTestMode ? "; test mode" : ""}` });
     return { sent: 1, held: null };
   }
   return no(null);

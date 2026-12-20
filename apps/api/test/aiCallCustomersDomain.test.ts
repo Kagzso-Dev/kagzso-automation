@@ -747,3 +747,18 @@ describe("do not call: an admin allows calls again", () => {
     await expect(customers.removeDoNotCall(c.id, "Consent given by phone", ADMIN)).rejects.toMatchObject({ status: 404 });
   });
 });
+
+describe("the Timeline shows what automatic WhatsApp and email did", () => {
+  it("reads the results of the customer's own calls, newest first, and writes nothing", async () => {
+    const { c, log } = await calledCustomer();
+    const lead = await db.interestedLead.create({ data: { callLogId: log.id, field: "Doctor" } });
+    await db.interestedLead.create({ data: { callLogId: "someone-else", field: "Hotel" } });
+    await db.interestedLeadSend.create({ data: { id: "send-1", leadId: lead.id, status: "sent", copyId: null, sentAt: new Date(Date.now() + 60_000) } });
+    await db.interestedLeadAuto.create({ data: { leadId: lead.id, state: "sent", sendId: "send-1", testMode: false, claimedAt: new Date() } });
+    const before = T("aiCallCustomerEvent").length;
+    const d = await customers.customerDetail(c.id);
+    expect(d.timeline[0]).toMatchObject({ type: "auto_whatsapp_sent", detail: "Doctor template" });
+    expect(d.timeline.filter((t) => t.type.startsWith("auto_"))).toHaveLength(1);
+    expect(T("aiCallCustomerEvent")).toHaveLength(before);
+  });
+});

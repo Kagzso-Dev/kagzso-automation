@@ -535,9 +535,53 @@
       "needsConsent": "Needs consent evidence: open it and send it on its own"
     },
     "scheduledFor": "{when}, by {name}",
+    "default": {
+      "name": "Default message",
+      "title": "Default message · {language}",
+      "body": "The fallback when a customer has no industry template to use. Automatic sending uses it only with the two options below; without them the customer waits in Manual Check. For your own sends it is only pre-selected, and you can change it.",
+      "template": "Default template",
+      "none": "No default message",
+      "optionName": "{name} (default message)",
+      "approvedOnly": "Only templates approved by Meta can be chosen.",
+      "noOptions": "No Generic template of this language is approved by Meta yet. Add one under Template copies below.",
+      "saved": "Default message saved",
+      "removed": "Default message removed",
+      "turnedOn": "The option is ON",
+      "turnedOff": "The option is OFF",
+      "option": {
+        "missing": "Send default when the industry template is missing or not approved",
+        "unclear": "Send default when the industry is unclear"
+      },
+      "hint": {
+        "missing": "Only for industries whose auto switch is on.",
+        "unclear": "For every customer whose industry is unclear, even if no industry has its auto switch on."
+      },
+      "everyLanguage": "These two options apply to all languages.",
+      "autoOff": "Auto is OFF now: nothing is sent automatically until you turn it on.",
+      "state": {
+        "none": "No default message is set for this language: these customers wait in Manual Check.",
+        "lost": "“{name}” is no longer approved, so there is no default message now: these customers wait in Manual Check. Choose another one, or get it approved again.",
+        "unapproved": "“{name}” is not approved yet, so it is not used as the default message. Read it, then approve it."
+      },
+      "ask": {
+        "missing": "Send the default message when the industry template is missing?",
+        "unclear": "Send the default message when the industry is unclear?"
+      },
+      "who": {
+        "missing": "While Auto is ON, customers whose industry is clear and has its auto switch on, but has no approved template, get the default message without a click.",
+        "unclear": "While Auto is ON, customers whose industry is unclear get the default message without a click, instead of waiting in Manual Check."
+      },
+      "rules": "Only interested customers who agreed, from calls read from now on. Opt-outs, sending hours and the daily limit still apply. This covers all languages.",
+      "testOn": "Test mode is ON: only test contacts get it until you turn test mode off.",
+      "notReady": "No approved default message is set for {language} yet: those customers still wait in Manual Check.",
+      "used": {
+        "missing": "Default message, industry template missing",
+        "unclear": "Default message, industry unclear"
+      }
+    },
     "auto": {
       "whatsapp": "Auto WhatsApp",
-      "email": "Auto email",
+      "email": "Auto Email",
       "on": "ON",
       "off": "OFF",
       "turnOn": "Turn ON",
@@ -551,16 +595,22 @@
         "whatsapp": "Turn automatic WhatsApp ON?",
         "email": "Turn automatic email ON?"
       },
-      "body": "When an AI call ends, the industry is detected, its template is picked and the message is sent without a click. An unclear industry always goes to Manual Check.",
+      "body": "When an AI call ends, the industry is detected, its template is picked and the message is sent without a click. An unclear industry goes to Manual Check, unless you turned on the default message for it in the Templates tab.",
       "shadow": "The Shadow trial is not finished: {days} of {needDays} days, {decisions} of {needDecisions} decisions. It is safer to let it finish first.",
       "testOn_one": "Test mode is ON: only the {count} test contact gets messages.",
       "testOn_other": "Test mode is ON: only the {count} test contacts get messages.",
       "testOff": "Test mode is OFF: real customers will get messages.",
-      "noIndustry": "No industry has its auto switch on, so nothing is sent yet. Turn it on in the Templates tab.",
+      "noIndustry": "No industry has its auto switch on, so no industry template is sent yet. Turn it on in the Templates tab.",
       "industries_one": "{count} industry has its auto switch on.",
       "industries_other": "{count} industries have their auto switch on.",
       "limits": "At most {cap} a day, from {start} to {end} ({zone}).",
-      "confirm": "I understand that messages are sent without my click"
+      "confirm": "I understand that messages are sent without my click",
+      "paused": "Paused",
+      "testModeOn": "Test mode ON: only test contacts",
+      "testModeOff": "Test mode OFF: real customers",
+      "everyone": "Applies to all customers",
+      "group": "Automatic messages",
+      "addFollowUpNote": "“Add follow-up” only: it is not sent until approved in Send Queue → AI Call follow-ups."
     }
   },
   "emailFollowups": {
@@ -615,7 +665,7 @@
     },
     "templates": {
       "title": "Email template per industry · {language}",
-      "body": "Each industry uses its own approved template. If it has none, Generic is used. The texts are written in Email Templates; industries are added in WhatsApp follow-ups.",
+      "body": "Each industry uses its own approved template. If it has none, the default message below is used for your own sends; automatic email uses it only when you turn that on. The texts are written in Email Templates; industries are added in WhatsApp follow-ups.",
       "openTemplates": "Open Email Templates",
       "addIndustry": "Add an industry",
       "industry": "Industry",
@@ -623,8 +673,7 @@
       "subject": "Subject",
       "status": "Approval",
       "auto": "Auto",
-      "none": "None: uses Generic",
-      "noneGeneric": "Choose…",
+      "none": "None: default message",
       "state": {
         "approved": "Approved",
         "not_approved": "Not approved yet",
@@ -636,19 +685,18 @@
       "approveBody": "Subject: {subject}. Approve only after you have read the whole email in Email Templates. If the template changes later, it needs a new approval.",
       "approved": "{name} approved",
       "saved": "Template saved. Approve it to use it.",
-      "removed": "Template removed. Generic is used.",
+      "removed": "Template removed",
       "autoFor": "Automatic email for {name}",
       "autoTitle": "Let automatic email send to {name} customers?",
       "autoBody": "While automatic email is ON, a customer whose industry is clearly {name} gets the email without a click. Every other rule still applies.",
       "autoConfirm": "Turn on",
-      "autoSaved": "{name}: automatic email {state}",
-      "missing": "No Generic email template is approved for this language. Choose and approve one: it is the fallback for every industry."
+      "autoSaved": "{name}: automatic email {state}"
     },
     "settings": {
       "title": "Automatic email settings",
       "testMode": "Test mode: only send to the test addresses",
       "testOffTitle": "Turn test mode off?",
-      "testOffBody": "Automatic email will then go to every customer whose industry is clear, not only the test addresses.",
+      "testOffBody": "Automatic email will then go to real customers, not only the test addresses.",
       "testOffConfirm": "Turn test mode off",
       "allowlist": "Test addresses (one per line, at most {max})",
       "cap": "Automatic emails a day",

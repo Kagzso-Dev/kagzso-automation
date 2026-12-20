@@ -3,20 +3,54 @@
 // that is not finished (a warning, no longer a block). OFF needs no question: new follow-ups wait for a person.
 //   WhatsApp   ON = the mode Full auto, OFF = Review first (PUT /api/interested-leads/mode)
 //   Email      PUT /api/email-followups/auto
+// AutoSwitches shows the same two settings as switches inside the Call detail (AI Call Customers): not a setting of that
+// customer, but the channel's one for everybody.
 
 import { TriangleAlert, Zap } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { t } from "../../i18n";
 import { api } from "../../lib/api";
-import { EMAIL_FOLLOWUPS_API, type EmailConfig } from "../../lib/emailFollowups";
-import { INTERESTED_LEADS_API, INTERESTED_LEADS_KEY, type InterestedLeadsConfig, type SendingHours, type Settings } from "../../lib/interestedLeads";
+import { EMAIL_FOLLOWUPS_API, useEmailConfig, type EmailConfig } from "../../lib/emailFollowups";
+import { INTERESTED_LEADS_API, INTERESTED_LEADS_KEY, useInterestedLeadsConfig, type InterestedLeadsConfig, type SendingHours, type Settings } from "../../lib/interestedLeads";
+import { Switch as Toggle } from "../Switch";
 import { useToast } from "../toast";
 import { ErrorNote, Modal, Spinner } from "../ui";
 import { useRefreshFollowUps, type Channel } from "./industry";
 
-function Switch({ channel, on, canEdit, blocked, pending, onTurnOn, onTurnOff }: { channel: Channel; on: boolean; canEdit: boolean; /** Why it can't be turned on. */ blocked?: string; pending: boolean; onTurnOn: () => void; onTurnOff: () => void }) {
+interface SwitchProps {
+  channel: Channel;
+  on: boolean;
+  canEdit: boolean;
+  /** Why it can't be turned on. */
+  blocked?: string;
+  pending: boolean;
+  testMode: boolean;
+  /** WhatsApp only: ON, but paused (its banner says why). */
+  paused?: boolean;
+  /** Inside the Call detail: a coloured switch with its state and test mode beside it. */
+  inline?: boolean;
+  onTurnOn: () => void;
+  onTurnOff: () => void;
+}
+
+const COLOR = { whatsapp: "green", email: "red" } as const;
+
+function Switch({ channel, on, canEdit, blocked, pending, testMode, paused, inline, onTurnOn, onTurnOff }: SwitchProps) {
   const why = !canEdit ? t("followups.auto.adminHint") : !on ? blocked : undefined;
+  if (inline)
+    return (
+      <span className="inline-flex items-center gap-2" title={why} data-testid={`auto-${channel}`}>
+        <Toggle on={on} label={t(`followups.auto.${channel}`)} color={COLOR[channel]} disabled={!!why || pending} onChange={on ? onTurnOff : onTurnOn} />
+        <span className="leading-tight">
+          <span className="block whitespace-nowrap text-ink">
+            {t(`followups.auto.${channel}`)}: <strong>{on ? t("followups.auto.on") : t("followups.auto.off")}</strong>
+            {on && paused ? <span className="font-medium text-warn"> · {t("followups.auto.paused")}</span> : null}
+          </span>
+          <span className="block text-xs text-slate-550">{testMode ? t("followups.auto.testModeOn") : t("followups.auto.testModeOff")}</span>
+        </span>
+      </span>
+    );
   return (
     <div className={`flex h-10 shrink-0 items-center gap-2 rounded-lg border pl-3 pr-1 text-sm ${on ? "border-ok/40 bg-ok-soft text-ok" : "border-line-strong bg-surface text-slate-600"}`} data-testid="fu-auto">
       <Zap size={15} aria-hidden="true" />
@@ -51,9 +85,9 @@ function TurnOnModal({ channel, facts: f, pending, error, onConfirm, onClose }: 
         ) : (
           <>
             {f.warning ? <Warning>{f.warning}</Warning> : null}
+            <Warning>{f.testMode ? t("followups.auto.testOn", { count: f.testCount }) : t("followups.auto.testOff")}</Warning>
             {f.industries ? null : <Warning>{t("followups.auto.noIndustry")}</Warning>}
             <ul className="list-disc space-y-1 pl-5 text-ink">
-              <li className={f.testMode ? "" : "font-semibold text-warn"}>{f.testMode ? t("followups.auto.testOn", { count: f.testCount }) : t("followups.auto.testOff")}</li>
               {f.industries ? <li>{t("followups.auto.industries", { count: f.industries })}</li> : null}
               <li>{t("followups.auto.limits", { cap: f.cap, start: f.hours.startTime, end: f.hours.endTime, zone: f.hours.timezone })}</li>
             </ul>
@@ -97,7 +131,7 @@ function useAutoSave(save: (on: boolean) => Promise<unknown>, close: () => void)
   });
 }
 
-export function WhatsAppAutoSwitch({ config: c }: { config: InterestedLeadsConfig }) {
+export function WhatsAppAutoSwitch({ config: c, inline }: { config: InterestedLeadsConfig; inline?: boolean }) {
   const toast = useToast();
   const [asking, setAsking] = useState(false);
   const settings = useQuery({
@@ -120,6 +154,9 @@ export function WhatsAppAutoSwitch({ config: c }: { config: InterestedLeadsConfi
         canEdit={c.canEdit}
         blocked={c.fullAutoAvailable ? undefined : t("followups.auto.serverOff")}
         pending={save.isPending}
+        testMode={c.testMode ?? true}
+        paused={c.paused}
+        inline={inline}
         onTurnOn={() => setAsking(true)}
         onTurnOff={() => save.mutate(false, { onError: (err) => toast.fromError(err) })}
       />
@@ -149,7 +186,7 @@ export function WhatsAppAutoSwitch({ config: c }: { config: InterestedLeadsConfi
   );
 }
 
-export function EmailAutoSwitch({ config: c }: { config: EmailConfig }) {
+export function EmailAutoSwitch({ config: c, inline }: { config: EmailConfig; inline?: boolean }) {
   const toast = useToast();
   const [asking, setAsking] = useState(false);
   const save = useAutoSave(
@@ -158,7 +195,7 @@ export function EmailAutoSwitch({ config: c }: { config: EmailConfig }) {
   );
   return (
     <>
-      <Switch channel="email" on={c.autoEnabled} canEdit={c.canEdit} pending={save.isPending} onTurnOn={() => setAsking(true)} onTurnOff={() => save.mutate(false, { onError: (err) => toast.fromError(err) })} />
+      <Switch channel="email" on={c.autoEnabled} canEdit={c.canEdit} pending={save.isPending} testMode={c.testMode} inline={inline} onTurnOn={() => setAsking(true)} onTurnOff={() => save.mutate(false, { onError: (err) => toast.fromError(err) })} />
       {asking ? (
         <TurnOnModal
           channel="email"
@@ -173,5 +210,19 @@ export function EmailAutoSwitch({ config: c }: { config: EmailConfig }) {
         />
       ) : null}
     </>
+  );
+}
+
+/** Both channels side by side, for the Call detail. A channel whose settings can't be read here is left out. */
+export function AutoSwitches() {
+  const whatsapp = useInterestedLeadsConfig().data;
+  const email = useEmailConfig().data;
+  if (!whatsapp?.effectiveMode && !email?.sendingHours) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-x-5 gap-y-2" role="group" aria-label={t("followups.auto.group")}>
+      {whatsapp?.effectiveMode ? <WhatsAppAutoSwitch config={whatsapp} inline /> : null}
+      {email?.sendingHours ? <EmailAutoSwitch config={email} inline /> : null}
+      <span className="text-xs text-slate-550">{t("followups.auto.everyone")}</span>
+    </div>
   );
 }

@@ -1924,6 +1924,15 @@ model InterestedLeadSettings {
   emailTestAllowlist  Json?
   emailNextAutoSendAt DateTime?
 
+  // The default message (0065, domain/callFollowups/defaults.ts). WhatsApp's per call language: { "ta": copy id }; Email's
+  // is its Generic template (followup_email_templates, industryId ""). Options: null = OFF, a date = ON since then, and
+  // only calls analysed from then on may get the default.
+  waDefaultCopies           Json?
+  waDefaultMissingFromAt    DateTime?
+  waDefaultUnclearFromAt    DateTime?
+  emailDefaultMissingFromAt DateTime?
+  emailDefaultUnclearFromAt DateTime?
+
   @@map("interested_leads_settings")
 }
 
@@ -2090,6 +2099,7 @@ model InterestedLeadAuto {
   confidence      Float?
   threshold       Float
   testMode        Boolean
+  defaultUsed     String?   @db.VarChar(16) // 0065: the default message was used: missing | unclear; null = the industry's own
   claimedAt       DateTime  @default(now())
   finishedAt      DateTime?
   feedback        String?   @db.VarChar(16) // good | wrong_lead | opted_out
@@ -2267,6 +2277,7 @@ model InterestedLeadEmail {
   status           String    @default("new") @db.VarChar(20)
   reason           String?   @db.VarChar(300)
   templateId       String?   @db.VarChar(191)
+  defaultUsed      String?   @db.VarChar(16) // 0065: the same; on a Manual Check row: it waits for the default email
   sentVia          String?   @db.VarChar(8) // manual | auto
   attempts         Int       @default(0)
   batchId          String?   @db.VarChar(191) // manual_send_batches.id

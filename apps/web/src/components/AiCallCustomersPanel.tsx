@@ -1,4 +1,5 @@
 import { FailureHelpBox } from "./FailureHelpBox";
+import { AutoSwitches } from "./followups/AutoSwitch";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CallRecording, RecordingBadge, useRecordingStatuses } from "./CallRecording";
@@ -1219,6 +1220,9 @@ function CopyToLanguagesModal({ ids, onClose }: { ids: string[] | null; onClose:
 
 /* ------------------------------------------------------------------ call detail + review */
 
+/** Timeline: the message was the default one, and why. */
+const defaultUsedText = (why: "missing" | "unclear") => t(`followups.default.used.${why}`);
+
 const EVENT_LABEL: Record<string, string> = {
   created: "Added",
   edited: "Edited",
@@ -1248,6 +1252,12 @@ const EVENT_LABEL: Record<string, string> = {
   whatsapp_sent: "WhatsApp sent",
   whatsapp_failed: "WhatsApp not sent",
   replied: "Replied",
+  auto_whatsapp_sent: "WhatsApp sent automatically",
+  auto_whatsapp_queued: "WhatsApp queued automatically",
+  auto_whatsapp_not_sent: "WhatsApp not sent automatically",
+  auto_email_sent: "Email sent automatically",
+  auto_email_queued: "Email queued automatically",
+  auto_email_not_sent: "Email not sent automatically",
 };
 
 function toLocalInput(d: Date): string {
@@ -1504,7 +1514,8 @@ function DetailBody({ id, onClose, onCallsAllowed }: { id: string; onClose: () =
             <button className="btn-ghost py-1.5" disabled={addFollowup.isPending || (fuChannel === "CALL" && !fuWhen)} onClick={() => addFollowup.mutate()}>
               Add follow-up
             </button>
-            <span className="text-xs text-slate-550">Nothing is sent until approved in Send Queue → AI Call follow-ups.</span>
+            <AutoSwitches />
+            <span className="basis-full text-xs text-slate-550">{t("followups.auto.addFollowUpNote")}</span>
           </div>
         )}
         {addFollowup.error && <ErrorNote error={addFollowup.error} />}
@@ -1522,6 +1533,7 @@ function DetailBody({ id, onClose, onCallsAllowed }: { id: string; onClose: () =
                 <span className="text-xs text-slate-550">{formatDateTime(t.at)}</span>
                 {t.actor && <span className="text-xs text-slate-400">{t.actor}</span>}
               </div>
+              {t.defaultUsed && <div className="text-xs text-slate-550">{defaultUsedText(t.defaultUsed)}</div>}
               {t.detail && <div className="text-xs text-slate-550">{t.detail}</div>}
             </li>
           ))}

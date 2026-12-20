@@ -11,8 +11,8 @@
 //   client     the client linked to the AI agent that made the call (in the matched industry).
 //   listings   up to 3 suggestions from the location and budget heard on the call (the client's listings, else the
 //              industry's). A person picks ONE when sending.
-//   copy       the template copy to pre-select: the industry's own, else the Generic (company) one in the call's language
-//              (rules.pickCopyOrGeneric); neither → Needs review. Never the old Settings map.
+//   copy       the template copy to pre-select: the industry's own, else the default message, else another Generic
+//              (company) one in the call's language (rules.pickCopyOrGeneric); neither → Needs review. Never the old Settings map.
 //   verdict    0063 (industry.ts judgeIndustry): is the industry clear from the customer's own words? No → Manual Check
 //              (industryConfirmed false + the AI comment): never sent automatically, a person chooses it
 //              (manualCheck.ts). An industry a person chose is never changed here.
@@ -21,8 +21,9 @@ import type { FollowUpTemplateCopy, InterestedLead, Prisma } from "@prisma/clien
 import { logger } from "../../logger.js";
 import { prisma } from "../../prisma.js";
 import { deps as leadDeps } from "../interestedLeads/deps.js";
-import { logEvent } from "../interestedLeads/store.js";
+import { getSettings, logEvent } from "../interestedLeads/store.js";
 import { copyUnusable, sourcesById } from "./catalog.js";
+import { NO_DEFAULT, unclearNote, waDefault, waDefaultIds } from "./defaults.js";
 import { followUpDeps } from "./deps.js";
 import { judgeIndustry } from "./industry.js";
 import { INDUSTRY_CONFLICT_REASON, matchIndustry, pickCopyOrGeneric, stringList, suggestListings, type CopyLite, type IndustryLite, type ListingLite } from "./rules.js";
@@ -94,24 +95,28 @@ export async function matchLead(leadId: string, now = new Date()) {
     const listings = m.industry ? await listingsFor(m.industry.id, client?.id ?? null) : [];
     const suggested = suggestListings(listings.map(listingLite), { location: lead.locationHint, budget: lead.budgetHint });
     const copies = await copiesFor(lead.language);
+    const s = await getSettings();
     const verdict = judgeIndustry({ match: m, stated: lead.statedBusiness, topic: lead.topic, aiField: lead.field, industryConfidence: lead.industryConfidence }, industries);
     const copy = pickCopyOrGeneric(
       copies.map((c) => copyLite(c.row, c.unusable)),
       { industryId: m.industry?.id ?? null, clientId: client?.id ?? null, listingId: suggested[0] ?? null, language: lead.language },
+      waDefaultIds(s)[lead.language],
     );
 
     // Needs review: no industry (the Generic template is pre-selected), an industry conflict (0058), an unclear industry
     // (0063, Manual Check), or no copy to send.
-    // Only an open lead moves.
-    const review = !m.industry
+    // Only an open lead moves. 0065: while Full auto is on, an unclear one also says why the default message does not go.
+    const note = verdict.confirmed ? null : await unclearNote(lead, s);
+    const why = !m.industry
       ? m.reason
       : m.conflict
         ? m.reason
         : !verdict.confirmed
           ? verdict.aiComment
           : !copy
-            ? `No approved template copy for ${m.industry.name} in this call's language, and no Generic one: add one in WhatsApp follow-ups → Templates`
+            ? `No approved template copy for ${m.industry.name} in this call's language. ${(await waDefault(s, lead.language)).problem ?? NO_DEFAULT}: add one in WhatsApp follow-ups → Templates`
             : null;
+    const review = why && note ? `${note}. ${why}` : why;
     const data: Prisma.InterestedLeadUpdateManyMutationInput = {
       industryId: m.industry?.id ?? null,
       matchedBy: m.matchedBy,

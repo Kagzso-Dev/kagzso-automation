@@ -37,6 +37,7 @@ import { getNoAnswerRetry } from "./aiCallNoAnswerRetry.js";
 import { restoreCallCustomer } from "./contactArchive.js";
 import { restoredFirstPage } from "./contactRestore.js";
 import { addCustomerEvent, cancelPendingFollowups, createFollowupDrafts, deliveryFor, POSITIVE_CANCEL_REASON } from "./aiCallFollowups.js";
+import { automaticResults } from "./interestedLeads/autoTimeline.js";
 
 export class CustomerError extends Error {
   constructor(
@@ -748,6 +749,8 @@ export async function customerDetail(id: string) {
       timeline.push({ at: r.sentAt.toISOString(), type: "replied", stage: null, detail: `WhatsApp reply: ${(r.body ?? r.messageType).slice(0, 300)}`, actor: null });
     }
   }
+  // What the automatic WhatsApp and email did with these calls (read only; Interested leads' own tables).
+  timeline.push(...(await automaticResults(links.map((l) => l.logId))));
   timeline.sort((a, b) => b.at.localeCompare(a.at));
 
   return {

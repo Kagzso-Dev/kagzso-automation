@@ -252,8 +252,12 @@ export interface GateInput {
   consentEvidence: boolean;
   threshold: number;
   allowedFields: readonly string[];
+  /** 0065: the default message goes because the industry is unclear: the interest field need not be one of the industries. */
+  anyField?: boolean;
   /** The template set for the lead's field + call language (null = none). */
   templateId: string | null;
+  /** Why there is none (0065: "… Default message is OFF", "… No default message set"). */
+  noTemplateReason?: string | null;
   /** Meta says that template is APPROVED (name + language match). */
   templateApproved: boolean;
   /** e.g. "the template needs {{business_name}}, which is empty" — null when it can be filled. */
@@ -306,6 +310,7 @@ export type GateCode =
   | "listing_ambiguous"
   | "mapping_guard"
   | "header_template"
+  | "followup_approved" // a person approved the call's own WhatsApp draft first (draftGuard.ts)
   | "send_blocked";
 
 export type Gate =
@@ -334,10 +339,10 @@ export function fullAutoGate(i: GateInput): Gate {
   if (typeof conf !== "number" || !Number.isFinite(conf) || conf < i.threshold)
     return review("low_confidence", `Confidence ${typeof conf === "number" ? conf.toFixed(2) : "unknown"} is below ${i.threshold.toFixed(2)}`);
   if (!l.waPhone) return review("no_phone", "No valid WhatsApp number");
-  if (!allowedField(i.allowedFields, l.field)) return review("field_not_allowed", l.field ? `Field "${l.field}" is not an allowed field` : "No interest field detected");
+  if (!i.anyField && !allowedField(i.allowedFields, l.field)) return review("field_not_allowed", l.field ? `Field "${l.field}" is not an allowed field` : "No interest field detected");
   if (i.extraReview) return review(i.extraReview.code, i.extraReview.reason);
   if (i.blockedReason) return review("opted_out", i.blockedReason);
-  if (!i.templateId) return review("no_template", "no template");
+  if (!i.templateId) return review("no_template", i.noTemplateReason ?? "no template");
   if (!i.templateApproved) return review("template_not_approved", "The template is not approved in Meta (or Meta could not be checked)");
   if (i.templateProblem) return review("template_variables", i.templateProblem);
   if (i.alreadyReceived) return review("duplicate_template", "Already received this template");

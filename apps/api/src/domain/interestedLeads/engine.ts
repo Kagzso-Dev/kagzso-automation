@@ -26,7 +26,7 @@
 
 import { DEFAULT_AI_CALL_LANGUAGE, isInterested, startOfTodayIn, type AiCallInterest } from "@dispatch/shared";
 import type { InterestedLead, InterestedLeadSettings } from "@prisma/client";
-import { ANALYSE_BATCH, ANALYSIS_RETRY_FOR_MS, ANALYSIS_RETRY_MS, RESULT_FOLLOW_MS, SCAN_BATCH, SCAN_SETTLE_MS, stopAutoOptOut } from "../../config/interestedLeads.js";
+import { ANALYSE_BATCH, ANALYSIS_RETRY_FOR_MS, ANALYSIS_RETRY_MS, RESULT_FOLLOW_MS, SCAN_BATCH, SCAN_SETTLE_MS, STOP_HEARD_REASON, stopAutoOptOut } from "../../config/interestedLeads.js";
 import { whatsappConfig } from "../../config/whatsapp.js";
 import { logger } from "../../logger.js";
 import { prisma } from "../../prisma.js";
@@ -45,6 +45,8 @@ import { refreshPendingCopies } from "../callFollowups/catalog.js";
 import { runDueFollowUps } from "../callFollowups/schedule.js";
 import { emailTick } from "../emailFollowups/tick.js";
 import { autoSendTick } from "./autoSend.js";
+import { noteWhatsAppPassedBy } from "./autoTimeline.js";
+import { sweepLateDrafts } from "./draftGuard.js";
 import { decideForAuto } from "./autoRules.js";
 
 const DECLINED = new Set(["not_interested", "do_not_call", "wrong_person"]);
@@ -79,6 +81,7 @@ export async function interestedLeadsTick(now = new Date()): Promise<TickSummary
   // 0063: what a person scheduled goes first, then Full auto (they share the gap between messages).
   await step("scheduled follow-ups failed this tick", async () => void (sum.scheduledSent = (await runDueFollowUps(now)).sent));
   if (effectiveMode(s) === "full_auto") {
+    await step("WhatsApp drafts of calls already answered automatically could not be cancelled", () => sweepLateDrafts(now));
     try {
       const r = await autoSendTick(now);
       sum.autoSent = r.sent;
@@ -217,7 +220,7 @@ function nextStatus(a: Analysis): { status: string; reason: string | null } {
   if (a.stopRequested) return { status: "needs_review", reason: stopFlagReason(a.stopLine).slice(0, 300) };
   if (!a.interested) return { status: "not_interested", reason: "The analysis did not find clear interest" };
   if (a.stopUnverified)
-    return { status: "needs_review", reason: "The AI heard a request not to be contacted, but its quoted line is not in the transcript: check the call" };
+    return { status: "needs_review", reason: `${STOP_HEARD_REASON}, but its quoted line is not in the transcript: check the call` };
   if (a.whatsappDeclined === true && !a.whatsappConsent) return { status: "dismissed", reason: DECLINED_REASON };
   if (!a.whatsappConsent) return { status: "needs_review", reason: "No clear WhatsApp consent on the call" };
   if (a.consentUntied) return { status: "needs_review", reason: CONSENT_UNTIED_REASON };
@@ -311,6 +314,7 @@ async function analysePending(now: Date): Promise<{ analysed: number; shadowDeci
       else logger.warn({ leadId: lead.id, err: msg }, "interested leads: a step after the analysis failed — the lead kept the status the analysis gave it");
     }
     analysed++;
+    if (effectiveMode(s) === "full_auto") await step("why Full auto passes a lead by could not be logged", () => noteWhatsAppPassedBy(lead.id));
     if (effectiveMode(s) === "shadow") {
       try {
         if (await shadowDecide(lead.id, s, now)) shadowDecisions++;

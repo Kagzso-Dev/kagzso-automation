@@ -7,6 +7,7 @@ import { BULK_SEND_MAX } from "../../lib/callFollowups";
 import type { InterestedLeadsConfig, Lead } from "../../lib/interestedLeads";
 import type { useRestoredRows } from "../restoredRows";
 import { Skeleton } from "../ui";
+import { withDefault } from "./DefaultMessage";
 import { Comments, IndustrySelect, RunNumbers } from "./industry";
 import { canApprove, canDismiss, canSend, canSetIndustry, fmtDay, fmtTime, fmtWhen, language, needsIndustry, senderName, who } from "./leads";
 import { Avatar, InterestCell, LangChip, PhoneLine, RowMenu, StatusNotes, StatusPills, type MenuItem } from "./parts";
@@ -256,7 +257,7 @@ export function LeadsTable({ leads, config, actions, recorded, selection, restor
   );
 }
 
-export const templateOf = (l: Lead) => l.copyName ?? l.templateName;
+export const templateOf = (l: Lead) => withDefault(l.copyName ?? l.templateName, l.defaultUsed);
 
 export function SelectBox({ lead: l, selection, big = false }: { lead: Lead; selection: NonNullable<ListProps["selection"]>; big?: boolean }) {
   const on = selection.has(l.id);

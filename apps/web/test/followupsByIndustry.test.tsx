@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -5,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 import { App } from "../src/App";
 import { ConfirmProvider } from "../src/components/confirm";
 import { ToastProvider } from "../src/components/toast";
+import { showLanguage } from "../src/i18n";
 import { readTime, suggestedTime } from "../src/components/followups/BulkSend";
 
 // Follow-ups by industry (migration 0063), WhatsApp and Email. lib/api is mocked (nothing reaches the API):
@@ -26,6 +29,7 @@ const s = vi.hoisted(() => ({
   email: {} as Record<string, unknown>,
   preview: {} as Record<string, unknown>,
   templates: [] as any[],
+  def: {} as Record<string, any>,
 }));
 
 const lead = (id: string, over: Record<string, unknown> = {}) => ({
@@ -153,6 +157,13 @@ vi.mock("../src/lib/api", async (importOriginal) => {
       }
       if (p.endsWith("/cancel-schedule")) return { cancelled: (opts.json.ids ?? opts.json.leadIds).length };
       if (p.startsWith("/api/call-followups/industries/") && method === "PATCH") return {};
+      if (p === "/api/call-followups/templates") return { items: [], sources: [] };
+      if (p === "/api/call-followups/default-message") return { ...s.def, channel: q.get("channel"), language: q.get("language") };
+      if (p.startsWith("/api/call-followups/default-message/")) {
+        const { missing, unclear, copyId } = opts.json;
+        Object.assign(s.def, missing === undefined ? {} : { missing }, unclear === undefined ? {} : { unclear }, copyId === undefined ? {} : { templateId: copyId, templateName: copyId && "General template", state: copyId ? "ready" : "none" });
+        return s.def;
+      }
       if (p === "/api/email-followups/config")
         return { canEdit: s.role === "ADMIN", autoEnabled: false, autoFromAt: null, dailyCap: 50, sentToday: 3, testMode: true, testAllowlist: ["test@example.com"], industriesOn: 1, genericLanguages: ["en"], reading: true, sendingHours: HOURS, ...s.email };
       if (p === "/api/email-followups/leads" && method === "GET") {
@@ -204,6 +215,7 @@ const tomorrow = () => {
 
 beforeEach(() => {
   Object.assign(s, { role: "ADMIN", calls: [], mode: "review_first", fullAutoAvailable: true, shadowReady: true, bulk: null, email: {}, preview: {} });
+  s.def = { missing: false, unclear: false, autoOn: true, testMode: true, templateId: "cp-gen", templateName: "General template", body: "Hello {{1}}", state: "ready", problem: null, options: [{ id: "cp-gen", name: "General template" }, { id: "cp-two", name: "Second template" }] };
   s.leads = [lead("Ravi"), lead("Asha", UNCLEAR)];
   s.emails = [mail(lead("Ravi")), mail(lead("Asha", UNCLEAR), { status: "manual_check", reason: "Industry is unclear", templateName: null })];
   s.templates = [
@@ -297,8 +309,10 @@ describe("WhatsApp follow-ups", () => {
     expect(auto.textContent).toContain("Auto WhatsApp: OFF");
     click(auto, "Turn ON");
     const modal = await screen.findByTestId("fu-auto-modal");
-    expect((await within(modal).findByRole("alert")).textContent).toContain("The Shadow trial is not finished: 2 of 7 days, 11 of 50 decisions.");
-    expect(modal.textContent).toContain("Test mode is ON: only the 1 test contact gets messages.");
+    // Two clear warnings: the unfinished trial, and that only test contacts get messages.
+    const warnings = (await within(modal).findAllByRole("alert")).map((a) => a.textContent);
+    expect(warnings[0]).toContain("The Shadow trial is not finished: 2 of 7 days, 11 of 50 decisions.");
+    expect(warnings[1]).toContain("Test mode is ON: only the 1 test contact gets messages.");
     const on = within(modal).getByRole("button", { name: "Turn ON anyway" }) as HTMLButtonElement;
     expect(on.disabled).toBe(true);
     fireEvent.click(within(modal).getByRole("checkbox"));
@@ -427,7 +441,7 @@ describe("Email follow-ups", () => {
   it("Auto email has its own ON / OFF; WhatsApp's mode is not touched", async () => {
     open("/email-followups");
     const auto = await screen.findByTestId("fu-auto");
-    expect(auto.textContent).toContain("Auto email: OFF");
+    expect(auto.textContent).toContain("Auto Email: OFF");
     click(auto, "Turn ON");
     const modal = await screen.findByTestId("fu-auto-modal");
     expect(modal.textContent).toContain("At most 50 a day, from 09:00 to 18:00 (Asia/Kolkata).");
@@ -442,13 +456,14 @@ describe("Email follow-ups", () => {
     await waitFor(() => expect(writes()).toEqual([{ path: "/api/email-followups/auto", json: { enabled: false } }]));
   });
 
-  it("Templates: pick and approve one per industry, its auto switch asks first; Generic has none and can't be removed", async () => {
+  it("Templates: pick and approve one per industry, its auto switch asks first; the default has none and can't be removed", async () => {
     open("/email-followups?tab=templates");
     const rows = await screen.findAllByTestId("ef-template-row");
-    expect(rows.map((r) => within(r).getByRole("rowheader").textContent)).toEqual(["Hospital", "Service business", "Generic"]);
-    const [hospital, service, generic] = rows as [HTMLElement, HTMLElement, HTMLElement];
+    expect(rows.map((r) => within(r).getByRole("rowheader").textContent)).toEqual(["Hospital", "Service business"]);
+    const [hospital, service] = rows as [HTMLElement, HTMLElement];
+    const generic = screen.getByTestId("fu-default");
     expect(within(generic).queryByRole("checkbox")).toBeNull();
-    expect((within(generic).getByRole("option", { name: "Choose…" }) as HTMLOptionElement).disabled).toBe(true);
+    expect((within(generic).getByRole("option", { name: "No default message" }) as HTMLOptionElement).disabled).toBe(true);
     fireEvent.change(within(service).getByRole("combobox"), { target: { value: "t-gen" } });
     await waitFor(() => expect(writes().at(-1)).toEqual({ path: "/api/email-followups/templates", json: { industryId: "i-serv", language: "en", templateId: "t-gen" } }));
     click(hospital, "Approve");
@@ -481,6 +496,146 @@ describe("Email follow-ups", () => {
     await screen.findAllByTestId("ef-template-row");
     expect(screen.queryByText("Automatic email settings")).toBeNull();
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+  });
+});
+
+describe("the default message (0065)", () => {
+  const section = async () => {
+    const el = await screen.findByTestId("fu-default");
+    await within(el).findAllByRole("switch");
+    return el;
+  };
+  const MISSING = "Send default when the industry template is missing or not approved";
+  const UNCLEAR_ON = "Send default when the industry is unclear";
+  const toggle = (el: HTMLElement, name: string) => within(el).getByRole("switch", { name }) as HTMLButtonElement;
+
+  it("WhatsApp: only the approved templates can be picked; picking and removing is saved for the page's language", async () => {
+    open("/ta/whatsapp-followups?tab=templates");
+    const el = await section();
+    expect(el.textContent).toContain("Default message · Tamil");
+    const select = within(el).getByLabelText("Default template") as HTMLSelectElement;
+    expect([...select.options].map((o) => o.textContent)).toEqual(["No default message", "General template", "Second template"]);
+    expect(select.value).toBe("cp-gen");
+    expect(within(el).queryByRole("alert")).toBeNull();
+    fireEvent.change(select, { target: { value: "cp-two" } });
+    await waitFor(() => expect(writes()).toEqual([{ path: "/api/call-followups/default-message/template", json: { language: "ta", copyId: "cp-two" } }]));
+    await waitFor(() => expect(select.disabled).toBe(false));
+    fireEvent.change(select, { target: { value: "" } });
+    await waitFor(() => expect(writes()[1]!.json).toEqual({ language: "ta", copyId: null }));
+    expect((await within(el).findByRole("alert")).textContent).toContain("No default message is set for this language");
+  });
+
+  it.each(["whatsapp", "email"] as const)("%s: both options start OFF; ON says who gets it and warns about the test mode; cancel changes nothing; OFF needs no question", async (channel) => {
+    open(`/${channel}-followups?tab=templates`);
+    const el = await section();
+    for (const name of [MISSING, UNCLEAR_ON]) expect(toggle(el, name).getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(toggle(el, UNCLEAR_ON));
+    let dialog = await screen.findByRole("alertdialog");
+    expect(dialog.textContent).toContain("customers whose industry is unclear get the default message without a click");
+    expect(dialog.textContent).toContain("Opt-outs, sending hours and the daily limit still apply.");
+    expect(dialog.textContent).toContain("Test mode is ON: only test contacts get it");
+    click(dialog, "Cancel");
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(writes()).toEqual([]);
+    fireEvent.click(toggle(el, MISSING));
+    dialog = await screen.findByRole("alertdialog");
+    expect(dialog.textContent).toContain("has no approved template, get the default message without a click");
+    click(dialog, "Turn ON");
+    await waitFor(() => expect(writes()).toEqual([{ path: "/api/call-followups/default-message/options", json: { channel, language: "en", missing: true, confirm: true } }]));
+    await waitFor(() => expect(toggle(el, MISSING).getAttribute("aria-checked")).toBe("true"));
+    expect(toggle(el, UNCLEAR_ON).getAttribute("aria-checked")).toBe("false");
+    await waitFor(() => expect(toggle(el, MISSING).disabled).toBe(false));
+    fireEvent.click(toggle(el, MISSING));
+    await waitFor(() => expect(writes()[1]!.json).toEqual({ channel, language: "en", missing: false }));
+  });
+
+  it("test mode OFF and no default set: the question says so", async () => {
+    Object.assign(s.def, { testMode: false, state: "none", templateId: null, templateName: null, body: null });
+    open("/whatsapp-followups?tab=templates");
+    const el = await section();
+    fireEvent.click(toggle(el, UNCLEAR_ON));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog.textContent).toContain("Test mode is OFF: real customers will get messages.");
+    expect(dialog.textContent).toContain("No approved default message is set for English yet");
+  });
+
+  it("approval lost: a warning with Meta's reason, and it can't be picked again", async () => {
+    Object.assign(s.def, { state: "lost", problem: "Paused in Meta", options: [{ id: "cp-two", name: "Second template" }] });
+    open("/whatsapp-followups?tab=templates");
+    const el = await section();
+    const alert = within(el).getByRole("alert").textContent;
+    expect(alert).toContain("“General template” is no longer approved, so there is no default message now");
+    expect(alert).toContain("Paused in Meta");
+    expect((within(el).getByRole("option", { name: "General template" }) as HTMLOptionElement).disabled).toBe(true);
+  });
+
+  it("Email: the default is picked and approved in the section; not approved yet is a warning", async () => {
+    Object.assign(s.templates[2]!, { state: "not_approved" });
+    Object.assign(s.def, { state: "unapproved", templateName: "General mail" });
+    open("/email-followups?tab=templates");
+    const el = await section();
+    expect(within(el).getByRole("alert").textContent).toContain("“General mail” is not approved yet");
+    click(el, "Approve");
+    await confirmDialog("Approve");
+    await waitFor(() => expect(writes()).toEqual([{ path: "/api/email-followups/templates/approve", json: { industryId: "", language: "en" } }]));
+    fireEvent.change(within(el).getByRole("combobox", { name: "Template: Default message" }), { target: { value: "t-doc" } });
+    await waitFor(() => expect(writes()[1]).toEqual({ path: "/api/email-followups/templates", json: { industryId: "", language: "en", templateId: "t-doc" } }));
+  });
+
+  it.each(["whatsapp", "email"] as const)("%s: editors see it but can't change anything", async (channel) => {
+    s.role = "EDITOR";
+    open(`/${channel}-followups?tab=templates`);
+    const el = await section();
+    expect(within(el).queryByRole("combobox")).toBeNull();
+    for (const name of [MISSING, UNCLEAR_ON]) {
+      expect(toggle(el, name).disabled).toBe(true);
+      fireEvent.click(toggle(el, name));
+    }
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(writes()).toEqual([]);
+  });
+
+  it("the email window: the default is pre-selected when the industry has no template, and another one can be chosen", async () => {
+    s.preview = { templateId: "t-gen", templateName: "General mail", generic: true, templates: [{ id: "t-gen", name: "General mail", generic: true }, { id: "t-doc", name: "Doctor mail", generic: false }] };
+    open("/email-followups");
+    click(await rowOf("Ravi"), "Send email");
+    const modal = await screen.findByTestId("ef-send-modal");
+    const select = (await within(modal).findByLabelText("Template")) as HTMLSelectElement;
+    expect(select.value).toBe("t-gen");
+    expect([...select.options].map((o) => o.textContent)).toEqual(["General mail (default message)", "Doctor mail"]);
+    fireEvent.change(select, { target: { value: "t-doc" } });
+    await waitFor(() => expect(s.calls.some((c) => c.path === "/api/email-followups/leads/Ravi/preview?templateId=t-doc")).toBe(true));
+    await waitFor(() => expect((within(modal).getByRole("button", { name: "Send now" }) as HTMLButtonElement).disabled).toBe(false));
+    click(modal, "Send now");
+    await waitFor(() => expect(writes()).toEqual([{ path: "/api/email-followups/send", json: { leadIds: ["Ravi"], templateId: "t-doc" } }]));
+  });
+
+  it("the rows say the default message was used and why, also when it failed", async () => {
+    s.leads = [lead("Ravi", { status: "sent", sentVia: "auto", copyName: "General template", defaultUsed: "missing" }), lead("Bala", { status: "failed", sentVia: "auto", copyName: "General template", defaultUsed: "unclear" })];
+    open("/whatsapp-followups?tab=all");
+    expect((await rowOf("Ravi")).textContent).toContain("General template · Default message, industry template missing");
+    expect((await rowOf("Bala")).textContent).toContain("General template · Default message, industry unclear");
+    cleanup();
+    s.emails = [mail(lead("Devi"), { status: "failed", sentVia: "auto", templateName: "General mail", generic: true, defaultUsed: "unclear" })];
+    open("/email-followups?tab=all");
+    expect((await rowOf("Devi")).textContent).toContain("General mail · Default message, industry unclear");
+  });
+
+  it.each(["ta", "hi", "te", "kn", "ml"])("%s: the section and the question are translated", async (code) => {
+    const texts = (l: string) => JSON.parse(readFileSync(resolve(__dirname, `../src/i18n/locales/${l}.json`), "utf8")).followups.default;
+    const [own, en] = [texts(code), texts("en")];
+    await showLanguage(code);
+    try {
+      open("/whatsapp-followups?tab=templates");
+      const el = await section();
+      expect(el.textContent).toContain(own.body);
+      expect(el.textContent).toContain(own.hint.unclear);
+      fireEvent.click(toggle(el, own.option.unclear));
+      expect((await screen.findByRole("alertdialog")).textContent).toContain(own.who.unclear);
+      for (const k of Object.keys(en)) if (k !== "title") expect(own[k], k).not.toEqual(en[k]);
+    } finally {
+      await showLanguage("en");
+    }
   });
 });
 

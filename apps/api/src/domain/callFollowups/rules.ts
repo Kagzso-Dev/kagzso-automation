@@ -341,10 +341,16 @@ export function pickCopy(copies: readonly CopyLite[], want: { industryId: string
 
 /**
  * 0063: the industry's own copy, else the GENERIC one (a company copy in the call's language). Pre-selected for a person's
- * send; an automatic send uses the Generic one only when the industry itself is confirmed (autoRules.ts).
+ * send; which one an automatic send may use is autoRules.ts's (0065: only the default message, and only when its option
+ * is ON). `defaultId`: the default message of this language, picked first among the Generic ones while it can be used.
  */
-export function pickCopyOrGeneric(copies: readonly CopyLite[], want: { industryId: string | null; clientId: string | null; listingId: string | null; language: string }): CopyLite | null {
-  return pickCopy(copies, want) ?? (want.industryId ? pickCopy(copies, { ...want, industryId: null }) : null);
+export function pickCopyOrGeneric(
+  copies: readonly CopyLite[],
+  want: { industryId: string | null; clientId: string | null; listingId: string | null; language: string },
+  defaultId?: string | null,
+): CopyLite | null {
+  const own = want.industryId ? pickCopy(copies, want) : null;
+  return own ?? pickCopy(copies.filter((c) => c.id === defaultId), { ...want, industryId: null }) ?? pickCopy(copies, { ...want, industryId: null });
 }
 
 /** What fills the placeholders at send time. */
@@ -468,7 +474,7 @@ export function followUpBlocks(i: BlockInput): Block[] {
   if (i.manualCheck) add("industry_unconfirmed", `${MANUAL_CHECK_TEXT}.`);
   if (i.consentProblem) add("no_consent_evidence", i.consentProblem);
   if (i.suppressed) add("suppressed", `${i.suppressed}.`);
-  if (!i.copyName) add("no_template", "No approved template copy for this industry and language, and no Generic one either: add one in Templates.");
+  if (!i.copyName) add("no_template", "No approved template copy for this industry and language, and no default message set: add one in Templates.");
   else {
     if (i.duplicate) add("duplicate_template", "This number already received this template (from this or any other feature).");
     if (!i.approval.checked) add("template_not_approved", `Meta could not be asked whether “${i.copyName}” is approved right now (${i.approval.detail}). Try again.`);

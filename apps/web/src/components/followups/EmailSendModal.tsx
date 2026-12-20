@@ -2,7 +2,7 @@
 // industry, every rule that stops it, and Send now or a time. The API checks every rule again.
 
 import { useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
 import { t } from "../../i18n";
 import { api } from "../../lib/api";
 import type { BulkSendResult } from "../../lib/callFollowups";
@@ -18,9 +18,11 @@ export function EmailSendModal({ item, onClose }: { item: EmailItem; onClose: ()
   const toast = useToast();
   const refresh = useRefreshFollowUps();
   const name = who(lead);
+  const [templateId, setTemplateId] = useState<string | null>(null); // null: the one the API picks (the industry's, else the default)
   const preview = useQuery({
-    queryKey: [...EMAIL_FOLLOWUPS_KEY, "preview", lead.id],
-    queryFn: () => api<EmailPreview>(`${EMAIL_FOLLOWUPS_API}/leads/${lead.id}/preview`, { notify: false }),
+    queryKey: [...EMAIL_FOLLOWUPS_KEY, "preview", lead.id, templateId],
+    queryFn: () => api<EmailPreview>(`${EMAIL_FOLLOWUPS_API}/leads/${lead.id}/preview${templateId ? `?templateId=${encodeURIComponent(templateId)}` : ""}`, { notify: false }),
+    placeholderData: keepPreviousData,
     retry: false,
     gcTime: 0,
   });
@@ -40,7 +42,7 @@ export function EmailSendModal({ item, onClose }: { item: EmailItem; onClose: ()
   });
   const send = useMutation({
     mutationFn: async (at: string | null) => {
-      const r = await api<BulkSendResult>(`${EMAIL_FOLLOWUPS_API}/send`, { method: "POST", json: { leadIds: [lead.id], ...(at ? { scheduledAt: at } : {}) }, notify: false });
+      const r = await api<BulkSendResult>(`${EMAIL_FOLLOWUPS_API}/send`, { method: "POST", json: { leadIds: [lead.id], ...(templateId ? { templateId } : {}), ...(at ? { scheduledAt: at } : {}) }, notify: false });
       if (!r.accepted) throw new Error(r.results[0]?.error ?? t("common.somethingWrong"));
     },
     onSuccess: (_r, at) => {
@@ -82,10 +84,29 @@ export function EmailSendModal({ item, onClose }: { item: EmailItem; onClose: ()
               </div>
               <div>
                 <div className="label">{t("followups.industry.label")}</div>
-                <IndustrySelect lead={lead} channel="email" editable className="!h-10 !text-sm" />
-                <p className="mt-1 text-xs text-slate-550">
-                  {!p.templateName ? t("followups.bulk.noTemplate") : p.generic ? t("emailFollowups.preview.generic", { name: p.templateName }) : p.templateName}
-                </p>
+                {/* Another industry brings its own template again. */}
+                <div onChange={() => setTemplateId(null)}>
+                  <IndustrySelect lead={lead} channel="email" editable className="!h-10 !text-sm" />
+                </div>
+                {p.templates?.length ? (
+                  <>
+                    <label className="label mt-3" htmlFor="ef-template">
+                      {t("emailFollowups.templates.template")}
+                    </label>
+                    <select id="ef-template" className="input" value={templateId ?? p.templateId ?? ""} onChange={(e) => setTemplateId(e.target.value || null)}>
+                      {p.templateId && p.templates.some((x) => x.id === p.templateId) ? null : <option value={p.templateId ?? ""}>{p.templateName ?? t("followups.bulk.noTemplate")}</option>}
+                      {p.templates.map((x) => (
+                        <option key={x.id} value={x.id}>
+                          {x.generic ? t("followups.default.optionName", { name: x.name }) : x.name}
+                        </option>
+                      ))}
+                    </select>
+                  </>
+                ) : (
+                  <p className="mt-1 text-xs text-slate-550">
+                    {!p.templateName ? t("followups.bulk.noTemplate") : p.generic ? t("emailFollowups.preview.generic", { name: p.templateName }) : p.templateName}
+                  </p>
+                )}
               </div>
             </div>
             {p.html ? (

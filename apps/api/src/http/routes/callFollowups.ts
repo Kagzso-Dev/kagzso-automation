@@ -37,6 +37,7 @@ import { rateLimit } from "express-rate-limit";
 import { z } from "zod";
 import { AI_CALL_LANGUAGES } from "@dispatch/shared";
 import * as catalog from "../../domain/callFollowups/catalog.js";
+import * as defaults from "../../domain/callFollowups/defaults.js";
 import { convertTemplateMapOnce } from "../../domain/callFollowups/convert.js";
 import { setLeadIndustry } from "../../domain/callFollowups/manualCheck.js";
 import * as schedule from "../../domain/callFollowups/schedule.js";
@@ -258,6 +259,41 @@ callFollowupsRouter.post(
   admin,
   safe(async (req, res) => {
     res.json(await catalog.recheckCopy(req.params.id, me(req)));
+  }),
+);
+
+/* ================================================================== the default message (0065), WhatsApp and Email */
+
+const defaultChannel = z.enum(["whatsapp", "email"]);
+const callLanguage = z.string().refine((l) => (AI_CALL_LANGUAGES as readonly string[]).includes(l), "Unknown language");
+callFollowupsRouter.get(
+  "/default-message",
+  read,
+  viewer,
+  safe(async (req, res) => {
+    const q = parse(z.object({ channel: defaultChannel, language: callLanguage }), req.query);
+    res.json(await defaults.defaultMessageView(q.channel, q.language));
+  }),
+);
+// WhatsApp only: Email's is the Generic row of PUT /api/email-followups/templates (and its approval).
+callFollowupsRouter.put(
+  "/default-message/template",
+  write,
+  admin,
+  safe(async (req, res) => {
+    const b = parse(z.object({ language: callLanguage, copyId: id.nullable() }), req.body ?? {});
+    await defaults.setWaDefault(b, me(req));
+    res.json(await defaults.defaultMessageView("whatsapp", b.language));
+  }),
+);
+callFollowupsRouter.put(
+  "/default-message/options",
+  write,
+  admin,
+  safe(async (req, res) => {
+    const b = parse(z.object({ channel: defaultChannel, language: callLanguage, missing: z.boolean().optional(), unclear: z.boolean().optional(), confirm: z.boolean().optional() }), req.body ?? {});
+    await defaults.setDefaultOptions(b.channel, b, me(req));
+    res.json(await defaults.defaultMessageView(b.channel, b.language));
   }),
 );
 

@@ -18,7 +18,8 @@ import { AI_CALL_LANGUAGES } from "@dispatch/shared";
 import { prisma } from "../../prisma.js";
 import { getTemplateVerification } from "../whatsappTemplateVerify.js";
 import { PENDING_TEMPLATE_RECHECK_MS } from "../../config/interestedLeads.js";
-import { logEvent, type Actor } from "../interestedLeads/store.js";
+import { getSettings, logEvent, type Actor } from "../interestedLeads/store.js";
+import { waDefaultIds } from "./defaults.js";
 import {
   approvalOf,
   callLanguageOf,
@@ -426,13 +427,21 @@ export async function updateCopy(id: string, body: CopyInput, actor: Actor) {
     data.name = name;
   }
   if (body.language !== undefined) data.language = languageChecked(body.language);
-  if (before.kind === "company" && (kind !== "company" || (data.language && data.language !== before.language))) await assertNotLastGeneric(before.language);
+  if (before.kind === "company" && (kind !== "company" || (data.language && data.language !== before.language))) {
+    await assertNotDefault(before.id);
+    await assertNotLastGeneric(before.language);
+  }
   const has = fillScope({ kind, industryId, clientId, listingId });
   const map = body.placeholderMap ?? (before.placeholderMap as Record<string, string> | null) ?? {};
   data.placeholderMap = mapChecked(stringList(before.placeholders), map, has);
   const row = await prisma.followUpTemplateCopy.update({ where: { id }, data });
   await logEvent({ type: "catalog_changed", newValue: "template copy changed", detail: row.name.slice(0, 500), actor });
   return row;
+}
+
+/** 0065: the default message of a language can't be deleted or turned into another kind while it is picked. */
+async function assertNotDefault(id: string) {
+  if (Object.values(waDefaultIds(await getSettings())).includes(id)) throw conflict("This is the default message for this language: choose another default message first, then change or delete this one.");
 }
 
 /** 0063: Generic is the fallback of every industry: a language's last one can only be replaced, not removed. */
@@ -444,7 +453,10 @@ async function assertNotLastGeneric(language: string) {
 export async function deleteCopy(id: string, actor: Actor) {
   const c = await prisma.followUpTemplateCopy.findUnique({ where: { id } });
   if (!c) throw notFound("Template copy");
-  if (c.kind === "company") await assertNotLastGeneric(c.language);
+  if (c.kind === "company") {
+    await assertNotDefault(c.id);
+    await assertNotLastGeneric(c.language);
+  }
   await prisma.followUpTemplateCopy.delete({ where: { id } });
   await logEvent({ type: "catalog_changed", newValue: "template copy deleted", detail: `${c.name} (the WhatsApp template is unchanged)`.slice(0, 500), actor });
 }

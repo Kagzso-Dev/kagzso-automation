@@ -28,6 +28,7 @@ import {
 } from "../../lib/callFollowups";
 import { INTERESTED_LEADS_KEY } from "../../lib/interestedLeads";
 import { useConfirm } from "../confirm";
+import { DefaultMessageSection } from "../followups/DefaultMessage";
 import { useToast } from "../toast";
 import { Badge, EmptyState, ErrorNote, Modal, Spinner, Table } from "../ui";
 import { ListSearch, NoSearchResults, useListSearch } from "../ListSearch";
@@ -103,6 +104,8 @@ export function TemplatesTab({ language, languageName, canEdit }: { language: st
           </ul>
         )}
       </section>
+
+      <DefaultMessageSection channel="whatsapp" language={language} canEdit={canEdit} />
 
       <CopiesSection
         language={language}

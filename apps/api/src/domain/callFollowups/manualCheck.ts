@@ -7,7 +7,8 @@ import type { InterestedLead, Prisma } from "@prisma/client";
 import { interestTagLabel } from "../interestedLeads/rules.js";
 import { logger } from "../../logger.js";
 import { prisma } from "../../prisma.js";
-import { consentLinesOf, InterestedLeadsError, logEvent, type Actor } from "../interestedLeads/store.js";
+import { consentLinesOf, getSettings, InterestedLeadsError, logEvent, type Actor } from "../interestedLeads/store.js";
+import { waDefaultIds } from "./defaults.js";
 import { clientForAgent, copiesFor, copyLite, listingsFor, listingLite } from "./matching.js";
 import { INDUSTRY_CONFLICT_REASON, pickCopyOrGeneric, suggestListings } from "./rules.js";
 
@@ -40,6 +41,7 @@ export async function setLeadIndustry(leadId: string, industryId: string | null,
     const copy = pickCopyOrGeneric(
       (await copiesFor(lead.language)).map((c) => copyLite(c.row, c.unusable)),
       { industryId: industry?.id ?? null, clientId: client?.id ?? null, listingId: suggested[0] ?? null, language: lead.language },
+      waDefaultIds(await getSettings())[lead.language],
     );
     Object.assign(data, { clientId: client?.id ?? null, suggestedListingIds: suggested, listingId: null, copyId: copy?.id ?? null });
     if (lead.status === "needs_review") {

@@ -118,7 +118,7 @@ const ENGLISH_ONLY = ["leads.subtitle_an"];
  * Still to translate: these show in English in every language. Take a line out once the five files have it.
  * A new English text that is neither translated nor listed here fails the test, so none is forgotten.
  */
-const TO_TRANSLATE = [/^followups\./, /^emailFollowups\./, /^status\.scheduled$/, /^sendDialog\.matchedBy\.person$/, /^leads\.column\.(industry|comments)$/];
+const TO_TRANSLATE = [/^followups\.(?!auto\.|default\.)/, /^emailFollowups\./, /^status\.scheduled$/, /^sendDialog\.matchedBy\.person$/, /^leads\.column\.(industry|comments)$/];
 
 describe("the language files", () => {
   it("one file = one language, named in its own script, with its font and direction", () => {

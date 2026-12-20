@@ -29,6 +29,23 @@ export async function resolveEmailTemplate(industryId: string | null, language: 
   return null;
 }
 
+/** Every approved template of this language (Generic first), each once: what a person can pick for one email. */
+export async function approvedEmailTemplates(language: string): Promise<{ id: string; name: string; generic: boolean }[]> {
+  const links = await prisma.followUpEmailTemplate.findMany({ where: { language } });
+  const templates = new Map((await prisma.template.findMany({ where: { id: { in: links.map((l) => l.templateId) } }, select: { id: true, name: true, updatedAt: true } })).map((t) => [t.id, t]));
+  const out = new Map<string, { id: string; name: string; generic: boolean }>();
+  for (const l of [...links].sort((a, b) => Number(b.industryId === GENERIC) - Number(a.industryId === GENERIC))) {
+    const t = templates.get(l.templateId);
+    if (t && !out.has(t.id) && stateOf(l, t) === "approved") out.set(t.id, { id: t.id, name: t.name, generic: l.industryId === GENERIC });
+  }
+  return [...out.values()];
+}
+
+/** The default email of this language was picked but can't be used now (not approved, changed since, deleted)? */
+export async function emailDefaultLost(language: string): Promise<boolean> {
+  return !!(await prisma.followUpEmailTemplate.findFirst({ where: { industryId: GENERIC, language } })) && !(await resolveEmailTemplate(null, language));
+}
+
 /** Every industry (and Generic first) with its email template in this language, and the templates that can be picked. */
 export async function listEmailTemplates(language: string) {
   const [industries, links, templates] = await Promise.all([

@@ -1,14 +1,20 @@
+/** Light tracks for a switch that has its own colour; without one it is the app's accent, as everywhere else. */
+const TRACK = { green: "bg-green-300", red: "bg-red-300" } as const;
+
 /** The on/off switch used in Settings (Sidebar menu, AI call languages). */
 export function Switch({
   on,
   label,
   disabled,
+  color,
   onChange,
 }: {
   on: boolean;
   /** Read by screen readers (the visible text sits next to the switch). */
   label: string;
   disabled?: boolean;
+  /** A light green or light red track while ON; OFF is then neutral gray. */
+  color?: keyof typeof TRACK;
   onChange: (on: boolean) => void;
 }) {
   return (
@@ -20,7 +26,7 @@ export function Switch({
       disabled={disabled}
       onClick={() => onChange(!on)}
       className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-[background-color,box-shadow] duration-200 ease-in-out-soft disabled:opacity-50 ${
-        on ? "bg-gradient-accent shadow-[0_2px_8px_rgba(0,194,255,0.3)]" : "bg-line-strong"
+        color ? (on ? TRACK[color] : "bg-gray-300") : on ? "bg-gradient-accent shadow-[0_2px_8px_rgba(0,194,255,0.3)]" : "bg-line-strong"
       }`}
     >
       <span

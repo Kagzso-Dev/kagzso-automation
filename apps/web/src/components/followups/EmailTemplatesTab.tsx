@@ -1,8 +1,7 @@
-// Email follow-ups → Templates: which email template each industry (and Generic, the fallback) uses in this language, its
-// approval by an admin, the industry's automatic-email switch, and the automatic email's own settings. The templates
+// Email follow-ups → Templates: which email template each industry uses in this language, its approval by an admin, the
+// industry's automatic-email switch, the default message (the Generic template), and the settings. The templates
 // themselves (subject + body) are written in Email Templates; a change there needs a new approval here.
 
-import { TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation } from "@tanstack/react-query";
@@ -15,6 +14,7 @@ import { EMAIL_FOLLOWUPS_API, EMAIL_TEST_MAX, useEmailTemplates, type EmailConfi
 import { useConfirm } from "../confirm";
 import { useToast } from "../toast";
 import { ErrorNote, Spinner } from "../ui";
+import { DefaultMessageSection } from "./DefaultMessage";
 import { useRefreshFollowUps } from "./industry";
 import { language as languageInfo } from "./leads";
 import { PILL, TONE } from "./parts";
@@ -36,6 +36,7 @@ export function EmailTemplatesTab({ language, config }: { language: string; conf
   if (q.isLoading) return <Spinner />;
   if (!q.data) return <ErrorNote error={q.error} />;
   const { items, templates } = q.data;
+  const generic = items.find((i) => !i.industryId);
   const industriesPage = `${isAiCallLanguage(language) ? aiCallLanguagePath(language, FOLLOWUPS_PATH) : FOLLOWUPS_PATH}?tab=templates`;
   return (
     <div className="space-y-8">
@@ -56,11 +57,6 @@ export function EmailTemplatesTab({ language, config }: { language: string; conf
             </Link>
           </div>
         </div>
-        {items.some((i) => !i.industryId && i.state === "approved") ? null : (
-          <p role="alert" className="flex gap-2 rounded-lg border border-warn-bright/40 bg-warn-soft px-3 py-2 text-[13px] text-warn">
-            <TriangleAlert size={16} className="mt-0.5 shrink-0" aria-hidden="true" /> {t("emailFollowups.templates.missing")}
-          </p>
-        )}
         <div className="overflow-x-auto rounded-lg border border-line bg-surface shadow-card">
           <table className="w-full min-w-[860px] text-left text-[13px]">
             <thead className="bg-surface-sunken text-xs text-slate-550">
@@ -73,24 +69,49 @@ export function EmailTemplatesTab({ language, config }: { language: string; conf
               </tr>
             </thead>
             <tbody>
-              {items.map((row) => (
-                <TemplateRow key={row.industryId} row={row} language={language} templates={templates} canEdit={config.canEdit} />
-              ))}
+              {items
+                .filter((i) => i.industryId)
+                .map((row) => (
+                  <TemplateRow key={row.industryId} row={row} language={language} templates={templates} canEdit={config.canEdit} />
+                ))}
             </tbody>
           </table>
         </div>
       </section>
+      {generic ? (
+        <DefaultMessageSection
+          channel="email"
+          language={language}
+          canEdit={config.canEdit}
+          picker={
+            <div className="flex flex-wrap items-center gap-3 text-sm">
+              <TemplateSelect row={generic} language={language} templates={templates} canEdit={config.canEdit} />
+              <TemplateState row={generic} language={language} canEdit={config.canEdit} />
+              {generic.subject ? (
+                <span className="text-slate-600">
+                  {t("emailFollowups.preview.subject")}: {generic.subject}
+                </span>
+              ) : null}
+            </div>
+          }
+        />
+      ) : null}
       {config.canEdit ? <AutoSettings key={`${config.dailyCap}|${config.testAllowlist.join()}`} config={config} /> : null}
     </div>
   );
 }
 
-function TemplateRow({ row: r, language, templates, canEdit }: { row: EmailTemplateRow; language: string; templates: EmailTemplates["templates"]; canEdit: boolean }) {
+interface RowProps {
+  row: EmailTemplateRow;
+  language: string;
+  canEdit: boolean;
+}
+const nameOf = (r: EmailTemplateRow) => (r.industryId ? r.name : t("followups.default.name"));
+
+function TemplateSelect({ row: r, language, templates, canEdit }: RowProps & { templates: EmailTemplates["templates"] }) {
   const save = useSave();
-  const confirm = useConfirm();
   const generic = !r.industryId;
-  const name = generic ? t("followups.industry.generic") : r.name;
-  const template = r.templateName ?? "";
+  const none = generic ? t("followups.default.none") : t("emailFollowups.templates.none");
   const pick = (templateId: string | null) =>
     save.mutate({
       path: `${EMAIL_FOLLOWUPS_API}/templates`,
@@ -98,6 +119,34 @@ function TemplateRow({ row: r, language, templates, canEdit }: { row: EmailTempl
       json: { industryId: r.industryId, language, templateId },
       done: t(templateId ? "emailFollowups.templates.saved" : "emailFollowups.templates.removed"),
     });
+  if (!canEdit) return <>{r.templateName ?? none}</>;
+  return (
+    <select
+      className="fu-field fu-field-sm w-full max-w-[260px]"
+      aria-label={`${t("emailFollowups.templates.template")}: ${nameOf(r)}`}
+      value={r.templateId ?? ""}
+      disabled={save.isPending}
+      onChange={(e) => pick(e.target.value || null)}
+    >
+      {/* The default message can be replaced, not removed. */}
+      <option value="" disabled={generic}>
+        {none}
+      </option>
+      {r.templateId && !templates.some((x) => x.id === r.templateId) ? <option value={r.templateId}>{t("emailFollowups.templates.state.deleted")}</option> : null}
+      {templates.map((x) => (
+        <option key={x.id} value={x.id}>
+          {x.name}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function TemplateState({ row: r, language, canEdit }: RowProps) {
+  const save = useSave();
+  const confirm = useConfirm();
+  const name = nameOf(r);
+  const template = r.templateName ?? "";
   const approve = async () => {
     const ok = await confirm({
       title: t("emailFollowups.templates.approveTitle", { name: template, industry: name }),
@@ -106,6 +155,22 @@ function TemplateRow({ row: r, language, templates, canEdit }: { row: EmailTempl
     });
     if (ok) save.mutate({ path: `${EMAIL_FOLLOWUPS_API}/templates/approve`, method: "POST", json: { industryId: r.industryId, language }, done: t("emailFollowups.templates.approved", { name: template }) });
   };
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {r.state ? <span className={`${PILL} ${r.state === "approved" ? TONE.ok : r.state === "deleted" ? TONE.crit : TONE.warn}`}>{t(`emailFollowups.templates.state.${r.state}`)}</span> : "—"}
+      {canEdit && (r.state === "not_approved" || r.state === "changed") ? (
+        <button type="button" className="fu-btn fu-btn-sm" disabled={save.isPending} onClick={() => void approve()}>
+          {t("emailFollowups.templates.approve")}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+function TemplateRow({ row: r, language, templates, canEdit }: RowProps & { templates: EmailTemplates["templates"] }) {
+  const save = useSave();
+  const confirm = useConfirm();
+  const name = r.name;
   const setAuto = async (on: boolean) => {
     if (on && !(await confirm({ title: t("emailFollowups.templates.autoTitle", { name }), body: t("emailFollowups.templates.autoBody", { name }), confirmText: t("emailFollowups.templates.autoConfirm") }))) return;
     save.mutate({
@@ -121,52 +186,21 @@ function TemplateRow({ row: r, language, templates, canEdit }: { row: EmailTempl
         {name}
       </th>
       <td className="px-3 py-3">
-        {canEdit ? (
-          <select
-            className="fu-field fu-field-sm w-full max-w-[260px]"
-            aria-label={`${t("emailFollowups.templates.template")}: ${name}`}
-            value={r.templateId ?? ""}
-            disabled={save.isPending}
-            onChange={(e) => pick(e.target.value || null)}
-          >
-            <option value="" disabled={generic}>
-              {generic ? t("emailFollowups.templates.noneGeneric") : t("emailFollowups.templates.none")}
-            </option>
-            {r.templateId && !templates.some((x) => x.id === r.templateId) ? <option value={r.templateId}>{t("emailFollowups.templates.state.deleted")}</option> : null}
-            {templates.map((x) => (
-              <option key={x.id} value={x.id}>
-                {x.name}
-              </option>
-            ))}
-          </select>
-        ) : (
-          (r.templateName ?? (generic ? "—" : t("emailFollowups.templates.none")))
-        )}
+        <TemplateSelect row={r} language={language} templates={templates} canEdit={canEdit} />
       </td>
       <td className="max-w-[280px] px-3 py-3 text-slate-600">{r.subject ?? "—"}</td>
       <td className="px-3 py-3">
-        <div className="flex flex-wrap items-center gap-2">
-          {r.state ? <span className={`${PILL} ${r.state === "approved" ? TONE.ok : r.state === "deleted" ? TONE.crit : TONE.warn}`}>{t(`emailFollowups.templates.state.${r.state}`)}</span> : "—"}
-          {canEdit && (r.state === "not_approved" || r.state === "changed") ? (
-            <button type="button" className="fu-btn fu-btn-sm" disabled={save.isPending} onClick={() => void approve()}>
-              {t("emailFollowups.templates.approve")}
-            </button>
-          ) : null}
-        </div>
+        <TemplateState row={r} language={language} canEdit={canEdit} />
       </td>
       <td className="px-3 py-3">
-        {generic ? (
-          "—"
-        ) : (
-          <input
-            type="checkbox"
-            className="h-4 w-4"
-            aria-label={t("emailFollowups.templates.autoFor", { name })}
-            checked={r.autoSend}
-            disabled={!canEdit || save.isPending}
-            onChange={(e) => void setAuto(e.target.checked)}
-          />
-        )}
+        <input
+          type="checkbox"
+          className="h-4 w-4"
+          aria-label={t("emailFollowups.templates.autoFor", { name })}
+          checked={r.autoSend}
+          disabled={!canEdit || save.isPending}
+          onChange={(e) => void setAuto(e.target.checked)}
+        />
       </td>
     </tr>
   );

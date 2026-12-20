@@ -48,12 +48,14 @@ import { logger } from "../../logger.js";
 import { prisma } from "../../prisma.js";
 import { normalizeWhatsAppPhone } from "../whatsappPhone.js";
 import { templateCheck } from "../callFollowups/catalog.js";
+import { defaultOnSince, waDefault, waDefaultIds, waitsForDefault } from "../callFollowups/defaults.js";
 import { followUpDeps } from "../callFollowups/deps.js";
 import { stringList } from "../callFollowups/rules.js";
 import type { Evaluation } from "../callFollowups/send.js";
 import { decideForAuto } from "./autoRules.js";
 import { qualifyLead } from "./contacts.js";
 import { deps } from "./deps.js";
+import { DRAFT_APPROVED, holdDrafts, noteHeldDrafts, releaseDrafts } from "./draftGuard.js";
 import type { Gate } from "./rules.js";
 import { cancelSendIfWaiting, effectiveMode, getSettings, InterestedLeadsError, latestSend, logEvent, messagingLimit, type Actor } from "./store.js";
 
@@ -103,8 +105,9 @@ export async function autoSendTick(now = new Date()): Promise<AutoTickResult> {
   if (s.pausedAt) return { ...out, held: `Paused: ${s.pausedReason ?? ""}` };
 
   const autoIndustryIds = (await prisma.followUpIndustry.findMany({ where: { autoSend: true }, select: { id: true } })).map((i) => i.id);
-  // No industry switched on: nothing can be sent, so Meta is not asked anything either.
-  if (!autoIndustryIds.length) return out;
+  // No industry switched on, and no default message for an unclear one (0065): nothing can be sent, so Meta is not asked
+  // anything either.
+  if (!autoIndustryIds.length && !defaultOnSince(s, "whatsapp", "unclear")) return out;
   const check = await pauseCheck(s, now, autoIndustryIds);
   if (check.pause) {
     await pauseFullAuto(check.pause, null, now);
@@ -149,6 +152,17 @@ async function candidates(s: InterestedLeadSettings, now: Date, autoIndustryIds:
     orderBy: { analysedAt: "asc" },
     take: AUTO_SCAN * 3,
   });
+  // 0065: Manual Check leads where only the industry is unclear, while the default message is ON for them.
+  const unclearFrom = defaultOnSince(s, "whatsapp", "unclear");
+  if (unclearFrom) {
+    const unclear = await prisma.interestedLead.findMany({
+      where: { status: "needs_review", deletedAt: null, sentVia: null, interested: true, whatsappConsent: true, industryConfirmed: false, industryConfirmedByEmail: null, analysedAt: { gte: unclearFrom > from ? unclearFrom : from } },
+      orderBy: { analysedAt: "asc" },
+      take: AUTO_SCAN * 3,
+    });
+    leads.push(...unclear.filter((l) => waitsForDefault(l, s)));
+    leads.sort((a, b) => a.analysedAt!.getTime() - b.analysedAt!.getTime());
+  }
   const claimed = new Set(
     leads.length ? (await prisma.interestedLeadAuto.findMany({ where: { leadId: { in: leads.map((l) => l.id) } }, select: { leadId: true } })).map((r) => r.leadId) : [],
   );
@@ -193,7 +207,10 @@ async function processLead(picked: InterestedLead, existing: InterestedLeadAuto 
   // Read again after the claim: what a person did meanwhile counts.
   const lead = await prisma.interestedLead.findUnique({ where: { id: picked.id } });
   // A person sent, dismissed, deleted or reviewed it meanwhile: Full auto leaves it alone.
-  if (!lead || lead.deletedAt || lead.status !== "new" || lead.sentVia) {
+  // 0065: an unclear lead waits in Manual Check (needs_review) for the default message. Once a person chose the industry,
+  // it is that person's to send.
+  const open = lead && (lead.status === "new" || (lead.status === "needs_review" && lead.industryConfirmed === false));
+  if (!lead || lead.deletedAt || !open || lead.sentVia || lead.industryConfirmedByEmail) {
     await finish(row.id, { state: "review", code: null, reason: "A person handled this lead meanwhile", finishedAt: now });
     return "review";
   }
@@ -211,7 +228,7 @@ async function processLead(picked: InterestedLead, existing: InterestedLeadAuto 
   let d = await decideForAuto(lead, s, now, { ...base, fresh: false });
   const fresh = d.gate.action === "send";
   if (fresh) d = await decideForAuto(lead, s, now, { ...base, fresh: true });
-  const facts = { threshold: d.threshold, confidence: lead.confidence, copyId: d.evaluation?.copy?.id ?? null, listingId: d.listingId, industryId: lead.industryId, testMode: s.testMode };
+  const facts = { threshold: d.threshold, confidence: lead.confidence, copyId: d.evaluation?.copy?.id ?? null, listingId: d.listingId, industryId: lead.industryId, testMode: s.testMode, defaultUsed: d.defaultUsed };
 
   if (d.gate.action !== "send") {
     // Meta could not be asked right before sending: wait, never a "not approved".
@@ -241,7 +258,7 @@ async function settle(lead: InterestedLead, row: InterestedLeadAuto, gate: Exclu
   }
   // The industry's switch is off (turned off while it waited): not Full auto's lead any more — it stays New for a person.
   if (gate.code !== "industry_auto_off")
-    await prisma.interestedLead.updateMany({ where: { id: lead.id, status: "new" }, data: { status: "needs_review", reason: `Full auto: ${gate.reason}`.slice(0, 300) } });
+    await prisma.interestedLead.updateMany({ where: { id: lead.id, status: lead.status, industryConfirmedByEmail: null }, data: { status: "needs_review", reason: `Full auto: ${gate.reason}`.slice(0, 300) } });
   await finish(row.id, { ...facts, state: "review", code: gate.code, reason: gate.reason.slice(0, 300), finishedAt: now });
   // A template that is no longer approved pauses Full auto (when Meta was asked now, right before sending).
   if (fresh && gate.code === "template_not_approved") await pauseFullAuto(`A template is no longer approved in Meta (${gate.reason})`.slice(0, 300), null, now);
@@ -264,7 +281,8 @@ async function queueAuto(lead: InterestedLead, e: Evaluation, row: InterestedLea
   const copy = e.copy!;
   const attempt = lead.sendAttempts + 1;
   const { count } = await prisma.interestedLead.updateMany({
-    where: { id: lead.id, status: "new", deletedAt: null },
+    // The status it was read with, and no industry chosen by a person meanwhile.
+    where: { id: lead.id, status: lead.status, deletedAt: null, industryConfirmedByEmail: null },
     data: { ...(e.consent?.extra ?? {}), status: "sending", templateId: copy.sourceTemplateId, copyId: copy.id, listingId: e.listing?.id ?? null, sentVia: "auto", sendAttempts: attempt, reason: null, result: "queued" },
   });
   if (!count) {
@@ -274,14 +292,18 @@ async function queueAuto(lead: InterestedLead, e: Evaluation, row: InterestedLea
   const send = await prisma.interestedLeadSend.create({
     data: { leadId: lead.id, attempt, via: "auto", templateId: copy.sourceTemplateId, copyId: copy.id, listingId: e.listing?.id ?? null, status: "queued", createdByEmail: null },
   });
+  // One message per call: the call's own WhatsApp drafts in Send Queue can't be approved from here on; one a person
+  // already approved stops this message (draftGuard.ts).
+  const held = await holdDrafts(lead);
   // Kill switch: Stop all now, a mode change or a pause since this tick began → nothing is queued (read fresh, right
   // before the queue). The lead is a person's again, with its attempt not used.
-  const halt = await haltReason();
+  const halt = (await haltReason()) ?? (held.approved ? DRAFT_APPROVED : null);
   if (halt) {
+    await releaseDrafts(held);
     const why = `Not sent: ${halt}`.slice(0, 300);
     await prisma.interestedLeadSend.update({ where: { id: send.id }, data: { status: "cancelled", error: halt.slice(0, 500) } });
     await prisma.interestedLead.updateMany({ where: { id: lead.id, status: "sending" }, data: { status: "needs_review", sentVia: null, sendAttempts: lead.sendAttempts, reason: why, result: null } });
-    await finish(row.id, { ...facts, state: "review", code: "stopped", reason: why, finishedAt: now });
+    await finish(row.id, { ...facts, state: "review", code: halt === DRAFT_APPROVED ? "followup_approved" : "stopped", reason: why, finishedAt: now });
     return "review";
   }
   try {
@@ -303,6 +325,7 @@ async function queueAuto(lead: InterestedLead, e: Evaluation, row: InterestedLea
     // here while it still waits in the queue. A message the worker already took finishes, as with Stop all now.
     const late = await haltReason();
     if (late && (await cancelSendIfWaiting(await latestSend(lead.id), late))) {
+      await releaseDrafts(held);
       const why = `Not sent: ${late}`.slice(0, 300);
       await prisma.interestedLead.updateMany({ where: { id: lead.id, status: "sending" }, data: { status: "needs_review", reason: why, result: null } });
       await finish(row.id, { ...facts, state: "review", code: "stopped", reason: why, sendId: send.id, finishedAt: now });
@@ -311,10 +334,11 @@ async function queueAuto(lead: InterestedLead, e: Evaluation, row: InterestedLea
   } catch (err) {
     const msg = (err instanceof Error ? err.message : String(err)).slice(0, 250);
     await prisma.interestedLeadSend.update({ where: { id: send.id }, data: { status: "failed", error: msg } });
+    await releaseDrafts(held);
     logger.warn({ leadId: lead.id, err: msg }, "interested leads: Full auto — the WhatsApp queue refused the message");
     if (row.attempts < 1) {
       // The queue refused (nothing reached Meta): ONE retry, a minute later.
-      await prisma.interestedLead.updateMany({ where: { id: lead.id, status: "sending" }, data: { status: "new", sentVia: null, result: null, reason: `Full auto: the WhatsApp queue refused the message (${msg}); retried once`.slice(0, 300) } });
+      await prisma.interestedLead.updateMany({ where: { id: lead.id, status: "sending" }, data: { status: lead.status, sentVia: null, result: null, reason: `Full auto: the WhatsApp queue refused the message (${msg}); retried once`.slice(0, 300) } });
       await finish(row.id, { ...facts, state: "waiting", attempts: row.attempts + 1, code: "queue_refused", reason: `The WhatsApp queue refused the message: ${msg}`.slice(0, 300), waitUntil: new Date(now.getTime() + AUTO_RETRY_MS) });
       return "waiting";
     }
@@ -323,6 +347,7 @@ async function queueAuto(lead: InterestedLead, e: Evaluation, row: InterestedLea
     await logEvent({ type: "auto_failed", leadId: lead.id, newValue: copy.name.slice(0, 64), detail: `${numberOf(lead)}: the WhatsApp queue refused the message twice: ${msg}` });
     return "failed";
   }
+  await noteHeldDrafts(held).catch((err) => logger.warn({ leadId: lead.id, err: err instanceof Error ? err.message : String(err) }, "interested leads: the cancelled drafts could not be noted on the timeline"));
   const gap = s.gapMinSec + deps().rand() * Math.max(0, s.gapMaxSec - s.gapMinSec);
   await prisma.interestedLeadSettings.update({ where: { id: SETTINGS_ID }, data: { nextAutoSendAt: new Date(now.getTime() + gap * 1000) } });
   await finish(row.id, { ...facts, state: "sent", code: null, reason: null, sendId: send.id, finishedAt: now });
@@ -330,10 +355,11 @@ async function queueAuto(lead: InterestedLead, e: Evaluation, row: InterestedLea
     type: "auto_sent",
     leadId: lead.id,
     newValue: copy.name.slice(0, 64),
-    detail: `${numberOf(lead)} — attempt ${attempt}; confidence ${lead.confidence?.toFixed(2) ?? "?"} ≥ ${String(facts.threshold)}${e.listing ? `; listing ${e.listing.title}` : ""}${s.testMode ? "; test mode (allowlisted)" : ""}`,
+    detail: `${numberOf(lead)} — attempt ${attempt}; confidence ${lead.confidence?.toFixed(2) ?? "?"} ≥ ${String(facts.threshold)}${e.listing ? `; listing ${e.listing.title}` : ""}${facts.defaultUsed ? `; default message (${facts.defaultUsed})` : ""}${s.testMode ? "; test mode (allowlisted)" : ""}`,
   });
-  // As with a person's send: the lead is qualified (by the AI) and in WhatsApp Contacts, tagged.
-  await qualifyLead(lead.id, "ai", null, now).catch((err) => logger.warn({ leadId: lead.id, err: err instanceof Error ? err.message : String(err) }, "interested leads: Full auto — move to WhatsApp Contacts failed"));
+  // As with a person's send: the lead is qualified (by the AI) and in WhatsApp Contacts, tagged. Not when the call and the
+  // contact record name different industries (0058): the tag would be a guess.
+  if (lead.matchedBy !== "stated_conflict") await qualifyLead(lead.id, "ai", null, now).catch((err) => logger.warn({ leadId: lead.id, err: err instanceof Error ? err.message : String(err) }, "interested leads: Full auto — move to WhatsApp Contacts failed"));
   return "sent";
 }
 
@@ -358,7 +384,7 @@ async function recoverStaleClaims(now: Date) {
       data: { state: "interrupted", reason: "Auto-send interrupted: check before sending", finishedAt: now },
     });
     if (count && lead) {
-      await prisma.interestedLead.updateMany({ where: { id: lead.id, status: "new" }, data: { status: "needs_review", reason: "Auto-send interrupted: check before sending" } });
+      await prisma.interestedLead.updateMany({ where: { id: lead.id, status: { in: ["new", "needs_review"] } }, data: { status: "needs_review", reason: "Auto-send interrupted: check before sending" } });
       logger.warn({ leadId: lead.id }, "interested leads: Full auto claim interrupted — lead moved to Needs review, never resent");
     }
   }
@@ -376,7 +402,9 @@ async function countFrom(s: InterestedLeadSettings, now: Date): Promise<Date> {
  * Whether Full auto must pause (a reason) or send nothing this tick (wait), checked before any send:
  *   opt-outs   ≥ 30 auto messages in the last 24 h (since the last resume) and the share opted out above the setting
  *   failures   the last N auto messages (N = failurePauseCount) all failed
- *   templates  every 15 minutes, Meta asked now about each approved copy of an auto industry: one not approved → pause
+ *   templates  every 15 minutes, Meta asked now about each approved copy of an auto industry: one not approved → pause,
+ *              unless the default message goes instead (0065). The default messages are asked about too: one that lost
+ *              its approval is marked (Templates tab) and counts as no default message, without a pause
  *   quality    Meta's quality rating YELLOW or RED → pause; unreadable / unknown → wait (nothing sent, no pause)
  */
 export async function pauseCheck(s: InterestedLeadSettings, now: Date, autoIndustryIds: string[]): Promise<{ pause?: string; wait?: string }> {
@@ -399,15 +427,24 @@ export async function pauseCheck(s: InterestedLeadSettings, now: Date, autoIndus
   if (finished.length >= s.failurePauseCount && finished.every((x) => x.status === "failed" || x.status === "skipped"))
     return { pause: `The last ${s.failurePauseCount} auto messages all failed` };
 
-  if (autoIndustryIds.length && now.getTime() - lastTemplateSweep >= TEMPLATE_RECHECK_MS) {
-    const copies = await prisma.followUpTemplateCopy.findMany({ where: { industryId: { in: autoIndustryIds }, approvalStatus: "approved" } });
+  const missingOn = !!defaultOnSince(s, "whatsapp", "missing");
+  const defaultIds = missingOn || defaultOnSince(s, "whatsapp", "unclear") ? Object.values(waDefaultIds(s)) : [];
+  if ((autoIndustryIds.length || defaultIds.length) && now.getTime() - lastTemplateSweep >= TEMPLATE_RECHECK_MS) {
+    const defaults = defaultIds.length ? await prisma.followUpTemplateCopy.findMany({ where: { id: { in: defaultIds }, approvalStatus: "approved" } }) : [];
+    const own = autoIndustryIds.length ? await prisma.followUpTemplateCopy.findMany({ where: { industryId: { in: autoIndustryIds }, approvalStatus: "approved" } }) : [];
     let refreshed = false;
-    for (const c of copies) {
+    // The defaults first: whether one can stand in for an industry's template is known by then.
+    for (const c of [...defaults, ...own]) {
       const check = await templateCheck(c.sourceTemplateId, !refreshed);
       refreshed = true;
       if (!check.checked) return { wait: `Meta could not be asked whether the templates are still approved (${check.detail}): nothing sent, retried next tick` };
       if (!check.approved) {
         await prisma.followUpTemplateCopy.update({ where: { id: c.id }, data: { approvalStatus: "not_approved", approvalDetail: check.detail.slice(0, 300) || null, approvalCheckedAt: now } });
+        if (c.kind === "company" || (missingOn && (await waDefault(s, c.language)).copy)) {
+          const then = c.kind === "company" ? "the default message" : "its industry gets the default message";
+          await logEvent({ type: "catalog_changed", oldValue: "approved", newValue: "not_approved", detail: `“${c.name}” (${then}) is no longer approved in Meta: ${check.detail}` });
+          continue;
+        }
         return { pause: `Template “${c.name}” is no longer approved in Meta (${check.detail})`.slice(0, 300) };
       }
     }

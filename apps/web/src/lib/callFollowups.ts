@@ -196,6 +196,37 @@ export interface SendPreview {
 /** A listing as one line in the picker: "2BHK Adyar — Adyar, Chennai — ₹95L". */
 export const listingLine = (l: { title: string; location: string | null; price: string | null }) => [l.title, l.location, l.price].filter(Boolean).join(" — ");
 
+/* ------------------------------------------------------------------ 0065: the default message of a channel and language */
+
+/** Why the default message was used: the industry has no approved template, or the industry is unclear. */
+export type DefaultWhy = "missing" | "unclear";
+
+export interface DefaultMessage {
+  channel: "whatsapp" | "email";
+  language: string;
+  /** The two options of the channel, for every language. */
+  missing: boolean;
+  unclear: boolean;
+  autoOn: boolean;
+  testMode: boolean;
+  templateId: string | null;
+  templateName: string | null;
+  /** The message text (WhatsApp) or the subject (Email). */
+  body: string | null;
+  /** lost: it was approved and no longer is (it counts as none); unapproved: Email only, picked but not approved yet. */
+  state: "none" | "ready" | "lost" | "unapproved";
+  problem: string | null;
+  /** WhatsApp: the approved Generic copies of this language. */
+  options: { id: string; name: string }[];
+}
+
+export const useDefaultMessage = (channel: "whatsapp" | "email", language: string) =>
+  useQuery({
+    queryKey: [...CALL_FOLLOWUPS_KEY, "default-message", channel, language],
+    queryFn: () => api<DefaultMessage>(`${CALL_FOLLOWUPS_API}/default-message?channel=${channel}&language=${encodeURIComponent(language)}`, { notify: false }),
+    retry: false,
+  });
+
 /* ------------------------------------------------------------------ 0063: the industry a person chooses, several leads at once */
 
 /** GET /industry-options?language=: every industry; approved = it has its own approved template (else Generic is used). */

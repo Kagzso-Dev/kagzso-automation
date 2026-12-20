@@ -15,13 +15,15 @@ import { prisma } from "../../prisma.js";
 import { render, RenderError, type RenderInput } from "../../render/render.js";
 import { buildVars } from "../vars.js";
 import { byRestoredFirst, restoredFirstPage } from "../contactRestore.js";
+import { defaultOff, NO_DEFAULT, stopHeard, type DefaultWhy } from "../callFollowups/defaults.js";
 import { isManualCheck } from "../callFollowups/industry.js";
 import { MANUAL_CHECK_TEXT, stringList } from "../callFollowups/rules.js";
 import { checkedItems, checkedTime, type BulkResult } from "../callFollowups/schedule.js";
 import { suppressionKey, suppressionOf } from "../interestedLeads/contacts.js";
-import { getSettings, industryNamesOf, InterestedLeadsError, leadSearchWhere, leadView, logEvent, modeOf, runTotalsOf, type Actor } from "../interestedLeads/store.js";
+import { noteEmailPassedBy } from "../interestedLeads/autoTimeline.js";
+import { consentLinesOf, getSettings, industryNamesOf, InterestedLeadsError, leadSearchWhere, leadView, logEvent, modeOf, runTotalsOf, type Actor } from "../interestedLeads/store.js";
 import { emailDeps } from "./deps.js";
-import { resolveEmailTemplate } from "./templates.js";
+import { approvedEmailTemplates, emailDefaultLost, resolveEmailTemplate, type ResolvedEmailTemplate } from "./templates.js";
 
 /** A person may send or schedule from these. */
 const OPEN = ["new", "manual_check", "failed"];
@@ -38,6 +40,8 @@ export interface EmailEvaluation {
   templateName: string | null;
   /** The Generic template is used (the industry has none of its own, or a person chose Generic). */
   generic: boolean;
+  /** 0065, automatic sending only: the default message is used, and why. */
+  defaultUsed: DefaultWhy | null;
   subject: string | null;
   html: string | null;
   blocks: EmailProblem[];
@@ -47,13 +51,27 @@ export interface EmailEvaluation {
 export const normalizeEmail = (v: string | null | undefined): string | null => (v ?? "").trim().toLowerCase() || null;
 const words = (status: string) => status.replace(/_/g, " ");
 
+export interface EvaluateOptions {
+  /** The statuses it may be sent from. */
+  from?: readonly string[];
+  /** Judged for automatic sending: the default message's two options apply (0065). Otherwise a person decides. */
+  auto?: boolean;
+  /** The template a person picked for this one email (one of the approved ones of the call's language). */
+  templateId?: string | null;
+}
+
+/** Automatic email may look at this call: it is ON, the call was read since, and no person took the industry over. */
+const autoApplies = (lead: InterestedLead, s: InterestedLeadSettings) =>
+  s.emailAutoEnabled && !!s.emailAutoFromAt && !!lead.analysedAt && lead.analysedAt >= s.emailAutoFromAt && !lead.industryConfirmedByEmail;
+
 /** Every rule for one lead's email, read fresh. Nothing is written. */
 export async function evaluateEmail(
   lead: InterestedLead,
   row: Pick<InterestedLeadEmail, "email" | "status" | "attempts"> | null,
   s: InterestedLeadSettings,
-  from: readonly string[] = OPEN,
+  o: EvaluateOptions = {},
 ): Promise<EmailEvaluation> {
+  const from = o.from ?? OPEN;
   const blocks: EmailProblem[] = [];
   const warnings: EmailProblem[] = [];
   const block = (code: string, reason: string) => void blocks.push({ code, reason });
@@ -64,9 +82,14 @@ export async function evaluateEmail(
   else if (row && row.attempts >= EMAIL_MAX_ATTEMPTS) block("not_sendable", `Already tried ${row.attempts} times: not sent again.`);
   if (lead.stopRequested) block("stop_requested", "The customer asked on the call not to be contacted.");
   if (lead.interested !== true) block("not_interested", "The customer was not interested on the call.");
+  if (stopHeard(lead)) warn("stop_heard", "The AI heard a request not to be contacted, but could not quote it: check the call.");
   if (lead.wrongLeadAt) block("wrong_lead", "Marked as a wrong lead.");
-  if (isManualCheck(lead)) block("industry_unconfirmed", `${MANUAL_CHECK_TEXT}.`);
-  else if (lead.industryConfirmed !== true) warn("industry_unconfirmed", "This call is from before industries were checked: choose the industry.");
+  const unclear = isManualCheck(lead);
+  // 0065: an automatic email to a customer whose industry is unclear is the default message, while that is ON.
+  const unclearOff = unclear && o.auto ? defaultOff(s, "email", "unclear", lead) : null;
+  let used: DefaultWhy | null = unclear && o.auto && !unclearOff ? "unclear" : null;
+  if (unclear && !used) block("industry_unconfirmed", unclearOff ? `The industry is unclear. ${unclearOff}.` : `${MANUAL_CHECK_TEXT}.`);
+  else if (!unclear && lead.industryConfirmed !== true) warn("industry_unconfirmed", "This call is from before industries were checked: choose the industry.");
 
   const customer = await emailDeps()
     .customerFor(lead)
@@ -85,12 +108,30 @@ export async function evaluateEmail(
   else if (sup) warn("opted_out", "The customer is on the WhatsApp opt-out list.");
   if (customer?.doNotCall) warn("do_not_call", "The customer is marked Do not call.");
   if (lead.status === "dismissed" && lead.whatsappDeclined !== true) warn("dismissed", "The lead was dismissed on the WhatsApp follow-ups page.");
+  // Automatic email needs the customer's "yes" on the call, like WhatsApp; without it the row is in Manual Check and a person
+  // decides. NOTE: that "yes" is currently the WhatsApp one: the agent asks to send the details on WhatsApp, and the analysis
+  // records whatsappConsent with its transcript lines. When agents ask for email on its own, read that answer here instead.
+  if (lead.whatsappConsent !== true || !consentLinesOf(lead).length) warn("no_consent", "The customer did not clearly say yes on the call to getting the details: a person decides.");
   if ((lead.confidence ?? 0) < fullAutoThreshold(s.confidenceThreshold)) warn("low_confidence", "The AI is not sure enough that the customer was interested.");
 
-  const t = await resolveEmailTemplate(lead.industryId, lead.language);
+  let t: ResolvedEmailTemplate | null;
+  if (o.templateId) {
+    const picked = (await approvedEmailTemplates(lead.language)).find((x) => x.id === o.templateId);
+    const template = picked && (await prisma.template.findUnique({ where: { id: picked.id } }));
+    t = picked && template ? { template, generic: picked.generic } : null;
+  } else t = await resolveEmailTemplate(used === "unclear" ? null : lead.industryId, lead.language);
+  // Only where automatic email is on for the industry: any other row just waits for a person, Generic template and all.
+  if (o.auto && !unclear && lead.industryId && t?.generic && (await prisma.followUpIndustry.findUnique({ where: { id: lead.industryId }, select: { emailAutoSend: true } }))?.emailAutoSend) {
+    const off = defaultOff(s, "email", "missing", lead);
+    if (off) warn("default_off", `No approved email template for ${lead.field ?? "this industry"} in this language. ${off}.`);
+    else used = "missing";
+  }
   let out: { subject: string; html: string } | null = null;
-  if (!t) block("no_template", "No approved email template for this industry and language, and no Generic one either: add one in Templates.");
-  else {
+  if (!t && o.templateId) block("no_template", "The email template picked is not approved any more: pick another one.");
+  else if (!t) {
+    const none = `${NO_DEFAULT}${(await emailDefaultLost(lead.language)) ? " (the one picked is not approved, or changed since)" : ""}`;
+    block("no_template", used === "unclear" ? `The industry is unclear. ${none}: add one in Templates.` : `No approved email template for this industry and language. ${none}: add one in Templates.`);
+  } else {
     try {
       out = renderFor(t.template, lead, contact, email, customer?.businessName ?? null);
     } catch (err) {
@@ -105,6 +146,7 @@ export async function evaluateEmail(
     templateId: t?.template.id ?? null,
     templateName: t?.template.name ?? null,
     generic: !!t?.generic,
+    defaultUsed: used,
     subject: out?.subject ?? null,
     html: out?.html ?? null,
     blocks,
@@ -153,7 +195,11 @@ const rowOf = (leadId: string) => prisma.interestedLeadEmail.findUnique({ where:
 
 const verdictOf = (e: EmailEvaluation) => {
   const p = e.blocks[0] ?? e.warnings[0];
-  return p ? { status: "manual_check", reason: p.reason.slice(0, 300) } : { status: "new", reason: null };
+  if (p) return { status: "manual_check", reason: p.reason.slice(0, 300), defaultUsed: null };
+  // An unclear industry stays in Manual Check until the default email goes (tick.ts picks it up by defaultUsed): a person
+  // can still choose the industry first.
+  if (e.defaultUsed === "unclear") return { status: "manual_check", reason: `${MANUAL_CHECK_TEXT}.`, defaultUsed: "unclear" };
+  return { status: "new", reason: null, defaultUsed: null };
 };
 
 /** Make the email row of an interested lead, or judge an open one again (the industry, address or template changed). */
@@ -162,10 +208,13 @@ export async function refreshEmailRow(leadId: string, settings?: InterestedLeadS
   const row = await rowOf(leadId);
   if (row && !["new", "manual_check"].includes(row.status)) return row;
   if (!row && (lead.interested !== true || lead.status === "analysing")) return null;
-  const v = verdictOf(await evaluateEmail(lead, row, settings ?? (await getSettings())));
+  const s = settings ?? (await getSettings());
+  const v = verdictOf(await evaluateEmail(lead, row, s, { auto: autoApplies(lead, s) }));
   if (!row) {
     try {
-      return await prisma.interestedLeadEmail.create({ data: { leadId, ...v } });
+      const made = await prisma.interestedLeadEmail.create({ data: { leadId, ...v } });
+      await noteEmailPassedBy(lead, s, v);
+      return made;
     } catch (err) {
       if ((err as { code?: string })?.code !== "P2002") throw err;
       return rowOf(leadId);
@@ -252,7 +301,7 @@ async function emailView(lead: InterestedLead, r: InterestedLeadEmail, extra: { 
   const saved = normalizeEmail(customer?.email);
   // Once sent (or being sent): the template it went with. Before that: the one it would go with now.
   const used = r.templateId ? await prisma.template.findUnique({ where: { id: r.templateId }, select: { name: true } }) : null;
-  const next = r.templateId ? null : await resolveEmailTemplate(lead.industryId, lead.language);
+  const next = r.templateId ? null : await resolveEmailTemplate(r.defaultUsed === "unclear" ? null : lead.industryId, lead.language);
   return {
     lead: leadView(lead, new Map(), null, null, { ...extra, businessName: customer?.businessName ?? null }),
     email: {
@@ -262,6 +311,8 @@ async function emailView(lead: InterestedLead, r: InterestedLeadEmail, extra: { 
       addressTyped: !!r.email && r.email !== saved,
       templateName: used?.name ?? next?.template.name ?? null,
       generic: !!next?.generic,
+      // 0065: the default message it was sent with automatically (or tried to), and why.
+      defaultUsed: r.sentVia === "auto" ? (r.defaultUsed ?? null) : null,
       sentVia: r.sentVia,
       scheduledAt: r.scheduledAt,
       scheduledByEmail: r.scheduledByEmail,
@@ -273,10 +324,10 @@ async function emailView(lead: InterestedLead, r: InterestedLeadEmail, extra: { 
 }
 
 /** The email as it will be sent, and every rule it breaks now. */
-export async function previewEmail(leadId: string) {
+export async function previewEmail(leadId: string, templateId?: string | null) {
   const lead = await leadOf(leadId);
-  const e = await evaluateEmail(lead, await rowOf(leadId), await getSettings());
-  return { ...e, canSend: e.blocks.length === 0 };
+  const e = await evaluateEmail(lead, await rowOf(leadId), await getSettings(), { templateId });
+  return { ...e, canSend: e.blocks.length === 0, templates: await approvedEmailTemplates(lead.language) };
 }
 
 /** A person types the address when none (or a wrong one) is saved. Kept on this email only; null = the saved one again. */
@@ -299,8 +350,8 @@ export async function dismissEmail(leadId: string, actor: Actor) {
 
 /* ================================================================== sending: now, or at a time */
 
-/** Send these emails now (at null) or at a time. Each is accepted or refused on its own, with the reason. */
-export async function sendEmails(input: { leadIds: string[]; at: Date | null }, actor: Actor, now = new Date()) {
+/** Send these emails now (at null) or at a time. Each is accepted or refused on its own, with the reason. `templateId`: picked for one email. */
+export async function sendEmails(input: { leadIds: string[]; at: Date | null; templateId?: string | null }, actor: Actor, now = new Date()) {
   const ids = checkedItems(input.leadIds.map((leadId) => ({ leadId }))).map((i) => i.leadId);
   const at = checkedTime(input.at, now);
   const s = await getSettings();
@@ -315,7 +366,7 @@ export async function sendEmails(input: { leadIds: string[]; at: Date | null }, 
       no(lead ? "The customer was not interested on this call." : "Lead not found", lead ? "not_interested" : "not_found");
       continue;
     }
-    const e = await evaluateEmail(lead, row, s);
+    const e = await evaluateEmail(lead, row, s, { templateId: input.templateId });
     if (e.blocks[0]) {
       no(e.blocks[0].reason, e.blocks[0].code);
       continue;
@@ -327,7 +378,8 @@ export async function sendEmails(input: { leadIds: string[]; at: Date | null }, 
     if (input.at) {
       const { count } = await prisma.interestedLeadEmail.updateMany({
         where: { id: row.id, status: { in: OPEN } },
-        data: { status: "scheduled", scheduledAt: at, scheduledByEmail: actor.email, reason: null },
+        // The template a person picked is kept for its time; none: the one that fits then.
+        data: { status: "scheduled", scheduledAt: at, scheduledByEmail: actor.email, reason: null, templateId: input.templateId ?? null, defaultUsed: null },
       });
       if (!count) {
         no("This email changed meanwhile: reload and try again.", "changed");
@@ -375,6 +427,7 @@ export async function claimEmail(
       claimedAt: o.now,
       sentByEmail: o.byEmail,
       templateId: e.templateId,
+      defaultUsed: o.via === "auto" ? e.defaultUsed : null,
       email: e.email,
       reason: null,
       result: null,
@@ -427,7 +480,7 @@ export async function cancelEmailSchedules(leadIds: string[], actor: Actor) {
   // To Manual Check, never to "new": an automatic send must not pick up what a person just cancelled.
   const { count } = await prisma.interestedLeadEmail.updateMany({
     where: { leadId: { in: ids }, status: "scheduled" },
-    data: { status: "manual_check", scheduledAt: null, scheduledByEmail: null, reason: `Schedule cancelled by ${actor.email}` },
+    data: { status: "manual_check", scheduledAt: null, scheduledByEmail: null, templateId: null, reason: `Schedule cancelled by ${actor.email}` },
   });
   if (count) await logEvent({ type: "schedule_cancelled", newValue: `${count} email(s)`, detail: "Email", actor });
   return { cancelled: count };

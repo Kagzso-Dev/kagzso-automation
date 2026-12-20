@@ -5,10 +5,10 @@
 //   PUT  /auto                       ADMIN  { enabled, confirmRisks? }   Turn ON / Turn OFF
 //   PUT  /settings                   ADMIN  { dailyCap?, testMode?, confirmTestModeOff?, testAllowlist? }
 //   GET  /leads?tab=leads|manual_check|all&language=&search=
-//   GET  /leads/:id/preview          ADMIN  the email as it will be sent and every rule it breaks now
+//   GET  /leads/:id/preview?templateId=  ADMIN  the email as it will be sent and every rule it breaks now
 //   PUT  /leads/:id/address          ADMIN  { email } (null = the saved one)
 //   POST /leads/:id/dismiss          ADMIN
-//   POST /send                       ADMIN  { leadIds, scheduledAt? }    now, or at a time; one result per lead
+//   POST /send                       ADMIN  { leadIds, scheduledAt?, templateId? (one lead) }    now, or at a time; one result per lead
 //   POST /cancel-schedule            ADMIN  { leadIds }
 //   GET  /templates?language=               Generic and every industry with its template, and the templates to pick from
 //   PUT  /templates                  ADMIN  { industryId ("" = Generic), language, templateId | null }
@@ -119,7 +119,7 @@ emailFollowupsRouter.get(
   read,
   admin,
   safe(async (req, res) => {
-    res.json(await service.previewEmail(req.params.id));
+    res.json(await service.previewEmail(req.params.id, parse(z.object({ templateId: id.optional() }), req.query).templateId));
   }),
 );
 emailFollowupsRouter.put(
@@ -147,8 +147,9 @@ emailFollowupsRouter.post(
   write,
   admin,
   safe(async (req, res) => {
-    const b = parse(z.object({ leadIds, scheduledAt: z.string().datetime({ offset: true }).nullish() }), req.body);
-    res.json(await service.sendEmails({ leadIds: b.leadIds, at: b.scheduledAt ? new Date(b.scheduledAt) : null }, me(req)));
+    const b = parse(z.object({ leadIds, scheduledAt: z.string().datetime({ offset: true }).nullish(), templateId: id.nullish() }), req.body);
+    if (b.templateId && b.leadIds.length > 1) throw badRequest("A template can be picked for one email at a time.");
+    res.json(await service.sendEmails({ leadIds: b.leadIds, at: b.scheduledAt ? new Date(b.scheduledAt) : null, templateId: b.templateId }, me(req)));
   }),
 );
 emailFollowupsRouter.post(

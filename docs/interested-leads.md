@@ -872,7 +872,8 @@ check the audio.") and **Call** (the summary).
 
 **Manual Check** is never sent by anything: not by Auto, Send selected or Schedule selected. A person opens the lead,
 listens to the recording, chooses the industry or **Generic**, saves, then sends. The choice is saved once and counts
-for WhatsApp and Email; the AI never changes it again, and Auto never sends that lead.
+for WhatsApp and Email; the AI never changes it again, and Auto never sends that lead. The one exception is the
+[default message](#the-default-message-migration-0065) for unclear industries, OFF until an admin turns it on.
 
 ### Templates
 
@@ -881,9 +882,9 @@ for WhatsApp and Email; the AI never changes it again, and Auto never sends that
 - The last approved Generic WhatsApp copy of a language can't be deleted, and the Generic email template can't be
   removed.
 - A new industry: add it under WhatsApp follow-ups → Templates, then add its template copy. While Meta has not approved
-  it, Generic is used; the worker looks again and the new one is used as soon as it is approved.
+  it, your own sends use the default message; the worker looks again and the new one is used as soon as it is approved.
 - Email: Email follow-ups → Templates. An admin picks a template from Email Templates and approves it. A later change to
-  that template needs a new approval; until then Generic is used.
+  that template needs a new approval; until then it is not used.
 
 ### Sending
 
@@ -893,7 +894,7 @@ for WhatsApp and Email; the AI never changes it again, and Auto never sends that
 | Schedule (≤ 60 days ahead) | The time must be inside the sending hours | Any time |
 | Auto ON | Mode Full auto | `emailAutoEnabled` |
 | Auto OFF | Mode Review first | New follow-ups wait for a person |
-| Auto needs | The industry's auto switch, a clear industry, every Full auto rule | The industry's email switch, a clear industry, the customer's **saved** address, not unsubscribed, allowed domain, the sending hours, its daily cap |
+| Auto needs | The industry's auto switch, a clear industry, every Full auto rule | The industry's email switch, a clear industry, the customer's "yes" on the call, the **saved** address, not unsubscribed, allowed domain, the sending hours, its daily cap |
 | Starts | OFF, test mode ON | OFF, test mode ON |
 
 Every rule is checked again right before each message. A scheduled one that a rule refuses, or that is more than 36 hours
@@ -902,6 +903,44 @@ after 3 failures in a row. Not-interested calls get no follow-up on either chann
 
 With WhatsApp Off, calls are still read while automatic email is ON. Sending an email adds the customer to Email Contacts
 when the address is not there yet, so a schedule to "all contacts" includes them later.
+
+### The default message (migration 0065)
+
+Templates tab of each page → **Default message**, per call language. WhatsApp: one of the Generic copies Meta has approved
+(Meta is asked when it is picked). Email: the Generic email template, approved by an admin. Two options per channel, for
+every language, both **OFF** at first. The code: `callFollowups/defaults.ts`.
+
+| Auto is ON and | Option ON, default set | Option OFF | No default, or its approval lost |
+| --- | --- | --- | --- |
+| The industry has its own approved template | Its own template | Its own template | Its own template |
+| The industry's template is missing or not approved (its auto switch is on) | The default message | Manual Check: "Default message is OFF" | Manual Check: "No default message set" |
+| The industry is unclear (no industry switch counts) | The default message | Manual Check | Manual Check |
+
+- An option counts for calls read after it was turned ON, never for older ones. ON asks first; every change is logged.
+- Never for: a failed analysis, not interested, "don't contact me", an opt-out, no "yes" on the call, no saved email,
+  outside the sending hours, over the daily limit. Test mode and its list still apply. Each is checked again before sending.
+- An unclear lead stays in Manual Check until the default goes out, so a person can choose the industry first; then it is
+  theirs and Auto leaves it alone.
+- When Meta withdraws an industry template, Full auto pauses as before, unless the first option is ON and a default is
+  ready: then the default is sent and Full auto goes on.
+- The row and the Timeline say "Default message, industry template missing" or "…, industry unclear", also when it failed.
+- Your own sends: the default is pre-selected when the industry has no template, and you can pick another one.
+
+Apply migration 0065 **before** restarting the API and the worker (`down.sql` beside it removes it again).
+
+### The same switches in the Call detail
+
+AI Call Customers → a customer → **Auto WhatsApp** (light green) and **Auto Email** (light red), next to "Add follow-up".
+They are the channel's own settings from the follow-ups pages, for every customer and language, not a setting of that
+customer. Turning one ON asks first and warns about the test mode; admins only.
+
+- **Automatic email also needs the customer's "yes" on the call.** Today that is the WhatsApp "yes" (the agent asks to
+  send the details on WhatsApp). Without it the email is in Manual Check; a person can still send it.
+- **Timeline.** Each automatic message is shown as queued, sent (with the template) or not sent (with the reason).
+- **One WhatsApp per call.** When Auto sends, the customer's WhatsApp drafts in Send Queue → AI Call follow-ups are
+  cancelled and can't be approved; a draft the same call makes later is cancelled on the next tick (15 s). If a person
+  approved the draft first, Auto does not send and the lead goes to Needs review. "Call again" drafts are not touched, and
+  a WhatsApp follow-up an admin adds by hand after the automatic message stays.
 
 ### Applying it
 

@@ -46,6 +46,12 @@ const DEFAULTS: Record<string, () => Row> = {
     emailTestMode: true,
     emailTestAllowlist: null,
     emailNextAutoSendAt: null,
+    // The default message (0065)
+    waDefaultCopies: null,
+    waDefaultMissingFromAt: null,
+    waDefaultUnclearFromAt: null,
+    emailDefaultMissingFromAt: null,
+    emailDefaultUnclearFromAt: null,
   }),
   interestedLead: () => ({
     deletedAt: null,
@@ -105,7 +111,7 @@ const DEFAULTS: Record<string, () => Row> = {
     scheduledAt: null,
     scheduledByEmail: null,
   }),
-  interestedLeadEmail: () => ({ email: null, contactId: null, status: "new", reason: null, templateId: null, sentVia: null, attempts: 0, batchId: null, scheduledAt: null, scheduledByEmail: null, claimedAt: null, sentByEmail: null, sentAt: null, result: null, resultAt: null }),
+  interestedLeadEmail: () => ({ defaultUsed: null, email: null, contactId: null, status: "new", reason: null, templateId: null, sentVia: null, attempts: 0, batchId: null, scheduledAt: null, scheduledByEmail: null, claimedAt: null, sentByEmail: null, sentAt: null, result: null, resultAt: null }),
   followUpEmailTemplate: () => ({ industryId: "", approvedAt: null, approvedByEmail: null, createdByEmail: null }),
   interestedLeadSend: () => ({ batchId: null, whatsappSendId: null, status: "queued", error: null, errorCode: null, sentAt: null, deliveredAt: null, readAt: null, repliedAt: null, optedOutAt: null, createdByEmail: null, copyId: null, listingId: null }),
   interestedLeadShadow: () => ({ code: null, waPhone: null, customerName: null, field: null, templateId: null, confidence: null }),
@@ -116,7 +122,7 @@ const DEFAULTS: Record<string, () => Row> = {
   // Call follow-ups (0055)
   followUpIndustry: () => ({ keywords: null, createdByEmail: null, autoSend: false, emailAutoSend: false }),
   // Full auto (0061)
-  interestedLeadAuto: () => ({ code: null, reason: null, waitUntil: null, attempts: 0, sendId: null, industryId: null, copyId: null, listingId: null, confidence: null, claimedAt: new Date(), finishedAt: null, feedback: null, feedbackByEmail: null, feedbackAt: null }),
+  interestedLeadAuto: () => ({ defaultUsed: null, code: null, reason: null, waitUntil: null, attempts: 0, sendId: null, industryId: null, copyId: null, listingId: null, confidence: null, claimedAt: new Date(), finishedAt: null, feedback: null, feedbackByEmail: null, feedbackAt: null }),
   followUpClient: () => ({ agentIds: null }),
   followUpListing: () => ({ area: null, location: null, price: null, details: null, photoUrls: null, active: true }),
   followUpTemplateCopy: () => ({ industryId: null, clientId: null, listingId: null, headerType: null, approvalDetail: null, approvalCheckedAt: null, placeholderMap: null, createdByEmail: null }),
