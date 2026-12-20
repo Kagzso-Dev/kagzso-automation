@@ -7,6 +7,7 @@ import type { WhatsAppSendStatus } from "@prisma/client";
 import { prisma } from "../prisma.js";
 import { logger } from "../logger.js";
 import { purgeConfirmedRecipient } from "../queue/whatsappBulkSend.js";
+import { unarchiveWhatsAppAfterFailure } from "./contactArchive.js";
 
 // Rank so status only ever advances. FAILED is highest — once Meta reports a
 // message failed, a stray out-of-order "sent"/"delivered" redelivery of the
@@ -76,10 +77,7 @@ export async function applyWhatsAppStatusEvent(ev: WhatsAppStatusEvent): Promise
   logger.info({ whatsappSendId: send.id, status: mapped }, "whatsapp status event applied");
   // A failed send never counts as done: a contact archived as "sent" by this send goes back to the list (0048).
   if (mapped === "FAILED" && send.whatsappContactId) {
-    await prisma.whatsAppContact.updateMany({
-      where: { id: send.whatsappContactId, archiveReason: "sent", archivedAt: { gte: send.sentAt ?? send.createdAt } },
-      data: { archivedAt: null, archiveReason: null },
-    });
+    await unarchiveWhatsAppAfterFailure(send.whatsappContactId, send.sentAt ?? send.createdAt);
   }
   // Lead-gen batches delete a recipient only once delivery is confirmed (never on a failure).
   if (mapped === "DELIVERED" || mapped === "READ") await purgeConfirmedRecipient(send.id);

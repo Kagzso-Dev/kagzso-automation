@@ -104,7 +104,10 @@ vi.mock("../src/lib/api", async (importOriginal) => {
       const restore = p.match(/^\/api\/interested-leads\/leads\/([^/]+)\/restore$/);
       if (restore && method === "POST") {
         const opted = restore[1] === "Opted";
-        return { restored: true, warning: opted ? RESTORE_WARNING : null, onOptOutList: opted, lead: lead(restore[1]!, { status: opted ? "dismissed" : "needs_review" }) };
+        const back = lead(restore[1]!, { status: opted ? "dismissed" : "needs_review" });
+        s.deleted = s.deleted.filter((l) => l.id !== back.id);
+        s.leads = [back, ...s.leads]; // the API puts it first (contactRestore.test.ts)
+        return { restored: true, warning: opted ? RESTORE_WARNING : null, onOptOutList: opted, lead: back };
       }
       if (p === `${IL}/leads/bulk-delete` && method === "POST") {
         const ids: string[] = opts.json.ids;
@@ -318,6 +321,10 @@ describe("the Deleted tab (admins)", () => {
     await waitFor(() => expect(writes()).toEqual([{ path: "/api/interested-leads/leads/Gone/restore", method: "POST", json: undefined }]));
     expect(await screen.findByText("Gone restored")).toBeTruthy();
     expect(screen.queryByTestId("il-restore-warning")).toBeNull();
+    // The page goes to the tab the lead went back to, with its row first and marked.
+    await waitFor(() => expect(tab("Needs review")!.getAttribute("aria-selected")).toBe("true"));
+    await waitFor(() => expect(screen.getAllByTestId("il-lead-row").map((r) => !!r.dataset.restored)).toEqual([true, false, false, false]));
+    expect((await rowOf("Gone")).dataset.restored).toBeTruthy();
   });
 
   it("restoring a lead whose number is on the opt-out list shows the warning", async () => {
@@ -327,6 +334,9 @@ describe("the Deleted tab (admins)", () => {
     fireEvent.click(within(await rowOf("Opted")).getByRole("button", { name: "Restore" }));
     expect((await screen.findByTestId("il-restore-warning")).textContent).toContain(RESTORE_WARNING);
     expect(screen.getByRole("alert").textContent).toContain("stays Dismissed");
+    expect(tab("All")!.getAttribute("aria-selected")).toBe("true"); // where a dismissed lead is listed
+    fireEvent.click(tab("Leads")!);
+    expect(screen.queryByTestId("il-restore-warning")).toBeNull(); // another tab: gone
   });
 });
 

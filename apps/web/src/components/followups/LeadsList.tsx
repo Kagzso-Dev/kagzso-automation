@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties, type Mous
 import { t, uiLanguage } from "../../i18n";
 import { BULK_SEND_MAX } from "../../lib/callFollowups";
 import type { InterestedLeadsConfig, Lead } from "../../lib/interestedLeads";
+import type { useRestoredRows } from "../restoredRows";
 import { Skeleton } from "../ui";
 import { Comments, IndustrySelect, RunNumbers } from "./industry";
 import { canApprove, canDismiss, canSend, canSetIndustry, fmtDay, fmtTime, fmtWhen, language, needsIndustry, senderName, who } from "./leads";
@@ -32,6 +33,8 @@ interface ListProps {
   recorded: Set<string>;
   /** null: no checkboxes (editors, the Deleted tab). */
   selection: { has: (id: string) => boolean; full: boolean; set: (leads: Lead[], on: boolean) => void } | null;
+  /** The mark on a lead just restored (restoredRows.ts). */
+  restored: ReturnType<typeof useRestoredRows>["row"];
 }
 
 export const langStyle = (l: Lead) => ({ "--lang": language(l.language).color }) as CSSProperties;
@@ -138,7 +141,7 @@ export function useScrollable() {
   return { box, scrollable };
 }
 
-export function LeadsTable({ leads, config, actions, recorded, selection }: ListProps) {
+export function LeadsTable({ leads, config, actions, recorded, selection, restored }: ListProps) {
   const all = !!selection && leads.every((l) => selection.has(l.id));
   const some = !!selection && leads.some((l) => selection.has(l.id));
   const deleted = leads.some((l) => l.deletedAt);
@@ -190,6 +193,7 @@ export function LeadsTable({ leads, config, actions, recorded, selection }: List
               style={langStyle(l)}
               data-selected={selection?.has(l.id) || undefined}
               data-testid="il-lead-row"
+              {...restored(l.id)}
               onClick={(e) => {
                 if (opensRow(e)) actions.open(l);
               }}
@@ -269,7 +273,7 @@ export function SelectBox({ lead: l, selection, big = false }: { lead: Lead; sel
   );
 }
 
-export function LeadCards({ leads, config, actions, recorded, selection }: ListProps) {
+export function LeadCards({ leads, config, actions, recorded, selection, restored }: ListProps) {
   return (
     <ul className="grid gap-3 md:grid-cols-2">
       {leads.map((l) => (
@@ -278,6 +282,7 @@ export function LeadCards({ leads, config, actions, recorded, selection }: ListP
           data-testid="il-lead-row"
           className="flex min-w-0 cursor-pointer flex-col gap-3 rounded-lg border border-l-[3px] border-line bg-surface p-4 shadow-card"
           style={{ borderLeftColor: language(l.language).color }}
+          {...restored(l.id)}
           onClick={(e) => {
             if (opensRow(e)) actions.open(l);
           }}

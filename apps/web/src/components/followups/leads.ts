@@ -36,6 +36,10 @@ const TABS: { value: Tab; adminOnly?: boolean }[] = [
 ];
 export const tabsFor = (canEdit: boolean) => TABS.filter((t) => canEdit || !t.adminOnly).map(({ value }) => ({ value, label: text(`leads.tab.${value}`) }));
 
+/** The tab that lists a lead with this status. */
+export const tabOfStatus = (status: Lead["status"]): LeadListTab =>
+  status === "needs_review" ? "needs_review" : ["new", "scheduled", "sending", "sent", "failed"].includes(status) ? "leads" : "all";
+
 /* ================================================================== status */
 
 /** What the API puts in sentBy when no person sent it. */
@@ -152,7 +156,7 @@ export const applyFilters = (leads: Lead[], f: Filters, now = Date.now()) =>
 export function dayStats(newest: Lead[], total: number, now = Date.now()) {
   const on = (day: number, at: (l: Lead) => string | null | undefined, list = newest) => list.filter((l) => at(l) && daysAgo(at(l)!, now) === day).length;
   const last = newest[newest.length - 1];
-  const reachesBack = newest.length >= total || (!!last && daysAgo(last.createdAt, now) > 1);
+  const reachesBack = newest.length >= total || (!!last && Math.min(daysAgo(last.createdAt, now), last.restoredAt ? daysAgo(last.restoredAt, now) : Infinity) > 1); // a restored lead is listed by that date
   const perDay = (at: (l: Lead) => string | null | undefined, list?: Lead[]) => ({ today: on(0, at, list), yesterday: reachesBack ? on(1, at, list) : null });
   const failed = newest.filter((l) => l.status === "failed");
   return {

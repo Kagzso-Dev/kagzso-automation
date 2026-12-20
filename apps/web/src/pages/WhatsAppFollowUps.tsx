@@ -134,7 +134,7 @@ function FollowUps({ config: c, lang }: { config: InterestedLeadsConfig; lang: s
         ) : tab === "shadow" ? (
           <ShadowTab config={c} language={lang === ALL ? "" : lang} />
         ) : (
-          <LeadsTab tab={tab} config={c} language={lang} industries={industries} />
+          <LeadsTab tab={tab} onTab={setTab} config={c} language={lang} industries={industries} />
         )}
       </div>
     </>

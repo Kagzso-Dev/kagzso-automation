@@ -116,6 +116,11 @@
       "domain": "Domain"
     }
   },
+  "restore": {
+    "done_one": "Contact restored",
+    "done_other": "{count} contacts restored",
+    "failed": "Couldn't restore"
+  },
   "search": {
     "label": "Search",
     "placeholder": "Search name, business or phone",

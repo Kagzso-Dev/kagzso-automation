@@ -70,9 +70,11 @@ model Contact {
   // checks still see it. Restore clears both.
   archivedAt   DateTime?
   archiveReason String? @db.VarChar(16) // sent | interested | not_interested
+  restoredAt   DateTime? // 0064: when it last came back (Restore, or an opt-out lifted); lists put it first (contactRestore.ts)
 
   @@index([genderSource])
   @@index([archivedAt])
+  @@index([restoredAt])
 }
 
 // Approved recipient domains. When the table is empty there is no restriction;
@@ -384,9 +386,11 @@ model WhatsAppContact {
   // checks still see it. Restore clears both.
   archivedAt   DateTime?
   archiveReason String? @db.VarChar(16) // sent | interested | not_interested
+  restoredAt   DateTime? // 0064: when it last came back (Restore, or an opt-out lifted); lists put it first (contactRestore.ts)
 
   @@index([genderSource])
   @@index([archivedAt])
+  @@index([restoredAt])
   @@map("whatsapp_contacts")
 }
 
@@ -765,6 +769,7 @@ model AiCallCustomer {
   // checks still see it. Restore clears both.
   archivedAt   DateTime?
   archiveReason String? @db.VarChar(16) // sent | interested | not_interested
+  restoredAt   DateTime? // 0064: when it last came back (Restore, or an opt-out lifted); lists put it first (contactRestore.ts)
   // No answer retry (0057): no-answers counted from call results (no answer, busy, voicemail). Below
   // AI_CALL_NO_ANSWER_MAX_ATTEMPTS a No answer customer stays pending for the schedule; at it, Not interested.
   noAnswerCount Int       @default(0) @map("no_answer_count")
@@ -777,6 +782,7 @@ model AiCallCustomer {
   @@index([deletedAt, stage])
   @@index([phone])
   @@index([language, deletedAt])
+  @@index([restoredAt])
   @@map("ai_call_customers")
 }
 
@@ -1987,6 +1993,7 @@ model InterestedLead {
   // 0059: SOFT delete (admin only). The row stays, so the engine never re-creates a lead from the same call.
   deletedAt        DateTime?
   deletedByEmail   String?   @db.VarChar(191)
+  restoredAt       DateTime? // 0064: when it was last restored from Deleted; the lists put it first
 
   // Follow-ups by industry (0063), shared by WhatsApp and Email. industryConfirmed: true = the customer said it clearly on
   // the call (or a person chose it: industryConfirmedByEmail), false = Manual Check, null = a lead from before 0063.
@@ -2008,6 +2015,7 @@ model InterestedLead {
   @@index([waPhone])
   @@index([qualifiedBy, qualifiedAt])
   @@index([industryId])
+  @@index([restoredAt])
   @@map("interested_leads")
 }
 

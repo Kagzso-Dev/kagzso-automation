@@ -35,6 +35,7 @@ import { asAiCallLanguage, listAiCallLanguages } from "./aiCallLanguages.js";
 import { storedInsights } from "./aiCallInsights.js";
 import { getNoAnswerRetry } from "./aiCallNoAnswerRetry.js";
 import { restoreCallCustomer } from "./contactArchive.js";
+import { restoredFirstPage } from "./contactRestore.js";
 import { addCustomerEvent, cancelPendingFollowups, createFollowupDrafts, deliveryFor, POSITIVE_CANCEL_REASON } from "./aiCallFollowups.js";
 
 export class CustomerError extends Error {
@@ -195,8 +196,9 @@ export async function softDeleteCustomers(ids: string[], actorEmail: string): Pr
  */
 export async function restoreCustomers(ids: string[], actorEmail: string): Promise<string[]> {
   const restored: string[] = [];
+  const at = new Date(); // one time for all of them: they keep the order they had
   for (const id of [...new Set(ids)]) {
-    if (!(await restoreCallCustomer(id))) continue;
+    if (!(await restoreCallCustomer(id, at))) continue;
     await addCustomerEvent({ customerId: id, type: "restored", detail: "Restored to the list", actorEmail });
     restored.push(id);
   }
@@ -240,11 +242,12 @@ export async function removeDoNotCall(id: string, reason: string, actorEmail: st
   const rows = await prisma.aiCallCustomer.findMany({ where: { phone: c.phone, doNotCall: true }, select: { id: true, stage: true } });
   const detail = `Removed from do-not-call by ${actorEmail}. Reason: ${reason}. The customer has consented to be called again.`;
   let changed = 0;
+  const restoredAt = new Date(); // first in its list again (contactRestore.ts)
   for (const r of rows) {
     const stage = r.stage === "DO_NOT_CALL" ? ("NOT_CALLED" as const) : r.stage;
     const { count } = await prisma.aiCallCustomer.updateMany({
       where: { id: r.id, doNotCall: true },
-      data: { doNotCall: false, stage, needsReview: false, noAnswerCount: 0 },
+      data: { doNotCall: false, stage, needsReview: false, noAnswerCount: 0, restoredAt },
     });
     if (!count) continue;
     changed++;
@@ -329,13 +332,11 @@ export async function listCustomers(q: {
     phone: ["phone"],
   });
   if (search) where.AND = [search];
+  const slice = { skip: (q.page - 1) * q.pageSize, take: q.pageSize };
   const [items, total] = await Promise.all([
-    prisma.aiCallCustomer.findMany({
-      where,
-      orderBy: { createdAt: "desc" },
-      skip: (q.page - 1) * q.pageSize,
-      take: q.pageSize,
-    }),
+    q.archived
+      ? prisma.aiCallCustomer.findMany({ where, orderBy: { createdAt: "desc" }, ...slice })
+      : restoredFirstPage(slice, ({ where: w, ...page }) => prisma.aiCallCustomer.findMany({ where: { ...where, ...w }, ...page })),
     prisma.aiCallCustomer.count({ where }),
   ]);
   // Do not call set in another language's list (deleted rows included: it is permanent): shown on this
@@ -389,12 +390,13 @@ async function latestInsights(customerIds: string[]): Promise<Map<string, { sent
 
 /** Every live customer of one language's list, for the AI Call modal's "Saved customers" source. */
 export async function callableCustomers(language: AiCallLanguage = DEFAULT_AI_CALL_LANGUAGE) {
-  return prisma.aiCallCustomer.findMany({
-    where: { deletedAt: null, archivedAt: null, language },
-    orderBy: { createdAt: "desc" },
-    take: 5000,
-    select: { id: true, customerName: true, gender: true, genderSource: true, followUpDetail: true, phone: true, stage: true, doNotCall: true },
-  });
+  return restoredFirstPage({ skip: 0, take: 5000 }, ({ where, ...page }) =>
+    prisma.aiCallCustomer.findMany({
+      where: { deletedAt: null, archivedAt: null, language, ...where },
+      ...page,
+      select: { id: true, customerName: true, gender: true, genderSource: true, followUpDetail: true, phone: true, stage: true, doNotCall: true, createdAt: true, restoredAt: true },
+    }),
+  );
 }
 
 /* ------------------------------------------------------------------ import */

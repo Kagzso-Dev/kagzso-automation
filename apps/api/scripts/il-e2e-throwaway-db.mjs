@@ -1,10 +1,10 @@
-// Interested leads — run the stop-request end-to-end test (apps/api/test/interestedLeadsStopE2E.db.test.ts) on a
-// THROWAWAY MySQL database, then drop it. For a developer machine with a local MySQL; never point it at production.
+// Run the tests that need a real database (apps/api/test/*.db.test.ts: the stop request of Interested leads, restored
+// contacts first) on a THROWAWAY MySQL database, then drop it. For a developer machine with a local MySQL; never point it at production.
 //
 //   node apps/api/scripts/il-e2e-throwaway-db.mjs        (from the repo root)
 //
 // It reads the DB_* connection values from the repo-root .env (the same as scripts/prisma.mjs), creates a new database
-// named il_e2e_<random> from prisma/schema.prisma (prisma db push), runs the one test file against it, and drops the
+// named il_e2e_<random> from prisma/schema.prisma (prisma db push), runs those files one after the other against it, and drops the
 // database whatever the result. The connection URL is never printed.
 
 import { spawnSync } from "node:child_process";
@@ -34,7 +34,7 @@ let status = 1;
 try {
   status = run(prismaBin, ["db", "push", "--skip-generate", "--schema", schema], { env: { ...process.env, DATABASE_URL: url } });
   if (status !== 0) throw new Error("prisma db push failed");
-  status = run(bin("vitest"), ["run", "test/interestedLeadsStopE2E.db.test.ts"], {
+  status = run(bin("vitest"), ["run", ".db.test.ts", "--no-file-parallelism"], {
     cwd: path.join(root, "apps", "api"),
     env: { ...process.env, IL_E2E_DATABASE_URL: url },
   });

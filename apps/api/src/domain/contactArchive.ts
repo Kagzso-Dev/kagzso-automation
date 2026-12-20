@@ -7,13 +7,15 @@
 //
 // Each only while that schedule's own "Remove contact from list after send" switch is on (default OFF), and its
 // ENABLE_*_SCHEDULE flag. Archived rows leave the Contacts lists, Total and the schedule runs; the "already sent"
-// ledger, unsubscribe / do-not-call checks and the import duplicate check still see them. Restore clears both fields.
+// ledger, unsubscribe / do-not-call checks and the import duplicate check still see them. Restore clears both fields
+// and sets restoredAt, which puts the contact first in its list (contactRestore.ts).
 // A failure reported later (email hard bounce, WhatsApp "failed" from Meta) puts a "sent" contact back in the list.
 
 import { archiveReasonForCallStage, type ArchiveReason, type SendScheduleChannel } from "@dispatch/shared";
 import { isChannelScheduleEnabled } from "../config/sendSchedule.js";
 import { logger } from "../logger.js";
 import { prisma } from "../prisma.js";
+import { restoredFromArchive } from "./contactRestore.js";
 import { getSendSchedule } from "./sendSchedule.js";
 
 /** Where clause for "not archived" (every list, count and runner uses it). */
@@ -72,7 +74,7 @@ export async function archiveCallCustomerForStage(
     if (byThisCall && byThisCall.createdAt.getTime() >= customer.archivedAt.getTime() - 1000) {
       await prisma.aiCallCustomer.updateMany({
         where: { id: customer.id, archiveReason: { in: ["interested", "not_interested"] } },
-        data: { archivedAt: null, archiveReason: null },
+        data: restoredFromArchive(),
       });
       return "restored";
     }
@@ -89,33 +91,33 @@ export async function archiveCallCustomerForStage(
 
 /** Email hard bounce: a contact archived as "sent" goes back to the list (it shows as Bounced; still never re-sent). */
 export async function unarchiveEmailAfterFailure(contactId: string): Promise<void> {
-  await prisma.contact.updateMany({ where: { id: contactId, archiveReason: "sent" }, data: { archivedAt: null, archiveReason: null } });
+  await prisma.contact.updateMany({ where: { id: contactId, archiveReason: "sent" }, data: restoredFromArchive() });
 }
 
 /** WhatsApp "failed" reported by Meta after the send: the contact goes back to the list. */
 export async function unarchiveWhatsAppAfterFailure(contactId: string, sentAt: Date | null): Promise<void> {
   await prisma.whatsAppContact.updateMany({
     where: { id: contactId, archiveReason: "sent", ...(sentAt ? { archivedAt: { gte: sentAt } } : {}) },
-    data: { archivedAt: null, archiveReason: null },
+    data: restoredFromArchive(),
   });
 }
 
 /* ------------------------------------------------------------------ Restore (the pages' per-row action) */
 
 export async function restoreEmailContact(id: string): Promise<boolean> {
-  const r = await prisma.contact.updateMany({ where: { id, archivedAt: { not: null } }, data: { archivedAt: null, archiveReason: null } });
+  const r = await prisma.contact.updateMany({ where: { id, archivedAt: { not: null } }, data: restoredFromArchive() });
   return r.count > 0;
 }
 
 export async function restoreWhatsAppContact(id: string): Promise<boolean> {
-  const r = await prisma.whatsAppContact.updateMany({ where: { id, archivedAt: { not: null } }, data: { archivedAt: null, archiveReason: null } });
+  const r = await prisma.whatsAppContact.updateMany({ where: { id, archivedAt: { not: null } }, data: restoredFromArchive() });
   return r.count > 0;
 }
 
-export async function restoreCallCustomer(id: string): Promise<boolean> {
+export async function restoreCallCustomer(id: string, at = new Date()): Promise<boolean> {
   const r = await prisma.aiCallCustomer.updateMany({
     where: { id, deletedAt: null, archivedAt: { not: null } },
-    data: { archivedAt: null, archiveReason: null },
+    data: restoredFromArchive(at),
   });
   return r.count > 0;
 }

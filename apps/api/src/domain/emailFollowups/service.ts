@@ -14,6 +14,7 @@ import { logger } from "../../logger.js";
 import { prisma } from "../../prisma.js";
 import { render, RenderError, type RenderInput } from "../../render/render.js";
 import { buildVars } from "../vars.js";
+import { byRestoredFirst, restoredFirstPage } from "../contactRestore.js";
 import { isManualCheck } from "../callFollowups/industry.js";
 import { MANUAL_CHECK_TEXT, stringList } from "../callFollowups/rules.js";
 import { checkedItems, checkedTime, type BulkResult } from "../callFollowups/schedule.js";
@@ -213,20 +214,25 @@ export async function listEmails(q: { tab: EmailTab; search?: string; language?:
     logger.warn({ err: err instanceof Error ? err.message : String(err) }, "email follow-ups: rows could not be prepared");
   });
   const search = await leadSearchWhere(q.search, q.language);
-  const leadIds = (
-    await prisma.interestedLead.findMany({
-      where: { interested: true, deletedAt: null, ...(q.language ? { language: q.language } : {}), ...(search ? { AND: [search] } : {}) },
-      select: { id: true },
-      orderBy: { createdAt: "desc" },
-      take: 20_000,
-    })
-  ).map((l) => l.id);
+  const found = await prisma.interestedLead.findMany({
+    where: { interested: true, deletedAt: null, ...(q.language ? { language: q.language } : {}), ...(search ? { AND: [search] } : {}) },
+    select: { id: true, restoredAt: true },
+    orderBy: { createdAt: "desc" },
+    take: 20_000,
+  });
+  const leadIds = found.map((l) => l.id);
+  // A restored lead's email row comes first too (contactRestore.ts); the date is on the lead, not on the row.
+  const restoredAt = new Map(found.flatMap((l) => (l.restoredAt ? [[l.id, l.restoredAt] as const] : [])));
   const statuses = EMAIL_TABS[q.tab];
   const where: Prisma.InterestedLeadEmailWhereInput = { leadId: { in: leadIds }, ...(statuses ? { status: { in: [...statuses] } } : {}) };
   const [total, manualCheck, rows] = await Promise.all([
     prisma.interestedLeadEmail.count({ where }),
     prisma.interestedLeadEmail.count({ where: { leadId: { in: leadIds }, status: "manual_check" } }),
-    prisma.interestedLeadEmail.findMany({ where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], skip: (q.page - 1) * q.pageSize, take: q.pageSize }),
+    restoredFirstPage({ skip: (q.page - 1) * q.pageSize, take: q.pageSize }, async ({ where: w, skip, take }) => {
+      if (!w.restoredAt) return prisma.interestedLeadEmail.findMany({ where: { AND: [where, { leadId: { notIn: [...restoredAt.keys()] } }] }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], skip, take });
+      const back = restoredAt.size ? await prisma.interestedLeadEmail.findMany({ where: { AND: [where, { leadId: { in: [...restoredAt.keys()] } }] } }) : [];
+      return back.map((r) => ({ ...r, restoredAt: restoredAt.get(r.leadId) })).sort(byRestoredFirst).slice(skip, skip + take);
+    }),
   ]);
   const leads = rows.length ? await prisma.interestedLead.findMany({ where: { id: { in: rows.map((r) => r.leadId) } } }) : [];
   const byId = new Map(leads.map((l) => [l.id, l]));

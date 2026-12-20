@@ -13,6 +13,7 @@ import { SendScheduleCard } from "../components/SendScheduleCard"; // renders no
 import { ContactStatsBar } from "../components/ContactStatsBar";
 import { useConfirm } from "../components/confirm";
 import { useToast } from "../components/toast";
+import { useRestoredRows } from "../components/restoredRows";
 import { SendWhatsApp } from "../components/SendWhatsApp";
 import { useWhatsAppConfig, WHATSAPP_NOT_CONFIGURED_HINT } from "../lib/whatsapp";
 import { AiCallModal } from "../components/AiCallModal";
@@ -181,9 +182,16 @@ export function ContactsPage() {
   });
 
   // Restore an archived contact to the main list (its send history stays, so the schedule never re-sends the same template).
+  // It goes back first in the list, so the page goes there (from the Restore filter) and marks it.
+  const restored = useRestoredRows(["contacts"]);
+  const showList = () => {
+    setStatus("");
+    setPage(1);
+  };
   const restore = useMutation({
-    mutationFn: (id: string) => api(`/api/contacts/${id}/restore`, { method: "POST", notify: "Contact restored to the list" }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["contacts"] }),
+    mutationFn: (id: string) => api(`/api/contacts/${id}/restore`, { method: "POST", notify: false }),
+    onSuccess: (_r, id) => void restored.show([id], showList),
+    onError: restored.failed,
   });
 
   // Bulk "Delete (N)": the same checkbox selection as "Send email (N)", limited to
@@ -419,7 +427,7 @@ export function ContactsPage() {
             ]}
           >
             {items.map((c) => (
-              <tr key={c.id} className={TABLE_ROW}>
+              <tr key={c.id} className={TABLE_ROW} {...restored.row(c.id)}>
                 <td className="px-4 py-2.5">
                   <input
                     type="checkbox"

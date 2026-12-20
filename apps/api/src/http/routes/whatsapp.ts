@@ -29,6 +29,7 @@ import { getPhoneNumberInfo } from "../../services/whatsapp.js";
 import { detectMetaHeaderType, getTemplateVerification } from "../../domain/whatsappTemplateVerify.js";
 import { isLocationTemplate, LOCATION_MISSING } from "../../domain/whatsappTemplateLocation.js";
 import { restoreWhatsAppContact } from "../../domain/contactArchive.js";
+import { restoredByStatus, restoredFirstPage } from "../../domain/contactRestore.js";
 import { listSearchWhere } from "../../domain/listSearch.js";
 import { getArchivedTemplateIds, setTemplateArchived } from "../../domain/whatsappTemplateArchive.js";
 import { getHeaderMediaMap, headerKindForFormat } from "../../domain/whatsappTemplateHeader.js";
@@ -122,13 +123,11 @@ whatsappRouter.get(
       // Interested leads (0054): ?tag=Interested: … lists only contacts with that tag. Without ?tag: nothing added.
       ...(await contactTagWhere(req.query.tag)),
     };
+    const slice = { skip: (q.page - 1) * q.pageSize, take: q.pageSize };
     const [items, total] = await Promise.all([
-      prisma.whatsAppContact.findMany({
-        where,
-        orderBy: { createdAt: "desc" },
-        skip: (q.page - 1) * q.pageSize,
-        take: q.pageSize,
-      }),
+      archivedOnly
+        ? prisma.whatsAppContact.findMany({ where, orderBy: { createdAt: "desc" }, ...slice })
+        : restoredFirstPage(slice, ({ where: w, ...page }) => prisma.whatsAppContact.findMany({ where: { ...where, ...w }, ...page })),
       prisma.whatsAppContact.count({ where }),
     ]);
     // Display only: each contact's latest WhatsApp result, read from the send history.
@@ -219,7 +218,7 @@ whatsappRouter.put(
   wrap(async (req, res) => {
     const { id } = idParam.parse(req.params);
     const { gender, ...body } = updateWhatsAppContactInput.parse(req.body);
-    const saved = await prisma.whatsAppContact.findUnique({ where: { id }, select: { firstName: true, lastName: true, gender: true, genderSource: true, genderConfidence: true } });
+    const saved = await prisma.whatsAppContact.findUnique({ where: { id }, select: { status: true, firstName: true, lastName: true, gender: true, genderSource: true, genderConfidence: true } });
     if (!saved) throw notFound("WhatsApp contact");
     const names = {
       ...(body.firstName !== undefined ? { firstName: normalizeMadamIn(body.firstName) } : {}),
@@ -232,6 +231,7 @@ whatsappRouter.put(
       data: {
         ...body,
         ...names,
+        ...restoredByStatus(saved.status, body.status),
         // Only a gender that was changed counts as picked; a new name drops the guess made for the old one.
         ...genderForWrite({ saved: { ...saved, name: joinName(saved.firstName, saved.lastName) }, name, picked: pickedIfChanged(gender, saved.gender), known: await knownGuesses([name]) }),
       },

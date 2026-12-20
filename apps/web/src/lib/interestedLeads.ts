@@ -230,6 +230,8 @@ export interface Lead {
   /** Migration 0059: a soft delete (admins' Deleted tab only). */
   deletedAt?: string | null;
   deletedByEmail?: string | null;
+  /** When it was last restored (0064); the lists put it first. */
+  restoredAt?: string | null;
   // Migration 0063 (absent on an older API). industryConfirmed: true = the AI is sure or a person chose it, false = Manual
   // Check, null = a call from before 0063. The industry and both comments are shared by WhatsApp and Email.
   industryName?: string | null;

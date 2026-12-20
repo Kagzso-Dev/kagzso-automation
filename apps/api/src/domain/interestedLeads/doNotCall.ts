@@ -111,7 +111,7 @@ export async function undoDoNotCallFromStop(leadId: string, actor: Actor): Promi
 
   const before = set.oldValue ?? "NOT_CALLED";
   const restoredStage = (TRANSIENT.has(before) ? "NOT_CALLED" : before) as AiCallCustomerStage;
-  const { count } = await prisma.aiCallCustomer.updateMany({ where: { id: c.id, doNotCall: true, stage: "DO_NOT_CALL" }, data: { doNotCall: false, stage: restoredStage } });
+  const { count } = await prisma.aiCallCustomer.updateMany({ where: { id: c.id, doNotCall: true, stage: "DO_NOT_CALL" }, data: { doNotCall: false, stage: restoredStage, restoredAt: new Date() } });
   if (!count) throw conflict("The customer was changed a moment ago: not undone. Reload and check the customer's call detail.");
   await addCustomerEvent({
     customerId: c.id,

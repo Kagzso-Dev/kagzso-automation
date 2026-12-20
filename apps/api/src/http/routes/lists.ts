@@ -2,6 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { createListInput, idParam, listMembersInput, updateListInput } from "@dispatch/shared";
 import { prisma } from "../../prisma.js";
+import { byRestoredFirst } from "../../domain/contactRestore.js";
 import { authRequired, requireRole } from "../middleware/auth.js";
 import { badRequest, notFound, wrap } from "../errors.js";
 
@@ -68,8 +69,8 @@ listsRouter.delete(
   }),
 );
 
-// All contacts belonging to one list, most-recently-added first. Each row is
-// the contact plus the `addedAt` timestamp from the join table.
+// All contacts belonging to one list, most-recently-added first, a restored contact first (contactRestore.ts). Each row
+// is the contact plus the `addedAt` timestamp from the join table.
 listsRouter.get(
   "/:id/members",
   wrap(async (req, res) => {
@@ -81,7 +82,8 @@ listsRouter.get(
       include: { contact: true },
       orderBy: { addedAt: "desc" },
     });
-    res.json({ items: members.map((m) => ({ ...m.contact, addedAt: m.addedAt })) });
+    const placed = members.map((m) => ({ id: m.contactId, createdAt: m.addedAt, restoredAt: m.contact.restoredAt, m }));
+    res.json({ items: placed.sort(byRestoredFirst).map(({ m }) => ({ ...m.contact, addedAt: m.addedAt })) });
   }),
 );
 

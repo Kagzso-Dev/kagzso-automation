@@ -31,6 +31,7 @@ import {
 import { logger } from "../../logger.js";
 import { prisma } from "../../prisma.js";
 import { voicecallPickedGender } from "../genderGuess.js";
+import { restoredFirstPage } from "../contactRestore.js";
 import { listSearchWhere } from "../listSearch.js";
 import { buildWhatsAppVars, missingTemplateVariables } from "../whatsappSend.js";
 import { industryNames } from "../callFollowups/catalog.js";
@@ -679,6 +680,7 @@ export function leadView(
     deletedAt: l.deletedAt ?? null,
     deletedByEmail: l.deletedByEmail ?? null,
     createdAt: l.createdAt,
+    restoredAt: l.restoredAt ?? null,
   };
 }
 
@@ -730,9 +732,12 @@ export async function listLeads(q: { tab: LeadTab; search?: string; language?: s
     ...(q.language ? { language: q.language } : {}),
     ...(search ? { AND: [search] } : {}),
   };
+  const slice = { skip: (q.page - 1) * q.pageSize, take: q.pageSize };
   const [total, rows, s] = await Promise.all([
     prisma.interestedLead.count({ where }),
-    prisma.interestedLead.findMany({ where, orderBy: q.tab === "deleted" ? [{ deletedAt: "desc" }, { id: "desc" }] : { createdAt: "desc" }, skip: (q.page - 1) * q.pageSize, take: q.pageSize }),
+    q.tab === "deleted"
+      ? prisma.interestedLead.findMany({ where, orderBy: [{ deletedAt: "desc" }, { id: "desc" }], ...slice })
+      : restoredFirstPage(slice, ({ where: w, ...page }) => prisma.interestedLead.findMany({ where: { ...where, ...w }, ...page })),
     getSettings(),
   ]);
   const map = templateMapOf(s);

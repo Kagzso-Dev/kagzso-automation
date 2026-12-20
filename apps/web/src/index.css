@@ -552,6 +552,12 @@
   }
 }
 
+/* A row just restored (components/restoredRows.ts): tinted for a few seconds. No animation, so reduced motion sees it too. */
+tr[data-restored] > td,
+li[data-restored] {
+  background: rgb(var(--c-accent-soft)) !important;
+}
+
 @keyframes draw-line {
   to {
     stroke-dashoffset: 0;

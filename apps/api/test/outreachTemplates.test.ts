@@ -27,7 +27,7 @@ function contact(businessName: string | null): Contact {
     createdAt: new Date(),
     updatedAt: new Date(),
     archivedAt: null,
-    archiveReason: null,
+    archiveReason: null, restoredAt: null,
   };
 }
 

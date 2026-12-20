@@ -14,6 +14,7 @@ import { SendScheduleCard, useScheduleOn } from "../components/SendScheduleCard"
 import { ContactStatsBar } from "../components/ContactStatsBar";
 import { useConfirm } from "../components/confirm";
 import { useToast } from "../components/toast";
+import { useRestoredRows } from "../components/restoredRows";
 import { SendWhatsApp, type WhatsAppRecipient } from "../components/SendWhatsApp";
 import { useWhatsAppConfig, WHATSAPP_NOT_CONFIGURED_HINT } from "../lib/whatsapp";
 import { archiveReasonLabel, formatPhoneDisplay, type ImportColumns, type ImportGenders, type SkippedRow } from "@dispatch/shared";
@@ -241,9 +242,16 @@ export function WhatsAppContactsPage() {
   });
 
   // Restore an archived contact to the main list (its send history stays, so the schedule never re-sends the same template).
+  // It goes back first in the list, so the page goes there (from the Restore filter) and marks it.
+  const restored = useRestoredRows(["whatsapp-contacts"]);
+  const showList = () => {
+    setStatus("");
+    setPage(1);
+  };
   const restore = useMutation({
-    mutationFn: (id: string) => api(`/api/whatsapp/contacts/${id}/restore`, { method: "POST", notify: "Contact restored to the list" }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["whatsapp-contacts"] }),
+    mutationFn: (id: string) => api(`/api/whatsapp/contacts/${id}/restore`, { method: "POST", notify: false }),
+    onSuccess: (_r, id) => void restored.show([id], showList),
+    onError: restored.failed,
   });
 
   // Bulk "Delete (N)": the same checkbox selection as "Send message (N)", limited to
@@ -574,7 +582,7 @@ export function WhatsAppContactsPage() {
             ]}
           >
             {items.map((c) => (
-              <tr key={c.id} className={`${TABLE_ROW}${selectedIds.has(c.id) ? " bg-accent-soft/40" : ""}`}>
+              <tr key={c.id} className={`${TABLE_ROW}${selectedIds.has(c.id) ? " bg-accent-soft/40" : ""}`} {...restored.row(c.id)}>
                 <td className="px-4 py-2.5">
                   <input
                     type="checkbox"
@@ -671,7 +679,7 @@ export function WhatsAppContactsPage() {
       )}
 
       <AddContactModal open={showAdd} onClose={() => setShowAdd(false)} />
-      <EditContactModal contact={editContact} onClose={() => setEditContact(null)} />
+      <EditContactModal contact={editContact} onClose={() => setEditContact(null)} onOptOutLifted={(id) => void restored.show([id], showList)} />
       <ImportPreview
         kind="whatsapp"
         file={previewFile}
@@ -812,15 +820,15 @@ function AddContactModal({ open, onClose }: { open: boolean; onClose: () => void
   );
 }
 
-function EditContactModal({ contact, onClose }: { contact: WContact | null; onClose: () => void }) {
+function EditContactModal({ contact, ...props }: { contact: WContact | null; onClose: () => void; onOptOutLifted: (id: string) => void }) {
   return (
-    <Modal open={!!contact} onClose={onClose} title={`Edit ${contact ? showPhone(contact.phone) : "contact"}`}>
-      {contact ? <EditContactForm key={contact.id} contact={contact} onClose={onClose} /> : null}
+    <Modal open={!!contact} onClose={props.onClose} title={`Edit ${contact ? showPhone(contact.phone) : "contact"}`}>
+      {contact ? <EditContactForm key={contact.id} contact={contact} {...props} /> : null}
     </Modal>
   );
 }
 
-function EditContactForm({ contact, onClose }: { contact: WContact; onClose: () => void }) {
+function EditContactForm({ contact, onClose, onOptOutLifted }: { contact: WContact; onClose: () => void; onOptOutLifted: (id: string) => void }) {
   const qc = useQueryClient();
   // PAUSED only while scheduled sending is on (or when this contact already is paused).
   const STATUSES = statusesFor(useScheduleOn("whatsapp") || contact.status === "PAUSED");
@@ -831,6 +839,8 @@ function EditContactForm({ contact, onClose }: { contact: WContact; onClose: () 
     businessName: contact.businessName ?? "",
     status: contact.status,
   });
+  // An opted-out contact made Active again is a restore: first in the list (the API's restoredByStatus).
+  const optOutLifted = form.status === "ACTIVE" && !contact.archivedAt && (contact.status === "UNSUBSCRIBED" || contact.status === "BLOCKED");
   const mut = useMutation({
     mutationFn: () =>
       api(`/api/whatsapp/contacts/${contact.id}`, {
@@ -842,9 +852,11 @@ function EditContactForm({ contact, onClose }: { contact: WContact; onClose: () 
           businessName: form.businessName || null,
           status: form.status,
         },
+        notify: optOutLifted ? false : undefined,
       }),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["whatsapp-contacts"] });
+      if (optOutLifted) onOptOutLifted(contact.id);
+      else void qc.invalidateQueries({ queryKey: ["whatsapp-contacts"] });
       onClose();
     },
   });

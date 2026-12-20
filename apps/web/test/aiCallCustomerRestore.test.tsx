@@ -138,7 +138,7 @@ describe("Add customer: the number is archived in this list", () => {
     const before = listCalls();
     fireEvent.click(restore);
     await waitFor(() => expect(posts("/api/ai-call-customers/c-arch/restore")).toHaveLength(1));
-    expect(await screen.findByText("Customer restored")).toBeTruthy();
+    expect(await screen.findByText("Contact restored")).toBeTruthy();
     await waitFor(() => expect(screen.queryByRole("heading", { name: "Add customer" })).toBeNull());
     await waitFor(() => expect(listCalls()).toBeGreaterThan(before));
   });
@@ -173,7 +173,7 @@ describe("Archived filter: Restore selected", () => {
     fireEvent.click(screen.getByRole("button", { name: "Restore (2)" }));
     await waitFor(() => expect(posts("/api/ai-call-customers/restore")).toHaveLength(1));
     expect(posts("/api/ai-call-customers/restore")[0]![1]).toMatchObject({ json: { ids: ["1", "2"] } });
-    expect(await screen.findByText("2 customers restored to the list")).toBeTruthy();
+    expect(await screen.findByText("2 contacts restored")).toBeTruthy();
   });
 
   it("outside the Archived filter the usual actions stay", async () => {

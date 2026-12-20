@@ -25,6 +25,7 @@ import {
 } from "@dispatch/shared";
 import { GenderCell, GenderGuessNote, ImportGenderCell, useGenderGuesses } from "./Gender";
 import { LastNameColumn, useSavedRowNotes } from "./ImportPreview";
+import { t } from "../i18n";
 import { api, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useAiCallsConfig, type AiCallsConfig } from "../lib/aiCalls";
@@ -54,6 +55,7 @@ import { Icon } from "./icons";
 import { PhoneInput, phoneInputOk } from "./PhoneInput";
 import { useConfirm } from "./confirm";
 import { useToast } from "./toast";
+import { useRestoredRows } from "./restoredRows";
 import { TrainingFromCallButton } from "./TrainingFromCall";
 import { ImportCountsSummary, OverLimitNote } from "./ImportSummary";
 import { CallInsightsLine, InterestBadge } from "./CallInsights";
@@ -121,23 +123,31 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
     });
 
   // Restore an archived customer to the list (its call history stays, so the schedule never calls it with the same flow again).
+  // It goes back first in the list, so the page goes there (from the Restore filter) and marks it.
+  const restored = useRestoredRows(["ai-call-customers"]);
+  const showList = () => {
+    setStage("");
+    setPage(1);
+  };
+  /** Restored from a dialog: the filters and the search may not match that customer, so they are cleared. */
+  const showWholeList = () => {
+    search.setText("");
+    setGender("");
+    showList();
+  };
   const restore = useMutation({
     mutationFn: (id: string) => api<{ restored: boolean }>(`/api/ai-call-customers/${id}/restore`, { method: "POST", notify: false }),
-    onSuccess: () => {
-      toast.success("Customer restored to the list");
-      void qc.invalidateQueries({ queryKey: ["ai-call-customers"] });
-    },
-    onError: (err) => toast.fromError(err, "Could not restore"),
+    onSuccess: (_r, id) => void restored.show([id], showList),
+    onError: restored.failed,
   });
   const restoreMany = useMutation({
     mutationFn: (ids: string[]) =>
       api<{ restored: number }>("/api/ai-call-customers/restore", { method: "POST", json: { ids }, notify: false }),
-    onSuccess: (r) => {
-      toast.success(`${r.restored} customer${r.restored === 1 ? "" : "s"} restored to the list`);
+    onSuccess: (r, ids) => {
       setSelected(new Set());
-      void qc.invalidateQueries({ queryKey: ["ai-call-customers"] });
+      void restored.show(ids, showList, t("restore.done", { count: r.restored }));
     },
-    onError: (err) => toast.fromError(err, "Could not restore"),
+    onError: restored.failed,
   });
 
   const del = useMutation({
@@ -307,7 +317,7 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
             ]}
           >
             {items.map((c) => (
-              <tr key={c.id} className={TABLE_ROW}>
+              <tr key={c.id} className={TABLE_ROW} {...restored.row(c.id)}>
                 <td className="px-4 py-2.5">
                   <input
                     type="checkbox"
@@ -393,6 +403,7 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
         key={editing === "new" ? "new" : (editing?.id ?? "none")}
         customer={editing}
         onClose={() => setEditing(null)}
+        onRestored={(id) => void restored.show([id], showWholeList)}
       />
       <ImportCustomersModal open={importOpen} onClose={() => setImportOpen(false)} />
       <CopyToLanguagesModal
@@ -403,7 +414,7 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
           if (copied) setSelected(new Set());
         }}
       />
-      <CustomerDetailModal id={detailId} onClose={() => setDetailId(null)} />
+      <CustomerDetailModal id={detailId} onClose={() => setDetailId(null)} onCallsAllowed={(id) => void restored.show([id], showWholeList, "Calls allowed again")} />
       <AiCallModal
         open={callIds !== null}
         onClose={() => {
@@ -460,7 +471,16 @@ function Pager({ page, pageSize, total, onChange }: { page: number; pageSize: nu
 
 /* ------------------------------------------------------------------ add / edit */
 
-function CustomerFormModal({ customer, onClose }: { customer: AiCallCustomer | "new" | null; onClose: () => void }) {
+function CustomerFormModal({
+  customer,
+  onClose,
+  onRestored,
+}: {
+  customer: AiCallCustomer | "new" | null;
+  onClose: () => void;
+  /** An archived customer was restored from here instead of added again. */
+  onRestored: (id: string) => void;
+}) {
   const qc = useQueryClient();
   const language = useAiCallLanguage(); // a new customer goes into this page's language list
   const isAdmin = useAuth().user?.role === "ADMIN";
@@ -516,14 +536,13 @@ function CustomerFormModal({ customer, onClose }: { customer: AiCallCustomer | "
   const restoreArchived = useMutation({
     mutationFn: (id: string) => api<{ restored: boolean }>(`/api/ai-call-customers/${id}/restore`, { method: "POST", notify: false }),
     onSuccess: (_r, id) => {
-      toast.success("Customer restored");
-      void qc.invalidateQueries({ queryKey: ["ai-call-customers"] });
+      onRestored(id);
       void qc.invalidateQueries({ queryKey: ["ai-call-customer"] });
       // Several lists: the other ticked lists were already added; mark this one restored. One list: done.
       if (results) setRestoredIds((prev) => new Set(prev).add(id));
       else onClose();
     },
-    onError: (err) => toast.fromError(err, "Could not restore"),
+    onError: (err) => toast.fromError(err, t("restore.failed")),
   });
 
   if (results) {
@@ -1241,14 +1260,12 @@ function toLocalInput(d: Date): string {
  * customer's consent. The API refuses a number opted out by email or WhatsApp (lifted only on that page).
  */
 function AllowCallsAgainModal({ customerId, open, onClose, onDone }: { customerId: string; open: boolean; onClose: () => void; onDone: () => void }) {
-  const toast = useToast();
   const [reason, setReason] = useState("");
   const [consent, setConsent] = useState(false);
   const allow = useMutation({
     mutationFn: () =>
       api(`/api/ai-call-customers/${customerId}/do-not-call/remove`, { method: "POST", json: { reason: reason.trim(), consent }, notify: false }),
     onSuccess: () => {
-      toast.success("Calls allowed again");
       onDone();
       onClose();
     },
@@ -1298,17 +1315,17 @@ function AllowCallsAgainModal({ customerId, open, onClose, onDone }: { customerI
   );
 }
 
-function CustomerDetailModal({ id, onClose }: { id: string | null; onClose: () => void }) {
+function CustomerDetailModal({ id, onClose, onCallsAllowed }: { id: string | null; onClose: () => void; onCallsAllowed: (id: string) => void }) {
   const detail = useAiCallCustomerDetail(id);
   const title = detail.data ? `Call detail — ${detail.data.customer.customerName || formatPhoneDisplay(detail.data.customer.phone)}` : "Call detail";
   return (
     <Modal open={id !== null} onClose={onClose} title={title} wide>
-      {detail.isLoading ? <Spinner /> : detail.error ? <ErrorNote error={detail.error} /> : detail.data ? <DetailBody id={id!} onClose={onClose} /> : null}
+      {detail.isLoading ? <Spinner /> : detail.error ? <ErrorNote error={detail.error} /> : detail.data ? <DetailBody id={id!} onClose={onClose} onCallsAllowed={() => onCallsAllowed(id!)} /> : null}
     </Modal>
   );
 }
 
-function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
+function DetailBody({ id, onClose, onCallsAllowed }: { id: string; onClose: () => void; onCallsAllowed: () => void }) {
   const qc = useQueryClient();
   const confirm = useConfirm();
   const detail = useAiCallCustomerDetail(id);
@@ -1376,7 +1393,10 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
         customerId={id}
         open={allowOpen}
         onClose={() => setAllowOpen(false)}
-        onDone={refresh}
+        onDone={() => {
+          refresh();
+          onCallsAllowed();
+        }}
       />
 
       {!locked && (

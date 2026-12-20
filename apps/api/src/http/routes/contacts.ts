@@ -31,6 +31,7 @@ import {
 } from "../../domain/manualSend.js";
 import { deleteEmailBatch } from "../../domain/sendHistoryDelete.js";
 import { restoreEmailContact } from "../../domain/contactArchive.js";
+import { restoredByStatus, restoredFirstPage } from "../../domain/contactRestore.js";
 import { listSearchWhere } from "../../domain/listSearch.js";
 import { authRequired } from "../middleware/auth.js";
 import { AppError, badRequest, notFound, wrap } from "../errors.js";
@@ -55,13 +56,11 @@ contactsRouter.get(
       // Search box (domain/listSearch.ts): name, business, email and phone, over every contact.
       ...(search ? { AND: [search] } : {}),
     };
+    const slice = { skip: (q.page - 1) * q.pageSize, take: q.pageSize };
     const [items, total] = await Promise.all([
-      prisma.contact.findMany({
-        where,
-        orderBy: { createdAt: "desc" },
-        skip: (q.page - 1) * q.pageSize,
-        take: q.pageSize,
-      }),
+      archivedOnly
+        ? prisma.contact.findMany({ where, orderBy: { createdAt: "desc" }, ...slice })
+        : restoredFirstPage(slice, ({ where: w, ...page }) => prisma.contact.findMany({ where: { ...where, ...w }, ...page })),
       prisma.contact.count({ where }),
     ]);
     res.json({ items, total, page: q.page, pageSize: q.pageSize });
@@ -119,7 +118,7 @@ contactsRouter.put(
     if (email && !(await isEmailDomainAllowed(email))) {
       throw badRequest(await domainRefusedMessage(email));
     }
-    const saved = await prisma.contact.findUnique({ where: { id }, select: { firstName: true, lastName: true, gender: true, genderSource: true, genderConfidence: true } });
+    const saved = await prisma.contact.findUnique({ where: { id }, select: { status: true, firstName: true, lastName: true, gender: true, genderSource: true, genderConfidence: true } });
     if (!saved) throw notFound("Contact");
     const names = {
       ...(body.firstName !== undefined ? { firstName: normalizeMadamIn(body.firstName) } : {}),
@@ -132,6 +131,7 @@ contactsRouter.put(
       data: {
         ...body,
         ...names,
+        ...restoredByStatus(saved.status, body.status),
         ...(body.customFields ? { customFields: normalizeMadamDeep(body.customFields) } : {}),
         ...(email ? { email } : {}),
         // Only a gender that was changed counts as picked; a new name drops the guess made for the old one.

@@ -98,14 +98,14 @@ export async function bulkDeleteLeads(ids: string[], actor: Actor) {
 }
 
 /**
- * Restore a deleted lead: back on its list exactly as it was (status untouched). When its number is on the opt-out list
+ * Restore a deleted lead: first in its list (restoredAt, contactRestore.ts), otherwise as it was (status untouched). When its number is on the opt-out list
  * the answer carries a warning: the lead stays Dismissed and nothing can be sent while the number is listed.
  */
 export async function restoreLead(leadId: string, actor: Actor) {
   const lead = await prisma.interestedLead.findUnique({ where: { id: leadId } });
   if (!lead) throw new InterestedLeadsError(404, "Lead not found");
   if (!lead.deletedAt) throw new InterestedLeadsError(409, "This lead is not deleted.", { code: "not_deleted" });
-  const { count } = await prisma.interestedLead.updateMany({ where: { id: leadId, deletedAt: { not: null } }, data: { deletedAt: null, deletedByEmail: null } });
+  const { count } = await prisma.interestedLead.updateMany({ where: { id: leadId, deletedAt: { not: null } }, data: { deletedAt: null, deletedByEmail: null, restoredAt: new Date() } });
   if (!count) throw new InterestedLeadsError(409, "This lead changed meanwhile — reload and try again.", { code: "changed" });
   const fresh = (await prisma.interestedLead.findUnique({ where: { id: leadId } }))!;
   const sup = await suppressionOf(suppressionKey(fresh));

@@ -15,12 +15,13 @@ import { useConfirm } from "../confirm";
 import { BulkDeleteModal, DeleteLeadModal } from "../interestedLeads/LeadDelete";
 import { ApproveModal, FlagModal, SendModal } from "../interestedLeads/LeadDialogs";
 import { RemoveOptOutModal } from "../interestedLeads/RemoveOptOutModal";
+import { useRestoredRows } from "../restoredRows";
 import { useToast } from "../toast";
 import { ErrorNote } from "../ui";
 import { BulkSendModal, type BulkRow } from "./BulkSend";
 import { useRefreshFollowUps } from "./industry";
 import { LeadDrawer } from "./LeadDrawer";
-import { ALL, applyFilters, canSend, dateFilters, filterCount, followUpStatus, NO_FILTERS, statusFiltersFor, who, type Filters, type LeadListTab } from "./leads";
+import { ALL, applyFilters, canSend, dateFilters, filterCount, followUpStatus, NO_FILTERS, statusFiltersFor, tabOfStatus, who, type Filters, type LeadListTab } from "./leads";
 import { LeadCards, LeadsTable, ListSkeleton, templateOf, useDesktop, type LeadActions } from "./LeadsList";
 import { Empty } from "./parts";
 import { ListSearch, useSearchTerm } from "../ListSearch";
@@ -53,7 +54,7 @@ function bulkProblem(l: Lead, c: InterestedLeadsConfig): string | null {
 
 type Dialog = { kind: "send" | "approve" | "opt-out" | "wrong-lead" | "unlist" | "delete"; lead: Lead };
 
-export function LeadsTab({ tab, config, language, industries }: { tab: LeadListTab; config: InterestedLeadsConfig; language: string; industries: string[] }) {
+export function LeadsTab({ tab, onTab, config, language, industries }: { tab: LeadListTab; onTab: (tab: LeadListTab) => void; config: InterestedLeadsConfig; language: string; industries: string[] }) {
   const qc = useQueryClient();
   const toast = useToast();
   const confirm = useConfirm();
@@ -69,7 +70,7 @@ export function LeadsTab({ tab, config, language, industries }: { tab: LeadListT
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [bulk, setBulk] = useState<"send" | "schedule" | "delete" | null>(null);
   const [selected, setSelected] = useState<Map<string, Lead>>(new Map()); // kept across pages and searches
-  const [restoreWarning, setRestoreWarning] = useState<string | null>(null);
+  const [restoreWarning, setRestoreWarning] = useState<{ text: string; tab: LeadListTab } | null>(null); // said on the tab the lead went to
 
   // Another tab: the search stays, the rest starts over.
   const [seenTab, setSeenTab] = useState(tab);
@@ -77,7 +78,7 @@ export function LeadsTab({ tab, config, language, industries }: { tab: LeadListT
     setSeenTab(tab);
     setPage(1);
     setSelected(new Map());
-    setRestoreWarning(null);
+    if (restoreWarning?.tab !== tab) setRestoreWarning(null);
     if (!statusFiltersFor(tab).some((s) => s.value === filters.status)) setFilters({ ...filters, status: "all" });
   }
 
@@ -115,14 +116,18 @@ export function LeadsTab({ tab, config, language, industries }: { tab: LeadListT
     onError: (err) => toast.fromError(err),
     onSettled: settled,
   });
+  const restored = useRestoredRows(INTERESTED_LEADS_KEY);
   const restore = useMutation({
     mutationFn: (id: string) => api<RestoreResult>(`${INTERESTED_LEADS_API}/leads/${id}/restore`, { method: "POST", notify: false }),
     onSuccess: (r) => {
-      toast.success(t("leads.restored", { name: r.lead.customerName ?? t("leads.theLead") }));
-      setRestoreWarning(r.warning);
+      const to = tabOfStatus(r.lead.status);
+      setRestoreWarning(r.warning ? { text: r.warning, tab: to } : null);
+      void restored.show([r.lead.id], () => onTab(to), t("leads.restored", { name: r.lead.customerName ?? t("leads.theLead") }));
     },
-    onError: (err) => toast.fromError(err),
-    onSettled: settled,
+    onError: (err) => {
+      restored.failed(err);
+      settled();
+    },
   });
 
   /** The drawer closes first: the dialogs are drawn under it. */
@@ -184,7 +189,7 @@ export function LeadsTab({ tab, config, language, industries }: { tab: LeadListT
     setTyped("");
     setFilter(NO_FILTERS);
   };
-  const list = { leads: rows, config, actions, recorded, selection };
+  const list = { leads: rows, config, actions, recorded, selection, restored: restored.row };
   const dialogLead = dialog?.lead;
   // The drawer shows the lead as the list last read it.
   const shown = openLead && (rows.find((l) => l.id === openLead.id) ?? openLead);
@@ -194,7 +199,7 @@ export function LeadsTab({ tab, config, language, industries }: { tab: LeadListT
       <Toolbar tab={tab} search={typed} onSearch={setTyped} filters={filters} onChange={setFilter} industries={industries} />
       {restoreWarning ? (
         <div role="alert" className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-warn-bright/40 bg-warn-soft px-4 py-2.5 text-sm text-warn" data-testid="il-restore-warning">
-          <span>{restoreWarning}</span>
+          <span>{restoreWarning.text}</span>
           <button type="button" className="fu-btn fu-btn-sm" onClick={() => setRestoreWarning(null)}>
             {t("common.close")}
           </button>
