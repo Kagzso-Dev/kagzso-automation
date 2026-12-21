@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { displayIndustry } from "@dispatch/shared";
+import { t } from "../i18n";
 import { CheckGroup, FilterPanel } from "../pages/DataQuality";
 import { cleanFilters, type DqFacets, type DqFilters, type DqRecordStatus, type DqReview } from "../lib/dataQuality";
 import {
@@ -181,8 +183,8 @@ export function ImportFilterStep({
       after: "score",
       cell: (r) => (
         <td className="max-w-xs px-4 py-3 text-xs text-warn">
-          {(reasons.get(r.rowIndex) ?? []).map((t) => (
-            <div key={t}>{t}</div>
+          {(reasons.get(r.rowIndex) ?? []).map((reason) => (
+            <div key={reason}>{reason}</div>
           ))}
         </td>
       ),
@@ -280,6 +282,7 @@ export function ImportFilterStep({
         showing={`Showing ${n(shown.length)} of ${n(rows.length)}, ${n(excludedShown)} excluded as already used`}
         busy={false}
         scoreLocked={locked}
+        businessLabel={t("contacts.industryContains")}
         onClear={() => {
           // Back to this page's defaults (WhatsApp: Mobile only; Voicecall: Mobile + Landline), not to blank.
           // "Exclude already used data" is not a filter: it stays as it is.
@@ -313,6 +316,8 @@ export function ImportFilterStep({
           allPicked={pickable.length > 0 && pickable.every((r) => !unticked.has(r.rowIndex))}
           onPickAll={tickAll}
           extraColumns={extraColumns}
+          businessHeader={t("contacts.industry")}
+          businessText={(r) => displayIndustry(r)}
           notesBefore={(r) => (
             <>
               {r.importProblem && <div className="text-crit">{r.importProblem}</div>}

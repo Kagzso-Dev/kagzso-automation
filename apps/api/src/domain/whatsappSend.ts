@@ -4,7 +4,7 @@
 // tiny delay helper is duplicated here on purpose.
 
 import type { Prisma, WhatsAppTemplate } from "@prisma/client";
-import { greetingFor, normalizeMadam, type TemplateLocation } from "@dispatch/shared";
+import { displayIndustry, greetingFor, normalizeMadam, type TemplateLocation } from "@dispatch/shared";
 import { logger } from "../logger.js";
 import { prisma } from "../prisma.js";
 import { whatsappConfig } from "../config/whatsapp.js";
@@ -26,6 +26,7 @@ export function pickDelayMs(minSec: number, maxSec: number, rng: () => number = 
 export interface WhatsAppVarsInput {
   firstName?: string | null;
   lastName?: string | null;
+  industry?: string | null;
   businessName?: string | null;
   phone?: string | null;
   /** For {{greeting}}: Sir / Mam, or neither when not known. */
@@ -51,7 +52,9 @@ export function buildWhatsAppVars(input: WhatsAppVarsInput): Record<string, stri
     // {{name}} and {{customer_name}} are the full name too; like full_name, empty = that recipient is skipped.
     name: full,
     customer_name: full,
-    business_name: input.businessName ?? "",
+    // The industry when there is one, else the business name (shared industry.ts).
+    business_name: displayIndustry(input) ?? "",
+    industry: displayIndustry(input) ?? "",
     phone: input.phone ?? "",
     // "Hi Priya Mam", "Hi Karthik Sir", "Hi Alex" (gender not known), "Hello" (no name): never empty.
     greeting: greetingFor({ name: first || last, gender: input.gender }),
@@ -99,6 +102,7 @@ export interface WhatsAppRecipient {
   phone?: string | null;
   firstName?: string | null;
   lastName?: string | null;
+  industry?: string | null;
   businessName?: string | null;
   gender?: string | null;
   /** WhatsAppContactStatus for a "whatsapp" recipient; omitted for "contacts". */
@@ -143,7 +147,7 @@ export async function createWhatsAppSendBatch(args: {
     const base = {
       whatsappContactId: r.whatsappContactId ?? null,
       name,
-      businessName: r.businessName ?? null,
+      businessName: displayIndustry(r),
       body,
       contentVariables: buildContentVariables(template, vars),
     };

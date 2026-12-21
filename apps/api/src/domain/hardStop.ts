@@ -24,7 +24,7 @@
 
 import { randomUUID } from "node:crypto";
 import { Prisma, type HardStop, type HardStopScope } from "@prisma/client";
-import { isAiCallLanguage, type AiCallLanguage, type HardStopCsvChannel, type HardStopView } from "@dispatch/shared";
+import { displayIndustry, isAiCallLanguage, type AiCallLanguage, type HardStopCsvChannel, type HardStopView } from "@dispatch/shared";
 import { prisma } from "../prisma.js";
 import { logger } from "../logger.js";
 import { QUEUE } from "../queue/queues.js";
@@ -84,11 +84,11 @@ async function record(stopId: string, rows: Rec[]): Promise<void> {
 }
 
 async function contactsById(ids: string[]) {
-  const out = new Map<string, { email: string; firstName: string | null; lastName: string | null; phone: string | null; businessName: string | null }>();
+  const out = new Map<string, { email: string; firstName: string | null; lastName: string | null; phone: string | null; industry: string | null; businessName: string | null }>();
   for (const part of chunk([...new Set(ids)], 1000)) {
     const rows = await prisma.contact.findMany({
       where: { id: { in: part } },
-      select: { id: true, email: true, firstName: true, lastName: true, phone: true, businessName: true },
+      select: { id: true, email: true, firstName: true, lastName: true, phone: true, industry: true, businessName: true },
     });
     for (const r of rows) out.set(r.id, r);
   }
@@ -126,7 +126,7 @@ async function applyEmailBatch(stop: HardStop, batchId: string): Promise<void> {
         name: i.name,
         email: i.email,
         phone: c?.phone ?? null,
-        businessName: c?.businessName ?? null,
+        businessName: displayIndustry(c),
         extra: { ...split, from, batchId },
       };
     }),
@@ -182,7 +182,7 @@ async function cancelApprovedFollowups(stop: HardStop, where: Prisma.AiCallFollo
       id: true,
       customerId: true,
       scheduledAt: true,
-      customer: { select: { customerName: true, gender: true, phone: true, businessName: true, followUpDetail: true, language: true } },
+      customer: { select: { customerName: true, gender: true, phone: true, industry: true, businessName: true, followUpDetail: true, language: true } },
     },
   });
   const recs: Rec[] = [];
@@ -203,7 +203,7 @@ async function cancelApprovedFollowups(stop: HardStop, where: Prisma.AiCallFollo
       refId: f.id,
       name: f.customer.customerName,
       phone: f.customer.phone,
-      businessName: f.customer.businessName,
+      businessName: displayIndustry(f.customer),
       extra: {
         gender: f.customer.gender,
         followUpDetail: f.customer.followUpDetail,
@@ -239,10 +239,10 @@ async function applyAiCallRun(stop: HardStop, runId: string, opts: { followups: 
   const links = cancelled.length
     ? await prisma.aiCallCustomerCall.findMany({
         where: { logId: { in: cancelled.map((l) => l.id) } },
-        select: { logId: true, customer: { select: { businessName: true } } },
+        select: { logId: true, customer: { select: { industry: true, businessName: true } } },
       })
     : [];
-  const business = new Map(links.map((l) => [l.logId, l.customer.businessName]));
+  const business = new Map(links.map((l) => [l.logId, displayIndustry(l.customer)]));
   await record(stop.id, [
     { channel: "calls", kind: "job", refTable: "ai_call_runs", refId: runId, name: from },
     ...cancelled.map((l): Rec => ({
@@ -310,7 +310,7 @@ async function emailJobRecords(
       name: c ? [c.firstName, c.lastName].filter(Boolean).join(" ") || null : null,
       email: c?.email ?? null,
       phone: c?.phone ?? null,
-      businessName: c?.businessName ?? null,
+      businessName: displayIndustry(c),
       extra: {
         firstName: c?.firstName ?? null,
         lastName: c?.lastName ?? null,
@@ -679,7 +679,7 @@ export function stopAllSince(since: Date): Promise<HardStop | null> {
 export async function recordImportRowsNotImported(
   stop: HardStop,
   filename: string,
-  rows: { email: string; firstName?: string; lastName?: string; phone?: string; businessName?: string }[],
+  rows: { email: string; firstName?: string; lastName?: string; phone?: string; industry?: string; businessName?: string }[],
 ): Promise<void> {
   const key = randomUUID();
   const from = `Contacts import "${filename}"`;
@@ -693,7 +693,7 @@ export async function recordImportRowsNotImported(
       name: [r.firstName, r.lastName].filter(Boolean).join(" ") || null,
       email: r.email || null,
       phone: r.phone ?? null,
-      businessName: r.businessName ?? null,
+      businessName: displayIndustry(r),
       extra: { firstName: r.firstName ?? null, lastName: r.lastName ?? null, from },
     })),
   );
@@ -904,9 +904,9 @@ export async function latestSectionStopId(scope: HardStopSectionScope, language:
 const CSV_HEADERS: Record<HardStopCsvChannel, string[]> = {
   // Column names each channel's own import reads (Contacts, WhatsApp Contacts, AI Call import), then where the row
   // was cancelled from and why.
-  email: ["email", "first_name", "last_name", "phone", "business", "cancelled_from", "reason"],
-  whatsapp: ["phone", "first_name", "last_name", "business_name", "cancelled_from", "reason"],
-  calls: ["customer_name", "gender", "phone", "business_name", "follow_up_detail", "cancelled_from", "reason"],
+  email: ["email", "first_name", "last_name", "phone", "industry", "cancelled_from", "reason"],
+  whatsapp: ["phone", "first_name", "last_name", "industry", "cancelled_from", "reason"],
+  calls: ["customer_name", "gender", "phone", "industry", "follow_up_detail", "cancelled_from", "reason"],
 };
 
 export async function hardStopCsv(stopId: string, channel: HardStopCsvChannel): Promise<{ filename: string; body: string } | null> {

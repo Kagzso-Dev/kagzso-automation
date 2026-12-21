@@ -21,6 +21,7 @@ function contact(businessName: string | null): Contact {
     gender: "unspecified",
     genderSource: null,
     genderConfidence: null,
+    industry: null,
     businessName,
     customFields: {},
     status: "ACTIVE",

@@ -5,7 +5,7 @@
 // no queue. The AI score comes afterwards, a few rows at a time (domain/importFilterAi.ts), and is not saved.
 // The rows stay in the browser until "Import N selected" sends them to the page's own importer.
 
-import { EMAIL_HEADINGS, findHeading, normalizePhoneE164, readImportRows, resolveImportColumns, sanitizeCountryCode, toWhatsAppDigits, type ImportColumns } from "@dispatch/shared";
+import { displayIndustry, EMAIL_HEADINGS, findHeading, normalizePhoneE164, readImportRows, resolveImportColumns, sanitizeCountryCode, toWhatsAppDigits, type ImportColumns } from "@dispatch/shared";
 import {
   checkRows,
   loadLookups,
@@ -22,6 +22,8 @@ export interface DraftRowInput {
   name?: string | null;
   phone?: string | null;
   business?: string | null;
+  /** From an Industry / Business type / Category column. */
+  industry?: string | null;
   email?: string | null;
 }
 
@@ -31,7 +33,10 @@ export interface DraftCheck {
   name: string | null;
   phoneRaw: string | null;
   phone: string | null;
+  /** Checked and scored: the business name, or the industry when the file has no business name. */
   businessName: string | null;
+  /** Shown: the industry, else the business name (shared industry.ts). */
+  industry: string | null;
   email: string | null;
   status: DqStatus;
   excludedReason: DqExcludedReason | null;
@@ -48,7 +53,7 @@ const MAPPING: DqMapping = { name: "name", phone: "phone", business: "business",
 
 /** Data Quality's standard checks on rows held in memory. Reads existing tables only; writes nothing. */
 export async function checkDraftRows(rows: DraftRowInput[], defaultCountryCode: string): Promise<DraftCheck[]> {
-  const sheet = rows.map((r) => ({ name: r.name ?? "", phone: r.phone ?? "", business: r.business ?? "", email: r.email ?? "" }));
+  const sheet = rows.map((r) => ({ name: r.name ?? "", phone: r.phone ?? "", business: r.business || r.industry || "", email: r.email ?? "" }));
   const phones = [...new Set(sheet.map((r) => normalizePhoneE164(r.phone, defaultCountryCode)).filter((p): p is string => !!p))];
   const emails = [...new Set(sheet.map((r) => r.email.trim().toLowerCase()).filter((e) => e.includes("@")))];
   const lookups = await loadLookups(phones, emails, defaultCountryCode);
@@ -61,6 +66,7 @@ export async function checkDraftRows(rows: DraftRowInput[], defaultCountryCode: 
       phoneRaw: r.phoneRaw,
       phone: r.phone,
       businessName: r.businessName,
+      industry: displayIndustry({ industry: rows[r.rowIndex]?.industry, businessName: r.businessName }),
       email: r.email,
       status: r.status,
       excludedReason: r.excludedReason,
@@ -115,6 +121,7 @@ export async function checkWhatsAppDraft(
       name: r.name || null,
       phone: phoneCell(rows[i]!, r.phone),
       business: r.businessName,
+      industry: r.industry,
       email: emailHeader ? (rows[i]![emailHeader] ?? "").trim() || null : null,
     },
     importable: !!r.phone,

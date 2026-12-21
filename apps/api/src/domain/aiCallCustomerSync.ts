@@ -9,7 +9,7 @@
 // attempts"). Shared by every call language: nothing here depends on the language.
 
 import type { AiCallCustomer, AiCallCustomerStage } from "@prisma/client";
-import { DEFAULT_AI_CALL_LANGUAGE, knownBusiness, maskPhone, stageForCallResult, type AiCallLanguage } from "@dispatch/shared";
+import { DEFAULT_AI_CALL_LANGUAGE, displayIndustry, knownBusiness, maskPhone, stageForCallResult, type AiCallLanguage } from "@dispatch/shared";
 import { prisma } from "../prisma.js";
 import { logger } from "../logger.js";
 import { getNoAnswerRetry } from "./aiCallNoAnswerRetry.js";
@@ -70,12 +70,12 @@ export async function customerOfCall(logId: string, phone: string, language: str
 }
 
 /**
- * The contact's business, read when the call is dialled so that a fix made after the run started counts, or null with
- * none on file ("—", "N/A", ...). Never throws: a call without the business just asks for it.
+ * The contact's business (the industry when there is one: shared industry.ts), read when the call is dialled so that a
+ * fix made after the run started counts, or null with none on file ("—", "N/A", ...). Never throws: a call without the business just asks for it.
  */
 export async function businessForCall(logId: string, phone: string, language: AiCallLanguage): Promise<string | null> {
   try {
-    return knownBusiness((await customerOfCall(logId, phone, language))?.businessName);
+    return knownBusiness(displayIndustry(await customerOfCall(logId, phone, language)));
   } catch (err) {
     logger.warn({ logId, err: err instanceof Error ? err.message : String(err) }, "ai call customer business unreadable");
     return null;
@@ -83,7 +83,7 @@ export async function businessForCall(logId: string, phone: string, language: Ai
 }
 
 /**
- * The business the AI learned on a call goes into the customer's Business field, only when that field is empty: an
+ * The business the AI learned on a call goes into the customer's business name, only when it and the industry are empty: an
  * entry a person made is never replaced. The call's transcript is speech recognition read by a model, so every value
  * saved is on the customer's timeline, where an admin can see it and correct the field. Idempotent. Never throws.
  */
@@ -98,10 +98,10 @@ export function saveLearnedBusiness(logId: string, learned: string): Promise<voi
       select: { flowVersion: { select: { flow: { select: { language: true } } } } },
     });
     const customer = await customerOfCall(logId, log.phone, run?.flowVersion.flow?.language ?? DEFAULT_AI_CALL_LANGUAGE);
-    if (!customer || customer.deletedAt || customer.doNotCall || knownBusiness(customer.businessName)) return;
+    if (!customer || customer.deletedAt || customer.doNotCall || knownBusiness(displayIndustry(customer))) return;
     // Only if the field is still as read: an admin may have filled it in meanwhile.
     const saved = await prisma.aiCallCustomer.updateMany({
-      where: { id: customer.id, businessName: customer.businessName },
+      where: { id: customer.id, industry: customer.industry, businessName: customer.businessName },
       data: { businessName: business },
     });
     if (saved.count === 0) return;

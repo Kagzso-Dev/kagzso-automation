@@ -1,7 +1,7 @@
 // WhatsApp Contacts: saving an imported file and exporting the list. A contact is found by its number with the country
 // code, so an import never creates a second one. Names follow the shared rules (@dispatch/shared contactFields.ts).
 
-import { cleanText, displayName, headingKey, joinName, nameUpdate, normalizeMadamIn, skipReasons, spreadsheetPhone, type ImportGenders } from "@dispatch/shared";
+import { cleanText, displayName, headingKey, industryUpdate, joinName, nameUpdate, normalizeMadamIn, skipReasons, spreadsheetPhone, type ImportGenders } from "@dispatch/shared";
 import { logger } from "../logger.js";
 import { prisma } from "../prisma.js";
 import { csvCell } from "./csv.js";
@@ -22,7 +22,7 @@ export interface WhatsAppImportCounts {
   alreadyArchived: number;
 }
 
-const SAVED = { id: true, archivedAt: true, firstName: true, lastName: true, businessName: true, gender: true, genderSource: true, genderConfidence: true } as const;
+const SAVED = { id: true, archivedAt: true, firstName: true, lastName: true, industry: true, businessName: true, gender: true, genderSource: true, genderConfidence: true } as const;
 
 /** The name WhatsApp sent with each number's latest message. */
 async function profileNames(phones: string[]): Promise<Map<string, string>> {
@@ -62,9 +62,10 @@ export async function saveWhatsAppImport(read: WhatsAppContactFileRead, genders?
       out.alreadyArchived++;
       continue;
     }
-    let change: { firstName?: string | null; lastName?: string | null; businessName?: string } & Partial<GenderFields> = {
+    let change: { firstName?: string | null; lastName?: string | null; industry?: string; businessName?: string } & Partial<GenderFields> = {
       ...nameUpdate(saved, row),
       ...(row.businessName && row.businessName !== saved?.businessName ? { businessName: row.businessName } : {}),
+      ...industryUpdate(saved, row.industry),
     };
     let profileOnly = false;
     if (ownExport && saved && !joinName(saved.firstName, saved.lastName) && Object.keys(change).length) {
@@ -100,7 +101,7 @@ export async function saveWhatsAppImport(read: WhatsAppContactFileRead, genders?
 }
 
 /** Text a spreadsheet would run as a formula gets a leading ' (the import takes it off again). */
-const safe = (v: string) => (/^[=+\-@]/.test(v) ? `'${v}` : v);
+export const safe = (v: string) => (/^[=+\-@]/.test(v) ? `'${v}` : v);
 
 const EXPORT_BATCH = 1000;
 

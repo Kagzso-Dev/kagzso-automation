@@ -33,7 +33,7 @@ import { prisma } from "../../prisma.js";
 import { voicecallPickedGender } from "../genderGuess.js";
 import { restoredFirstPage } from "../contactRestore.js";
 import { earlierOfRows, type RowEarlier } from "../earlierMessages.js";
-import { listSearchWhere } from "../listSearch.js";
+import { listSearchWhere, shownIndustry } from "../listSearch.js";
 import { buildWhatsAppVars, missingTemplateVariables } from "../whatsappSend.js";
 import { industryNames } from "../callFollowups/catalog.js";
 import { skipsOf, type AutoSkip } from "./autoSkip.js";
@@ -707,7 +707,7 @@ const BUSINESS_SEARCH_MAX = 2000;
 export async function leadSearchWhere(search: string | undefined, language?: string): Promise<Prisma.InterestedLeadWhereInput | undefined> {
   const own = listSearchWhere<Prisma.InterestedLeadWhereInput>(search, { text: ["customerName"], phone: ["phone", "waPhone"] });
   if (!own) return undefined;
-  const business = listSearchWhere<Prisma.AiCallCustomerWhereInput>(search, { text: ["businessName"] })!;
+  const business = listSearchWhere<Prisma.AiCallCustomerWhereInput>(search, { text: [shownIndustry()] })!;
   const customers = await prisma.aiCallCustomer.findMany({
     where: { AND: [business], ...(language ? { language } : {}) },
     select: { phone: true },

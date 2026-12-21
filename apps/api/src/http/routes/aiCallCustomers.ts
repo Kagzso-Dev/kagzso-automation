@@ -3,6 +3,7 @@
 //
 //   GET    /api/ai-call-customers               list (search, gender, stage, page)
 //   GET    /api/ai-call-customers/callable      every live customer (AI Call modal source)
+//   GET    /api/ai-call-customers/export        the list as a CSV, with the same filters
 //   GET    /api/ai-call-customers/sample        sample .xlsx for the import
 //   POST   /api/ai-call-customers/parse         upload .xlsx/.csv → headers, rows, detected columns
 //   POST   /api/ai-call-customers/import        import mapped rows (valid rows only)
@@ -53,6 +54,7 @@ import {
   createCustomer,
   CustomerError,
   customerDetail,
+  exportCustomers,
   importCustomers,
   importCustomersToLanguages,
   listCustomers,
@@ -114,6 +116,24 @@ aiCallCustomersRouter.get(
   wrap(async (req, res) => {
     const { language } = aiCallLanguageQuery.parse(req.query);
     res.json({ items: await callableCustomers(language) });
+  }),
+);
+
+// The list on screen as a CSV: the same filters and search, every page.
+aiCallCustomersRouter.get(
+  "/export",
+  readLimiter,
+  wrap(async (req, res) => {
+    const { stage, page: _page, pageSize: _size, ...q } = listAiCallCustomersQuery.parse(req.query);
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="voicecall-contacts-${q.language}-${new Date().toISOString().slice(0, 10)}.csv"`);
+    try {
+      for await (const part of exportCustomers({ ...q, ...(stage === "ARCHIVED" ? { archived: true } : { stage }) })) res.write(part);
+      res.end();
+    } catch (err) {
+      if (!res.headersSent) throw err;
+      res.destroy(err instanceof Error ? err : undefined); // a cut-off download must not look complete
+    }
   }),
 );
 

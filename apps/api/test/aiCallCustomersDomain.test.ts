@@ -35,7 +35,7 @@ function matches(row: Row, where: Row = {}): boolean {
 
 const DEFAULTS: Record<string, Row> = {
   // language: the column default (migration 0029): customers saved without one are in the English list.
-  aiCallCustomer: { stage: "NOT_CALLED", gender: "unspecified", genderSource: null, genderConfidence: null, whatsappOptIn: false, needsReview: false, doNotCall: false, deletedAt: null, lastCallLogId: null, language: "en", noAnswerCount: 0, lastAttemptAt: null, noAnswerLogId: null },
+  aiCallCustomer: { industry: null, stage: "NOT_CALLED", gender: "unspecified", genderSource: null, genderConfidence: null, whatsappOptIn: false, needsReview: false, doNotCall: false, deletedAt: null, lastCallLogId: null, language: "en", noAnswerCount: 0, lastAttemptAt: null, noAnswerLogId: null },
   aiCallFollowup: { status: "PENDING_APPROVAL", attempt: 1, whatsappTemplateId: null, whatsappBatchId: null, aiCallRunId: null, sourceCallLogId: null, decidedAt: null },
 };
 
@@ -287,6 +287,13 @@ describe("the contact's business on a call", () => {
     }
   });
 
+  it("nothing is learned when the contact has an industry", async () => {
+    const { c, log } = await calledCustomer({ industry: "Hospital", businessName: null });
+    await sync.saveLearnedBusiness(log.id, "Textile mill");
+    expect(cust(c.id)).toMatchObject({ industry: "Hospital", businessName: null });
+    expect(await sync.businessForCall(log.id, c.phone, "en")).toBe("Hospital");
+  });
+
   it("an entry a person made is never replaced", async () => {
     const { c, log } = await calledCustomer({ businessName: "Raman Textiles" });
     await applyVoiceUpdate(log.id, { status: "completed", outcome: "interested", learnedBusiness: "Bakery" });
@@ -453,7 +460,7 @@ describe("follow-up approval (Send Queue)", () => {
     expect(createWhatsAppSendBatch).toHaveBeenCalledTimes(1);
     expect(createWhatsAppSendBatch).toHaveBeenCalledWith({
       templateId: "tpl-1",
-      recipients: [{ phone: "+919876543210", firstName: "Asha", lastName: "Raman", businessName: "Raman Textiles" }],
+      recipients: [{ phone: "+919876543210", firstName: "Asha", lastName: "Raman", industry: null, businessName: "Raman Textiles" }],
     });
     await expect(followups.approveFollowup(f.id, ADMIN)).rejects.toMatchObject({ status: 409 });
     expect(createWhatsAppSendBatch).toHaveBeenCalledTimes(1);

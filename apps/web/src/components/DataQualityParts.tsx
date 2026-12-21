@@ -120,6 +120,8 @@ export function DqRecordTable<R extends DqTableRow>({
   notesBefore,
   hideCode,
   rowClassName,
+  businessHeader = "Business",
+  businessText = (r) => r.businessName,
 }: {
   rows: R[];
   rowKey: (r: R) => string | number;
@@ -139,6 +141,9 @@ export function DqRecordTable<R extends DqTableRow>({
   notesBefore?: (r: R) => ReactNode;
   /** An issue code not to list for this row. */
   hideCode?: (r: R, code: string) => boolean;
+  /** The Business column's heading and value (import filter step: Industry). */
+  businessHeader?: string;
+  businessText?: (r: R) => string | null;
   /** Extra classes for the row. */
   rowClassName?: (r: R) => string | undefined;
 }) {
@@ -153,7 +158,7 @@ export function DqRecordTable<R extends DqTableRow>({
         "Name",
         ...afterName.map((c) => c.header),
         "Phone",
-        "Business",
+        businessHeader,
         ...afterBusiness.map((c) => c.header),
         "Check",
         "Score",
@@ -176,7 +181,7 @@ export function DqRecordTable<R extends DqTableRow>({
             ))}
             <td className="px-4 py-3 font-mono text-xs">{r.phone ?? r.phoneRaw ?? "—"}</td>
             <td className="px-4 py-3">
-              {r.businessName ?? <span className="text-slate-550">—</span>}
+              {businessText(r) ?? <span className="text-slate-550">—</span>}
               {r.email && <div className="text-xs text-slate-550">{r.email}</div>}
             </td>
             {afterBusiness.map((c) => (

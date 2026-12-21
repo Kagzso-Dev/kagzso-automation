@@ -515,10 +515,10 @@ describe("idempotency, audit and the cancelled-rows CSV", () => {
     const { stopId } = await pressHardStop("EMAIL_BATCH", b.id, ADMIN);
     const file = (await hardStopCsv(stopId, "email"))!;
     const [head, ...rows] = file.body.trim().split("\r\n");
-    expect(head).toBe("email,first_name,last_name,phone,business,cancelled_from,reason");
+    expect(head).toBe("email,first_name,last_name,phone,industry,cancelled_from,reason");
     expect(rows).toHaveLength(2);
     expect(rows[0]).toMatch(/^c1@x\.test,First1,Last1,,Biz 1,"?Email batch ""Welcome"""?,Hard stop by admin@test at /);
-    expect((await hardStopCsv(stopId, "calls"))!.body.trim()).toBe("customer_name,gender,phone,business_name,follow_up_detail,cancelled_from,reason");
+    expect((await hardStopCsv(stopId, "calls"))!.body.trim()).toBe("customer_name,gender,phone,industry,follow_up_detail,cancelled_from,reason");
   });
 });
 

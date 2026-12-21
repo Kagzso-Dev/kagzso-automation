@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { BrandIcon } from "../components/automation/BrandIcons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { t } from "../i18n";
 import { api, apiResponse } from "../lib/api";
 import { Download, Pause, Play, Plus, Send, Trash2, Upload } from "lucide-react";
 import { FILTER_ROW, FILTER_SELECT, PageHeader, ROW_ACTIONS_CELL, TABLE_ROW } from "../components/PageHeader";
@@ -17,13 +18,14 @@ import { useToast } from "../components/toast";
 import { useRestoredRows } from "../components/restoredRows";
 import { SendWhatsApp, type WhatsAppRecipient } from "../components/SendWhatsApp";
 import { useWhatsAppConfig, WHATSAPP_NOT_CONFIGURED_HINT } from "../lib/whatsapp";
-import { archiveReasonLabel, formatPhoneDisplay, type ImportColumns, type ImportGenders, type SkippedRow } from "@dispatch/shared";
+import { archiveReasonLabel, displayIndustry, formatPhoneDisplay, industryEdit, industryText, type ImportColumns, type ImportGenders, type SkippedRow } from "@dispatch/shared";
 import { PhoneInput, phoneInputOk } from "../components/PhoneInput";
 import { ImportCountsSummary, ImportSummaryCard } from "../components/ImportSummary";
 import { fullNumber } from "../lib/numberFormat";
 import { importFilterStepOn } from "../lib/importFilter";
 import { WhatsAppImportFilter } from "../components/ImportFilterFlows";
 import { GenderCell, type GenderValue } from "../components/Gender";
+import { IndustryField } from "../components/IndustryField";
 import { importForm, ImportPreview, SkippedRowsList } from "../components/ImportPreview";
 import { ContactTagBadges, ContactTagFilter } from "../components/interestedLeads/ContactTags";
 import type { ContactTag } from "../lib/interestedLeads";
@@ -54,6 +56,7 @@ interface WContact extends GenderValue {
   phone: string;
   firstName?: string | null;
   lastName?: string | null;
+  industry?: string | null;
   businessName?: string | null;
   status: string;
   createdAt: string;
@@ -179,7 +182,7 @@ export function WhatsAppContactsPage() {
   const [status, setStatus] = useState("");
   const [tag, setTag] = useState(""); // Interested leads tag filter (shown only when tags exist)
   const [page, setPage] = useState(1);
-  // The search box: name, business or phone (with or without +91), over every contact; a new search → page 1.
+  // The search box: name, industry or phone (with or without +91), over every contact; a new search → page 1.
   const search = useListSearch(() => setPage(1));
   const term = search.term;
   const [showAdd, setShowAdd] = useState(false);
@@ -376,6 +379,7 @@ export function WhatsAppContactsPage() {
           phone: c.phone,
           firstName: c.firstName,
           lastName: c.lastName,
+          industry: c.industry,
           businessName: c.businessName,
         }))
     : null;
@@ -394,7 +398,7 @@ export function WhatsAppContactsPage() {
         helper={
           <>
             Import a <b>.csv</b> or <b>.xlsx</b> file with a <code>phone</code> column (plus optional{" "}
-            <code>name</code>, or <code>first name</code> and <code>last name</code>, and <code>business name</code>). You see a
+            <code>name</code>, or <code>first name</code> and <code>last name</code>, and <code>industry</code>). You see a
             preview before anything is saved.
           </>
         }
@@ -498,7 +502,7 @@ export function WhatsAppContactsPage() {
             setPage(1);
           }}
         />
-        <ListSearch value={search.text} onChange={search.setText} label="Search contacts" placeholder="Search name, business or phone" />
+        <ListSearch value={search.text} onChange={search.setText} label="Search contacts" placeholder={t("contacts.searchWhatsApp")} />
       </div>
 
       {/* Actions on the ticked contacts (shown only while some are ticked). */}
@@ -572,7 +576,7 @@ export function WhatsAppContactsPage() {
               "Phone",
               "Name",
               "Gender",
-              "Business",
+              t("contacts.industry"),
               "Status",
               ...(scheduleOn ? ["Schedule"] : []),
               "Last result",
@@ -604,7 +608,7 @@ export function WhatsAppContactsPage() {
                 <td className="px-4 py-2.5">
                   <GenderCell list="whatsapp" contact={c} name={[c.firstName, c.lastName].filter(Boolean).join(" ")} queryKey={["whatsapp-contacts"]} />
                 </td>
-                <td className="px-4 py-2.5">{c.businessName || "—"}</td>
+                <td className="px-4 py-2.5">{industryText(c)}</td>
                 <td className="px-4 py-2.5">
                   <Badge tone={statusTone[c.status] ?? "neutral"}>{scheduleOn ? statusLabel(c.status) : c.status}</Badge>
                   {c.archivedAt && (
@@ -758,7 +762,7 @@ function AddContactModal({ open, onClose }: { open: boolean; onClose: () => void
   const [phone, setPhone] = useState("");
   const [firstName, setFirst] = useState("");
   const [lastName, setLast] = useState("");
-  const [businessName, setBusiness] = useState("");
+  const [industry, setIndustry] = useState("");
   const mut = useMutation({
     mutationFn: () =>
       api("/api/whatsapp/contacts", {
@@ -767,7 +771,7 @@ function AddContactModal({ open, onClose }: { open: boolean; onClose: () => void
           phone,
           firstName: firstName || undefined,
           lastName: lastName || undefined,
-          businessName: businessName || undefined,
+          ...industryEdit(null, industry),
         },
       }),
     onSuccess: () => {
@@ -775,7 +779,7 @@ function AddContactModal({ open, onClose }: { open: boolean; onClose: () => void
       setPhone("");
       setFirst("");
       setLast("");
-      setBusiness("");
+      setIndustry("");
       onClose();
     },
   });
@@ -801,10 +805,7 @@ function AddContactModal({ open, onClose }: { open: boolean; onClose: () => void
           </div>
         </div>
         <div className="mb-3">
-          <label className="label">
-            Business name <span className="text-slate-550">(optional)</span>
-          </label>
-          <input className="input" value={businessName} onChange={(e) => setBusiness(e.target.value)} />
+          <IndustryField value={industry} onChange={setIndustry} optional />
         </div>
         {mut.error && <ErrorNote error={mut.error} />}
         <div className="mt-4 flex justify-end gap-2">
@@ -836,7 +837,7 @@ function EditContactForm({ contact, onClose, onOptOutLifted }: { contact: WConta
     phone: contact.phone,
     firstName: contact.firstName ?? "",
     lastName: contact.lastName ?? "",
-    businessName: contact.businessName ?? "",
+    industry: displayIndustry(contact) ?? "",
     status: contact.status,
   });
   // An opted-out contact made Active again is a restore: first in the list (the API's restoredByStatus).
@@ -849,7 +850,8 @@ function EditContactForm({ contact, onClose, onOptOutLifted }: { contact: WConta
           phone: form.phone,
           firstName: form.firstName || null,
           lastName: form.lastName || null,
-          businessName: form.businessName || null,
+          // The business name is not sent, so it stays as it was saved.
+          ...industryEdit(contact, form.industry),
           status: form.status,
         },
         notify: optOutLifted ? false : undefined,
@@ -889,14 +891,7 @@ function EditContactForm({ contact, onClose, onOptOutLifted }: { contact: WConta
         </div>
       </div>
       <div className="mb-3">
-        <label className="label">
-          Business name <span className="text-slate-550">(optional)</span>
-        </label>
-        <input
-          className="input"
-          value={form.businessName}
-          onChange={(e) => setForm({ ...form, businessName: e.target.value })}
-        />
+        <IndustryField value={form.industry} onChange={(industry) => setForm({ ...form, industry })} saved={contact} optional />
       </div>
       <label className="label">Status</label>
       <select

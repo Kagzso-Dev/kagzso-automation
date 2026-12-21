@@ -287,6 +287,7 @@ export interface VoicecallImportRow {
   customerName: string;
   gender: string;
   phone: string;
+  industry?: string;
   businessName: string;
   followUpDetail: string;
   email: string;
@@ -371,7 +372,7 @@ export function VoicecallImportFilter({
       api<{ checks: DraftCheck[]; extraColumns?: ExtraColumns }>("/api/import-filter/voicecall/check", {
         method: "POST",
         json: {
-          rows: rows.map((r) => ({ name: r.customerName || null, phone: r.phone || null, business: r.businessName || null, email: r.email || null })),
+          rows: rows.map((r) => ({ name: r.customerName || null, phone: r.phone || null, business: r.businessName || null, industry: r.industry || null, email: r.email || null })),
           language,
           headers, // only to find the city / category / source / date columns
         },

@@ -32,7 +32,7 @@ import {
 import { deleteEmailBatch } from "../../domain/sendHistoryDelete.js";
 import { restoreEmailContact } from "../../domain/contactArchive.js";
 import { restoredByStatus, restoredFirstPage } from "../../domain/contactRestore.js";
-import { listSearchWhere } from "../../domain/listSearch.js";
+import { listSearchWhere, shownIndustry } from "../../domain/listSearch.js";
 import { authRequired } from "../middleware/auth.js";
 import { AppError, badRequest, notFound, wrap } from "../errors.js";
 
@@ -45,7 +45,7 @@ contactsRouter.get(
     const q = listContactsQuery.parse(req.query);
     const archivedOnly = q.status === "ARCHIVED";
     const search = listSearchWhere<Prisma.ContactWhereInput>(q.search, {
-      text: ["firstName", "lastName", "businessName", "email"],
+      text: ["firstName", "lastName", shownIndustry(), "email"],
       phone: ["phone"],
     });
     const where = {

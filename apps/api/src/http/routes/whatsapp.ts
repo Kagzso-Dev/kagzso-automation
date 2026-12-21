@@ -30,7 +30,7 @@ import { detectMetaHeaderType, getTemplateVerification } from "../../domain/what
 import { isLocationTemplate, LOCATION_MISSING } from "../../domain/whatsappTemplateLocation.js";
 import { restoreWhatsAppContact } from "../../domain/contactArchive.js";
 import { restoredByStatus, restoredFirstPage } from "../../domain/contactRestore.js";
-import { listSearchWhere } from "../../domain/listSearch.js";
+import { listSearchWhere, shownIndustry } from "../../domain/listSearch.js";
 import { getArchivedTemplateIds, setTemplateArchived } from "../../domain/whatsappTemplateArchive.js";
 import { getHeaderMediaMap, headerKindForFormat } from "../../domain/whatsappTemplateHeader.js";
 import { mediaView } from "../../domain/whatsappMedia.js";
@@ -113,7 +113,7 @@ whatsappRouter.get(
   wrap(async (req, res) => {
     const q = listWhatsAppContactsQuery.parse(req.query);
     const archivedOnly = q.status === "ARCHIVED";
-    const search = listSearchWhere<Prisma.WhatsAppContactWhereInput>(q.search, { text: ["firstName", "lastName", "businessName"], phone: ["phone"] });
+    const search = listSearchWhere<Prisma.WhatsAppContactWhereInput>(q.search, { text: ["firstName", "lastName", shownIndustry()], phone: ["phone"] });
     const where = {
       // Archived contacts (0048) are only listed under the "Archived" filter.
       archivedAt: archivedOnly ? { not: null } : null,
@@ -525,6 +525,7 @@ whatsappRouter.post(
         phone: r.phone,
         firstName: r.firstName,
         lastName: r.lastName,
+        industry: r.industry,
         businessName: r.businessName,
         gender: r.gender,
         status: r.status,
@@ -535,13 +536,14 @@ whatsappRouter.post(
       // triggers email logic.
       const rows = await prisma.contact.findMany({
         where: { id: { in: contactIds } },
-        select: { id: true, phone: true, firstName: true, lastName: true, businessName: true, gender: true },
+        select: { id: true, phone: true, firstName: true, lastName: true, industry: true, businessName: true, gender: true },
       });
       recipients = rows.map((r) => ({
         whatsappContactId: null,
         phone: r.phone,
         firstName: r.firstName,
         lastName: r.lastName,
+        industry: r.industry,
         businessName: r.businessName,
         gender: r.gender,
       }));

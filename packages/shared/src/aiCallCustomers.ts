@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { aiCallGreetingDelay, isContactGender, normalizeContactGender, normalizePhoneE164, shortenedBySpreadsheet, type AiCallContactGender } from "./aiCalls.js";
-import { BUSINESS_HEADINGS, cleanName, detectNameColumns, EMAIL_HEADINGS, findHeading, GENDER_HEADINGS, PHONE_HEADINGS } from "./contactFields.js";
+import { BUSINESS_HEADINGS, cleanName, detectNameColumns, EMAIL_HEADINGS, findHeading, GENDER_HEADINGS, INDUSTRY_HEADINGS, PHONE_HEADINGS } from "./contactFields.js";
+import { industryInput, NO_BUSINESS_WORDS } from "./industry.js";
 import { aiCallLanguage, DEFAULT_AI_CALL_LANGUAGE, type AiCallLanguage } from "./aiCallLanguages.js";
 
 /* ------------------------------------------------------------------ AI Call Customers (isolated) */
@@ -69,6 +70,7 @@ export const AI_CALL_CUSTOMER_FIELDS = [
   "customer_name",
   "gender",
   "phone",
+  "industry",
   "business_name",
   "follow_up_detail",
   "email",
@@ -85,6 +87,7 @@ export type AiCallCustomerColumnMapping = Record<AiCallCustomerField, string | n
 const CUSTOMER_HEADINGS: [Exclude<AiCallCustomerField, "customer_name">, readonly string[]][] = [
   ["phone", PHONE_HEADINGS],
   ["business_name", BUSINESS_HEADINGS],
+  ["industry", INDUSTRY_HEADINGS],
   ["gender", GENDER_HEADINGS],
   ["follow_up_detail", ["follow up detail", "follow up details", "follow up", "notes", "note", "remarks", "details"]],
   ["email", EMAIL_HEADINGS],
@@ -123,6 +126,7 @@ export interface AiCallCustomerRowInput {
   customerName?: string | null;
   gender?: string | null;
   phone?: string | null;
+  industry?: string | null;
   businessName?: string | null;
   followUpDetail?: string | null;
   email?: string | null;
@@ -171,10 +175,6 @@ export function checkAiCallCustomerRow(row: AiCallCustomerRowInput, defaultCount
 
 /** The most a call is sent (ai_call_customers.businessName's size; an imported cell can be longer). */
 export const AI_CALL_BUSINESS_MAX = 160;
-
-// A Business cell that says "nothing here": punctuation only (the list shows "—" for empty), or one of these words,
-// compared without case, spaces or punctuation ("N/A" = "na").
-const NO_BUSINESS_WORDS = new Set(["na", "nan", "nil", "none", "null", "undefined", "unknown", "tbd", "notavailable", "notapplicable"]);
 
 /**
  * The contact's business as a call may use it, or null when there is none: empty, whitespace, "—", "N/A", "null" and
@@ -344,7 +344,9 @@ export const aiCallCustomerInput = z.object({
   customerName: optionalText(100),
   gender: z.string().trim().max(20).optional().nullable(),
   phone: z.string().trim().min(1, "Phone is required").max(40),
-  businessName: optionalText(160),
+  industry: industryInput,
+  /** Absent = the saved value is kept; null or "" clears it. */
+  businessName: z.string().trim().max(160).nullable().optional().transform((v) => (v === undefined ? undefined : v || null)),
   followUpDetail: optionalText(500),
   email: z
     .string()
@@ -378,6 +380,7 @@ export const importAiCallCustomersInput = z.object({
         /** Picked by a person in the preview ("Not specified" included): saved as manual, never guessed. */
         genderEdited: z.boolean().optional(),
         phone: z.string().max(60).optional().nullable(),
+        industry: z.string().max(300).optional().nullable(),
         businessName: z.string().max(300).optional().nullable(),
         followUpDetail: z.string().max(2000).optional().nullable(),
         email: z.string().max(300).optional().nullable(),

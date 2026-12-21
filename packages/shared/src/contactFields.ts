@@ -50,6 +50,8 @@ export const EMAIL_HEADINGS = ["email", "email address", "e mail", "mail", "mail
 export const BUSINESS_HEADINGS = [
   "business name", "business", "company name", "company", "organisation", "organization", "firm", "shop name", "shop",
 ] as const;
+/** Shown and picked as one "Industry" column with BUSINESS_HEADINGS; these are saved as the industry, those as the business name. */
+export const INDUSTRY_HEADINGS = ["industry", "industry type", "business type", "business category", "category"] as const;
 export const GENDER_HEADINGS = ["gender", "sex"] as const;
 
 /** The first heading of the file that matches the list (list order = priority), leaving out those already used. */

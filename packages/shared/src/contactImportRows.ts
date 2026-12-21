@@ -11,18 +11,21 @@ import {
   findHeading,
   findHeadings,
   GENDER_HEADINGS,
+  headingKey,
+  INDUSTRY_HEADINGS,
   joinName,
   nameUpdate,
   PHONE_HEADINGS,
   readName,
 } from "./contactFields.js";
+import { cleanIndustry } from "./industry.js";
 import { normalizeProfileUrl } from "./linkedinProfileUrl.js";
 import { toContactPhone, toWhatsAppDigits } from "./phone.js";
 
 export const IMPORT_KINDS = ["whatsapp", "email", "linkedin_inbox", "linkedin_assistant", "data_quality"] as const;
 export type ImportKind = (typeof IMPORT_KINDS)[number];
 
-export const IMPORT_COLUMN_FIELDS = ["name", "last_name", "phone", "email", "business_name", "profile_url", "gender"] as const;
+export const IMPORT_COLUMN_FIELDS = ["name", "last_name", "phone", "email", "industry", "business_name", "profile_url", "gender"] as const;
 export type ImportColumnField = (typeof IMPORT_COLUMN_FIELDS)[number];
 /** Field → the file's column, or null when the file has none. */
 export type ImportColumns = Record<ImportColumnField, string | null>;
@@ -34,8 +37,8 @@ export const PROFILE_URL_HEADINGS = [
 
 /** The columns each import reads, in the order the column picker shows them; `key` identifies the contact (required). */
 export const IMPORT_FIELDS: Record<ImportKind, { key: ImportColumnField; fields: readonly ImportColumnField[] }> = {
-  whatsapp: { key: "phone", fields: ["phone", "name", "last_name", "business_name", "gender"] },
-  email: { key: "email", fields: ["email", "name", "last_name", "phone", "business_name", "gender"] },
+  whatsapp: { key: "phone", fields: ["phone", "name", "last_name", "industry", "business_name", "gender"] },
+  email: { key: "email", fields: ["email", "name", "last_name", "phone", "industry", "business_name", "gender"] },
   linkedin_inbox: { key: "profile_url", fields: ["profile_url", "name", "last_name", "gender"] },
   linkedin_assistant: { key: "profile_url", fields: ["profile_url", "name", "last_name", "gender"] },
   data_quality: { key: "phone", fields: ["phone", "name", "last_name", "business_name", "email"] },
@@ -46,9 +49,24 @@ const WHATSAPP_PHONE_HEADINGS = ["whatsapp number", "whatsapp no", "whatsapp pho
 // Email Contacts keeps every other column as a custom field for templates, so it takes only these as the business.
 const EMAIL_BUSINESS_HEADINGS = ["business name", "business", "company name", "company", "organisation", "organization"];
 
+/* The Industry column. Two fields (a file may have both "Business Name" and "Industry", and both are kept), one picker. */
+
+type IndustryColumns = { industry?: string | null; business_name?: string | null };
+const businessKeys = new Set(BUSINESS_HEADINGS.map(headingKey));
+
+/** The column the Industry picker shows: the industry's, else the business name's. */
+export const industryColumn = (columns: IndustryColumns): string | null => columns.industry ?? columns.business_name ?? null;
+
+/** Another column picked as Industry: a "Business name" column is saved as the business name, any other as the industry. */
+export function pickIndustryColumn<T extends IndustryColumns>(columns: T, header: string | null): T {
+  if (!header) return { ...columns, industry: null, business_name: null };
+  if (businessKeys.has(headingKey(header))) return { ...columns, industry: null, business_name: header };
+  return { ...columns, industry: header, business_name: columns.business_name === header ? null : (columns.business_name ?? null) };
+}
+
 /** Which column holds which field, from the headings (and, for a tie between name columns, from the rows). */
 export function detectImportColumns(kind: ImportKind, headers: readonly string[], rows: readonly Record<string, unknown>[] = []): ImportColumns {
-  const out: ImportColumns = { name: null, last_name: null, phone: null, email: null, business_name: null, profile_url: null, gender: null };
+  const out: ImportColumns = { name: null, last_name: null, phone: null, email: null, industry: null, business_name: null, profile_url: null, gender: null };
   const used = new Set<string>();
   const take = (field: ImportColumnField, aliases: readonly string[]) => {
     if (!IMPORT_FIELDS[kind].fields.includes(field)) return;
@@ -62,13 +80,14 @@ export function detectImportColumns(kind: ImportKind, headers: readonly string[]
   take("phone", kind === "whatsapp" ? WHATSAPP_PHONE_HEADINGS : [...PHONE_HEADINGS, "whatsapp"]);
   take("gender", GENDER_HEADINGS);
   take("business_name", kind === "email" ? EMAIL_BUSINESS_HEADINGS : BUSINESS_HEADINGS);
+  take("industry", INDUSTRY_HEADINGS);
   return { ...out, ...detectNameColumns(headers, used, rows) };
 }
 
 const column = z.string().min(1).max(300).nullable();
 /** The columns picked in the preview, sent with the file as JSON. */
 export const importColumnsInput = z
-  .object({ name: column, last_name: column, phone: column, email: column, business_name: column, profile_url: column, gender: column })
+  .object({ name: column, last_name: column, phone: column, email: column, industry: column, business_name: column, profile_url: column, gender: column })
   .partial()
   .strict();
 
@@ -84,7 +103,7 @@ export function resolveImportColumns(
   picked?: Partial<ImportColumns> | null,
 ): ImportColumns {
   if (!picked) return detectImportColumns(kind, headers, rows);
-  const out: ImportColumns = { name: null, last_name: null, phone: null, email: null, business_name: null, profile_url: null, gender: null };
+  const out: ImportColumns = { name: null, last_name: null, phone: null, email: null, industry: null, business_name: null, profile_url: null, gender: null };
   for (const f of IMPORT_FIELDS[kind].fields) {
     const h = picked[f] ?? null;
     if (h && !headers.includes(h)) throw new ImportColumnError(`The file has no column named "${h.slice(0, 80)}"`);
@@ -136,6 +155,9 @@ export interface ImportRow {
   /** As stored (WhatsApp: digits with the country code). */
   phone: string | null;
   email: string | null;
+  /** From an Industry / Business type / Category column. */
+  industry: string | null;
+  /** From a Business name / Company column. */
   businessName: string | null;
   profileUrl: string | null;
   /** From the file's gender column; "unspecified" = none, guessed from the name. */
@@ -213,6 +235,7 @@ export function readImportRows(
       name: joinName(firstName, lastName),
       phone: read.phone,
       email,
+      industry: cleanIndustry(cell("industry").slice(0, 191)),
       businessName: cell("business_name").slice(0, 191) || null,
       profileUrl,
       gender: normalizeContactGender(cell("gender")),

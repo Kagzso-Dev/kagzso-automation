@@ -6,9 +6,9 @@
 // and nothing is handed over without an admin's approval.
 
 import type { AiCallCustomer, AiCallFollowup, AiCallCustomerStage, Prisma } from "@prisma/client";
-import { followupsForStage, maskPhone, type AiCallStage } from "@dispatch/shared";
+import { displayIndustry, followupsForStage, maskPhone, type AiCallStage } from "@dispatch/shared";
 import { prisma } from "../prisma.js";
-import { listSearchWhere } from "./listSearch.js";
+import { listSearchWhere, shownIndustry } from "./listSearch.js";
 import { logger } from "../logger.js";
 import { aiCallsConfig } from "../config/aiCalls.js";
 import { aiCallLanguageBlockedReason, asAiCallLanguage } from "./aiCallLanguages.js";
@@ -259,7 +259,7 @@ export async function approveFollowup(id: string, actorEmail: string): Promise<A
       const batchId = await createWhatsAppSendBatch({
         templateId: templateId!,
         recipients: [
-          { phone: c.phone, firstName: firstName || null, lastName: rest.join(" ") || null, businessName: c.businessName },
+          { phone: c.phone, firstName: firstName || null, lastName: rest.join(" ") || null, industry: c.industry, businessName: c.businessName },
         ],
       });
       logger.info({ followupId: id, batchId, phone: maskPhone(c.phone), by: actorEmail }, "ai call follow-up approved → whatsapp batch");
@@ -323,7 +323,7 @@ export async function deliveryFor(followups: Pick<AiCallFollowup, "id" | "whatsa
 export async function listFollowups(q: { status?: AiCallFollowup["status"]; search?: string; page: number; pageSize: number }) {
   // Search box (domain/listSearch.ts): the customer's name, business and phone, over every follow-up.
   const search = listSearchWhere<Prisma.AiCallFollowupWhereInput>(q.search, {
-    text: ["customer.customerName", "customer.businessName"],
+    text: ["customer.customerName", shownIndustry("customer.")],
     phone: ["customer.phone"],
   });
   const where: Prisma.AiCallFollowupWhereInput = { ...(q.status ? { status: q.status } : {}), ...(search ? { AND: [search] } : {}) };
@@ -335,7 +335,7 @@ export async function listFollowups(q: { status?: AiCallFollowup["status"]; sear
       take: q.pageSize,
       include: {
         customer: {
-          select: { id: true, customerName: true, phone: true, businessName: true, stage: true, whatsappOptIn: true, deletedAt: true, doNotCall: true, language: true },
+          select: { id: true, customerName: true, phone: true, industry: true, businessName: true, stage: true, whatsappOptIn: true, deletedAt: true, doNotCall: true, language: true },
         },
       },
     }),
@@ -353,6 +353,8 @@ export async function listFollowups(q: { status?: AiCallFollowup["status"]; sear
   return {
     items: rows.map((r) => ({
       ...r,
+      // The industry as every list shows it (shared industry.ts).
+      customer: r.customer && { ...r.customer, businessName: displayIndustry(r.customer) },
       whatsappTemplateName: r.whatsappTemplateId ? (tName.get(r.whatsappTemplateId) ?? null) : null,
       delivery: delivery.get(r.id) ?? null,
     })),

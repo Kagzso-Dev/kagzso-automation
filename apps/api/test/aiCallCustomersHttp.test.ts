@@ -33,6 +33,7 @@ const ENDPOINTS: [string, string][] = [
   ["GET", "/api/ai-call-customers"],
   ["GET", "/api/ai-call-customers/callable"],
   ["GET", "/api/ai-call-customers/sample"],
+  ["GET", "/api/ai-call-customers/export"],
   ["POST", "/api/ai-call-customers"],
   ["POST", "/api/ai-call-customers/import"],
   ["POST", "/api/ai-call-customers/delete"],

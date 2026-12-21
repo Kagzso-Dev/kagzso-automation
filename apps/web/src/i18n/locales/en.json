@@ -748,5 +748,20 @@
     "sendAnyway": "Send anyway",
     "sendAll": "Send to all anyway",
     "skip": "Skip these customers"
+  },
+  "contacts": {
+    "industry": "Industry",
+    "email": "Email",
+    "optional": "(optional)",
+    "industryFallback": "If this is empty, the saved name “{name}” is shown.",
+    "industryContains": "Industry contains",
+    "searchCalls": "Search name, industry, phone, email",
+    "searchWhatsApp": "Search name, industry or phone",
+    "searchEmail": "Search name, industry, email or phone",
+    "export": "Export",
+    "exporting": "Exporting…",
+    "exportFailed": "Export failed",
+    "exportFailedBody": "The contacts could not be exported. Try again.",
+    "copied": "Name, gender, phone, industry, follow-up detail, email and WhatsApp opt-in are copied. These customers are not changed, and no call history, follow-ups or recordings are copied."
   }
 }

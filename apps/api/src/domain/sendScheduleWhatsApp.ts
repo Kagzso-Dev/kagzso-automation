@@ -11,7 +11,7 @@
 // limit, and WHATSAPP_MIN/MAX_DELAY_SEC as before). The run stops at the limit or the end time, whichever comes first.
 
 import type { ScheduledSendRun } from "@prisma/client";
-import { alreadyRunMessage, startOfTodayIn, windowLengthMinutes, type SendScheduleConfig } from "@dispatch/shared";
+import { alreadyRunMessage, displayIndustry, startOfTodayIn, windowLengthMinutes, type SendScheduleConfig } from "@dispatch/shared";
 import { logger } from "../logger.js";
 import { archiveWhatsAppContactAfterSend } from "./contactArchive.js";
 import { prisma } from "../prisma.js";
@@ -54,7 +54,7 @@ async function activeContacts() {
   const rows = await prisma.whatsAppContact.findMany({
     where: { status: "ACTIVE", archivedAt: null },
     orderBy: { createdAt: "asc" },
-    select: { id: true, phone: true, firstName: true, lastName: true, businessName: true, gender: true, createdAt: true, updatedAt: true },
+    select: { id: true, phone: true, firstName: true, lastName: true, industry: true, businessName: true, gender: true, createdAt: true, updatedAt: true },
   });
   return rows.map((r) => ({ ...r, contactId: r.id, addedAt: r.createdAt }));
 }
@@ -103,7 +103,7 @@ export const whatsappScheduleAdapter: ScheduleChannelAdapter = {
         templateId: template.id,
         phone,
         name: [m.firstName, m.lastName].filter(Boolean).join(" ") || null,
-        businessName: m.businessName,
+        businessName: displayIndustry(m),
         body: renderWhatsAppBody(template.body, vars),
         contentVariables: buildContentVariables(template, vars),
         vars,

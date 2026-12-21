@@ -14,6 +14,7 @@ export interface WhatsAppRecipient {
   phone?: string | null;
   firstName?: string | null;
   lastName?: string | null;
+  industry?: string | null;
   businessName?: string | null;
 }
 

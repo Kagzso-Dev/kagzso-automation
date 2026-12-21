@@ -3,6 +3,7 @@
 // warning and never undoes or blocks the import.
 
 import { AI_CALL_LANGUAGE_NAMES, type AiCallLanguage } from "@dispatch/shared";
+import { t } from "../i18n";
 import { apiResponse, api, ApiError } from "./api";
 import { CHECK_STATUS_OPTIONS, EXTRA_FIELD_LABELS, PHONE_TYPE_OPTIONS, TIER_OPTIONS, type DqExtraField } from "./dataQuality";
 import { ALL_LANGUAGES, ALL_USED, LANGUAGE_LABELS, USED_OPTIONS, type FiltersUsed } from "./importFilter";
@@ -96,7 +97,7 @@ export function describeFilters(f: Partial<FiltersUsed>): string[] {
   if (f.minScore != null) out.push(`Only rows scoring ${f.minScore}+`);
   if (x.hasEmail !== undefined) out.push(x.hasEmail ? "Has email" : "No email");
   if (x.hasPhone !== undefined) out.push(x.hasPhone ? "Has phone" : "No phone");
-  for (const [k, label] of [["business", "Business"], ["name", "Name"], ["email", "Email"], ["phone", "Phone"]] as const) {
+  for (const [k, label] of [["business", t("contacts.industry")], ["name", "Name"], ["email", "Email"], ["phone", "Phone"]] as const) {
     if (x[k]) out.push(`${label} contains “${x[k]}”`);
   }
   for (const [k, label] of Object.entries(EXTRA_FIELD_LABELS) as [DqExtraField, string][]) {

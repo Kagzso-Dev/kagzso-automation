@@ -2,7 +2,7 @@
 // email (design §13). Only the first IMPORT_MAX_ROWS data rows of a file are imported; the rest
 // are counted (skippedOverLimit) for the Contacts page summary, never dropped silently.
 
-import { joinName, nameUpdate, normalizeMadamDeep, normalizeMadamIn, skipReasons, type SkippedRow } from "@dispatch/shared";
+import { industryUpdate, joinName, nameUpdate, normalizeMadamDeep, normalizeMadamIn, skipReasons, type SkippedRow } from "@dispatch/shared";
 import { logger } from "../logger.js";
 import { prisma } from "../prisma.js";
 import { checkEmailDomain, loadDomainPolicy } from "../domain/sendingDomainPolicy.js";
@@ -106,7 +106,7 @@ export async function processContactImport(
     }
     const repeated = seen.has(email);
     seen.add(email);
-    const existing = await prisma.contact.findUnique({ where: { email }, select: { id: true, archivedAt: true, firstName: true, lastName: true, gender: true, genderSource: true, genderConfidence: true } });
+    const existing = await prisma.contact.findUnique({ where: { email }, select: { id: true, archivedAt: true, firstName: true, lastName: true, industry: true, businessName: true, gender: true, genderSource: true, genderConfidence: true } });
     if (existing?.archivedAt) {
       archivedEmails.add(email);
       alreadyArchived++;
@@ -123,8 +123,8 @@ export async function processContactImport(
     });
     const contact = await prisma.contact.upsert({
       where: { email },
-      create: { email, ...data, ...nameUpdate(null, row), ...gender },
-      update: { ...data, ...nameUpdate(existing, row), ...gender }, // a blank name never replaces a saved one; import = upsert on email (design §13)
+      create: { email, ...data, ...industryUpdate(null, row.industry), ...nameUpdate(null, row), ...gender },
+      update: { ...data, ...industryUpdate(existing, row.industry), ...nameUpdate(existing, row), ...gender }, // a blank name never replaces a saved one; import = upsert on email (design §13)
     });
     if (repeated) duplicates++;
     else if (existing) updated++;

@@ -105,7 +105,7 @@ const text = (max: number) =>
 const voicecallCheckInput = z
   .object({
     rows: z
-      .array(z.object({ name: text(200), phone: text(60), business: text(300), email: text(300) }).strict())
+      .array(z.object({ name: text(200), phone: text(60), business: text(300), industry: text(300), email: text(300) }).strict())
       .min(1, "No rows to check")
       .max(IMPORT_MAX_ROWS),
     // This page's list: "already in contacts" means already in THIS list (the importer's own duplicate rule).

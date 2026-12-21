@@ -8,7 +8,8 @@ import type {
   AiCallSentiment,
   AiCallStage,
 } from "@dispatch/shared";
-import { api, getAccessToken } from "./api";
+import { t } from "../i18n";
+import { api, apiResponse, getAccessToken } from "./api";
 import type { BadgeTone } from "../components/ui";
 import type { AutoSkip } from "./interestedLeads";
 
@@ -19,6 +20,8 @@ export interface AiCallCustomer {
   genderSource?: string | null;
   genderConfidence?: number | null;
   phone: string;
+  /** Shown as displayIndustry(customer): the industry, else the business name. Absent on an older API. */
+  industry?: string | null;
   businessName: string | null;
   followUpDetail: string | null;
   email: string | null;
@@ -214,10 +217,21 @@ export async function downloadSample() {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
   if (!res.ok) throw new Error(`Download failed (${res.status})`);
-  const url = URL.createObjectURL(await res.blob());
+  saveFile(await res.blob(), "sample-ai-call-customers.xlsx");
+}
+
+/** The list as a CSV file, with the filters and the search the page has now (every page of it). */
+export async function exportCustomers(params: URLSearchParams) {
+  const res = await apiResponse(`/api/ai-call-customers/export?${params}`);
+  if (!res.ok) throw new Error(t("contacts.exportFailedBody"));
+  saveFile(await res.blob(), /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? "voicecall-contacts.csv");
+}
+
+function saveFile(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = "sample-ai-call-customers.xlsx";
+  a.download = name;
   document.body.appendChild(a);
   a.click();
   a.remove();

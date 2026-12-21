@@ -8,7 +8,8 @@
 // updates them like any other send.
 
 import { Prisma, type WhatsAppSend } from "@prisma/client";
-import { classifyButtonReply, normalizeMadam, type ButtonReplyIntent } from "@dispatch/shared";
+import { classifyButtonReply, displayIndustry, normalizeMadam, type ButtonReplyIntent } from "@dispatch/shared";
+import { shownIndustry } from "./listSearch.js";
 import { prisma } from "../prisma.js";
 import { logger } from "../logger.js";
 import { sendMediaMessage, sendTextMessage, WhatsAppSendError } from "../services/whatsapp.js";
@@ -105,7 +106,7 @@ async function phonesMatching(search: string): Promise<string[]> {
       take: 500,
     }),
     prisma.whatsAppContact.findMany({
-      where: { OR: [{ firstName: { contains: q } }, { lastName: { contains: q } }, { businessName: { contains: q } }] },
+      where: { OR: [{ firstName: { contains: q } }, { lastName: { contains: q } }, shownIndustry()(q)] },
       select: { phone: true },
       take: 500,
     }),
@@ -376,13 +377,13 @@ export async function sendReply(
     throw new ReplyError(400, `Messages can be at most ${TEXT_MAX} characters`);
   }
 
-  const contact = await prisma.whatsAppContact.findUnique({ where: { phone }, select: { id: true, firstName: true, lastName: true, businessName: true } });
+  const contact = await prisma.whatsAppContact.findUnique({ where: { phone }, select: { id: true, firstName: true, lastName: true, industry: true, businessName: true } });
   const send: WhatsAppSend = await prisma.whatsAppSend.create({
     data: {
       phone,
       whatsappContactId: contact?.id ?? null,
       name: [contact?.firstName, contact?.lastName].filter(Boolean).join(" ") || lastInbound.profileName || null,
-      businessName: contact?.businessName ?? null,
+      businessName: displayIndustry(contact),
       body: text || (media ? `[${media.kind}] ${media.filename ?? ""}`.trim() : ""),
       status: "SENDING",
       provider: "meta",

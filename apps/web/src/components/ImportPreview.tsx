@@ -1,6 +1,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { IMPORT_FIELDS, readImportRows, type AiCallContactGender, type ImportColumnField, type ImportColumns, type ImportGenders, type ImportKind, type ImportRow, type SkippedRow } from "@dispatch/shared";
+import { IMPORT_FIELDS, industryColumn, pickIndustryColumn, readImportRows, type AiCallContactGender, type ImportColumnField, type ImportColumns, type ImportGenders, type ImportKind, type ImportRow, type SkippedRow } from "@dispatch/shared";
+import { t } from "../i18n";
 import { api } from "../lib/api";
 import { fullNumber } from "../lib/numberFormat";
 import { GenderGuessNote, ImportGenderCell, useGenderGuesses } from "./Gender";
@@ -21,7 +22,7 @@ interface PreviewData {
   countryCode: string | null;
 }
 
-const LABEL: Record<ImportColumnField, string> = {
+const LABEL: Record<Exclude<ImportColumnField, "industry">, string> = {
   name: "Name",
   last_name: "Last name (joined to Name)",
   phone: "Phone",
@@ -30,6 +31,7 @@ const LABEL: Record<ImportColumnField, string> = {
   gender: "Gender",
   profile_url: "LinkedIn URL",
 };
+const labelOf = (f: ImportColumnField) => (f === "industry" ? t("contacts.industry") : LABEL[f]);
 const SHOWN_ROWS = 300;
 const n = (v: number) => fullNumber.format(v);
 const plural = (v: number, one: string) => `${n(v)} ${one}${v === 1 ? "" : "s"}`;
@@ -142,7 +144,9 @@ function PreviewBody({ kind, file, onClose, onConfirm, pending, error, initialCo
     );
   }
 
-  const { key, fields } = IMPORT_FIELDS[kind];
+  const { key, fields: all } = IMPORT_FIELDS[kind];
+  // One Industry picker covers both the industry and the business name column.
+  const fields = all.filter((f) => f !== "business_name" || !all.includes("industry"));
   const reason = (r: ImportRow) => r.skip ?? (r.key ? (saved[r.key]?.skip ?? null) : null);
   const skipped = rows.filter((r) => reason(r));
   const taken = rows.length - skipped.length;
@@ -170,15 +174,18 @@ function PreviewBody({ kind, file, onClose, onConfirm, pending, error, initialCo
         {fields.map((f) => (
           <div key={f}>
             <label className="label" htmlFor={`import-col-${f}`}>
-              {LABEL[f]}
+              {labelOf(f)}
               {f === key && <span className="text-crit"> *</span>}
             </label>
             <select
               id={`import-col-${f}`}
               className="input"
-              value={columns[f] ?? ""}
+              value={(f === "industry" ? industryColumn(columns) : columns[f]) ?? ""}
               disabled={pending}
-              onChange={(e) => setPicked({ ...columns, [f]: e.target.value || null })}
+              onChange={(e) => {
+                const header = e.target.value || null;
+                setPicked(f === "industry" ? pickIndustryColumn(columns, header) : { ...columns, [f]: header });
+              }}
             >
               <option value="">— not in the file —</option>
               {p.headers.map((h) => (
@@ -195,7 +202,7 @@ function PreviewBody({ kind, file, onClose, onConfirm, pending, error, initialCo
           No name column was found. Pick it under “Name”, or import without names (names already saved are kept).
         </p>
       )}
-      {!columns[key] && <p className="mb-3 text-sm text-warn">Pick the {LABEL[key]} column to continue.</p>}
+      {!columns[key] && <p className="mb-3 text-sm text-warn">Pick the {labelOf(key)} column to continue.</p>}
       <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs" data-testid="import-preview-counts">
         <span className="text-ok">{plural(taken, "row")} to import</span>
         <span className="text-slate-550">{n(named)} with a name</span>
@@ -213,7 +220,7 @@ function PreviewBody({ kind, file, onClose, onConfirm, pending, error, initialCo
             <tr className="border-b border-line text-left text-slate-550">
               <th className="px-2 py-2">Row</th>
               <th className="px-2 py-2">Name</th>
-              <th className="px-2 py-2">{LABEL[key]}</th>
+              <th className="px-2 py-2">{labelOf(key)}</th>
               {kind === "email" && <th className="px-2 py-2">Phone</th>}
               {hasGender && <th className="px-2 py-2">Gender</th>}
               <th className="px-2 py-2">Result</th>

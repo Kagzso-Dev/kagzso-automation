@@ -18,6 +18,7 @@ describe("buildWhatsAppVars", () => {
       name: "Ada Lovelace",
       customer_name: "Ada Lovelace",
       business_name: "Acme",
+      industry: "Acme",
       phone: "1555",
       greeting: "Hi Ada",
     });
@@ -31,6 +32,7 @@ describe("buildWhatsAppVars", () => {
       name: "",
       customer_name: "",
       business_name: "",
+      industry: "",
       phone: "",
       greeting: "Hello",
     });

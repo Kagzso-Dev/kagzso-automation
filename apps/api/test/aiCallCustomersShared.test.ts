@@ -87,6 +87,7 @@ describe("detectAiCallCustomerColumns", () => {
       customer_name: "Name",
       gender: "Sex",
       phone: "Mobile No",
+      industry: null,
       business_name: "Company",
       follow_up_detail: "Notes",
       email: "E-mail",

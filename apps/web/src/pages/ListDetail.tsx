@@ -1,6 +1,8 @@
 import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { industryText } from "@dispatch/shared";
+import { t } from "../i18n";
 import { api } from "../lib/api";
 import { Badge, EmptyState, ErrorNote, Modal, Spinner, Table } from "../components/ui";
 
@@ -9,6 +11,7 @@ interface Member {
   email: string;
   firstName?: string | null;
   lastName?: string | null;
+  industry?: string | null;
   businessName?: string | null;
   status: string;
   addedAt: string;
@@ -102,12 +105,12 @@ export function ListDetailPage() {
       ) : members.data!.items.length === 0 ? (
         <EmptyState>No members yet. Use “Add members” to put contacts in this list.</EmptyState>
       ) : (
-        <Table head={["Email", "Name", "Business", "Status", "Added", ""]}>
+        <Table head={["Email", "Name", t("contacts.industry"), "Status", "Added", ""]}>
           {members.data!.items.map((m) => (
             <tr key={m.id} className="border-b border-line-subtle last:border-0">
               <td className="px-4 py-2.5 font-mono text-xs">{m.email}</td>
               <td className="px-4 py-2.5">{contactName(m) || "—"}</td>
-              <td className="px-4 py-2.5">{m.businessName || "—"}</td>
+              <td className="px-4 py-2.5">{industryText(m)}</td>
               <td className="px-4 py-2.5">
                 <Badge tone={statusTone[m.status] ?? "neutral"}>{m.status}</Badge>
               </td>

@@ -20,6 +20,7 @@ export interface ParsedWhatsAppContact {
   phone: string; // normalised digits
   firstName?: string;
   lastName?: string;
+  industry?: string;
   businessName?: string;
   /** From the file's gender column; absent = none given. */
   gender?: "male" | "female";
@@ -53,6 +54,7 @@ export function readWhatsAppRows(
         phone: r.phone!,
         ...(r.firstName ? { firstName: r.firstName } : {}),
         ...(r.lastName ? { lastName: r.lastName } : {}),
+        ...(r.industry ? { industry: r.industry } : {}),
         ...(r.businessName ? { businessName: r.businessName } : {}),
         ...(r.gender !== "unspecified" ? { gender: r.gender } : {}),
       })),

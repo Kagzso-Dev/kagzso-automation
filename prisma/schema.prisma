@@ -52,6 +52,7 @@ model Contact {
   lastName     String?
   phone        String?
   businessName String?
+  industry     String? // 0067: what the Industry field saves. Shown instead of businessName when filled (shared industry.ts displayIndustry)
   customFields Json
   status       ContactStatus    @default(ACTIVE)
   createdAt    DateTime         @default(now())
@@ -371,6 +372,7 @@ model WhatsAppContact {
   firstName    String?
   lastName     String?
   businessName String?
+  industry     String? // 0067: what the Industry field saves. Shown instead of businessName when filled (shared industry.ts displayIndustry)
   status       WhatsAppContactStatus @default(ACTIVE)
   createdAt    DateTime              @default(now())
   updatedAt    DateTime              @updatedAt
@@ -747,6 +749,7 @@ model AiCallCustomer {
   // = "one live customer per number in each language list" (MySQL has no partial index).
   activePhone    String?             @db.VarChar(20)
   businessName   String?             @db.VarChar(160)
+  industry       String?             @db.VarChar(160) // 0067: what the Industry field saves. Shown instead of businessName when filled (shared industry.ts displayIndustry)
   followUpDetail String?             @db.Text
   email          String?             @db.VarChar(191) // stored for reference; no email is sent from here
   whatsappOptIn  Boolean             @default(false)

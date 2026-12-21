@@ -126,7 +126,7 @@ describe("flag on", () => {
     const bytes = new Uint8Array(await res.arrayBuffer()); // .text() would drop the BOM while decoding
     expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
     const lines = new TextDecoder().decode(bytes).trim().split("\r\n");
-    expect(lines[0]).toBe("email,first_name,last_name,phone,business,cancelled_from,reason");
+    expect(lines[0]).toBe("email,first_name,last_name,phone,industry,cancelled_from,reason");
     expect(lines.slice(1).map((l) => l.split(",")[0])).toEqual(["c2@x.test", "c3@x.test"]); // never the one in progress
     expect((await get(`/api/hard-stop/${stop.id}/cancelled.csv?channel=fax`)).status).toBe(400);
   });

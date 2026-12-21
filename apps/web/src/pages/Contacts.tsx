@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { BrandIcon } from "../components/automation/BrandIcons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { t } from "../i18n";
 import { api } from "../lib/api";
 import { MessageCircle, PhoneCall, Plus, Send, Trash2, Upload } from "lucide-react";
 import { FILTER_ROW, FILTER_SELECT, PageHeader, ROW_ACTIONS_CELL, TABLE_ROW } from "../components/PageHeader";
@@ -18,10 +19,11 @@ import { SendWhatsApp } from "../components/SendWhatsApp";
 import { useWhatsAppConfig, WHATSAPP_NOT_CONFIGURED_HINT } from "../lib/whatsapp";
 import { AiCallModal } from "../components/AiCallModal";
 import { useAiCallsConfig } from "../lib/aiCalls";
-import { archiveReasonLabel, formatPhoneDisplay, type ImportColumns, type ImportGenders, type SkippedRow } from "@dispatch/shared";
+import { archiveReasonLabel, displayIndustry, formatPhoneDisplay, industryEdit, industryText, type ImportColumns, type ImportGenders, type SkippedRow } from "@dispatch/shared";
 import { PhoneInput, phoneInputOk } from "../components/PhoneInput";
 import { importForm, ImportPreview, SkippedRowsList } from "../components/ImportPreview";
 import { GenderCell, type GenderValue } from "../components/Gender";
+import { IndustryField } from "../components/IndustryField";
 import { ImportCountsSummary, ImportSummaryCard } from "../components/ImportSummary";
 import { fullNumber } from "../lib/numberFormat";
 
@@ -31,6 +33,7 @@ interface Contact extends GenderValue {
   firstName?: string | null;
   lastName?: string | null;
   phone?: string | null;
+  industry?: string | null;
   businessName?: string | null;
   status: string;
   createdAt: string;
@@ -81,7 +84,7 @@ export function ContactsPage() {
   const [sendHint, setSendHint] = useState<string | null>(null);
   const [status, setStatus] = useState("");
   const [page, setPage] = useState(1);
-  // The search box: name, business, email or phone, over every contact (the API searches); a new search → page 1.
+  // The search box: name, industry, email or phone, over every contact (the API searches); a new search → page 1.
   const search = useListSearch(() => setPage(1));
   const term = search.term;
   const [showAdd, setShowAdd] = useState(false);
@@ -149,6 +152,7 @@ export function ContactsPage() {
           phone: c.phone,
           firstName: c.firstName,
           lastName: c.lastName,
+          industry: c.industry,
           businessName: c.businessName,
         }))
       : null;
@@ -266,7 +270,7 @@ export function ContactsPage() {
         helper={
           <>
             Import a <b>.csv</b> or <b>.xlsx</b> file with an <code>email</code> column (plus optional{" "}
-            <code>name</code>, or <code>first name</code> and <code>last name</code>, <code>phone</code>, <code>business name</code>), or a{" "}
+            <code>name</code>, or <code>first name</code> and <code>last name</code>, <code>phone</code>, <code>industry</code>), or a{" "}
             <b>.pdf</b> to pull every email address out of its text. Rows whose domain is not on the approved sending list
             (Settings) are skipped.
           </>
@@ -357,7 +361,7 @@ export function ContactsPage() {
           value={search.text}
           onChange={search.setText}
           label="Search contacts"
-          placeholder="Search name, business, email or phone"
+          placeholder={t("contacts.searchEmail")}
         />
       </div>
 
@@ -419,7 +423,7 @@ export function ContactsPage() {
               "Email",
               "Name",
               "Gender",
-              "Business",
+              t("contacts.industry"),
               "Phone",
               "Status",
               "Added",
@@ -446,7 +450,7 @@ export function ContactsPage() {
                 <td className="px-4 py-2.5">
                   <GenderCell list="email" contact={c} name={[c.firstName, c.lastName].filter(Boolean).join(" ")} queryKey={["contacts"]} />
                 </td>
-                <td className="px-4 py-2.5">{c.businessName || "—"}</td>
+                <td className="px-4 py-2.5">{industryText(c)}</td>
                 <td className="whitespace-nowrap px-4 py-2.5">{showPhone(c.phone)}</td>
                 <td className="px-4 py-2.5">
                   <Badge tone={statusTone[c.status] ?? "neutral"}>{c.status}</Badge>
@@ -834,7 +838,7 @@ function AddContactModal({ open, onClose }: { open: boolean; onClose: () => void
   const [firstName, setFirst] = useState("");
   const [lastName, setLast] = useState("");
   const [phone, setPhone] = useState("");
-  const [businessName, setBusiness] = useState("");
+  const [industry, setIndustry] = useState("");
   const mut = useMutation({
     mutationFn: () =>
       api("/api/contacts", {
@@ -844,7 +848,7 @@ function AddContactModal({ open, onClose }: { open: boolean; onClose: () => void
           firstName: firstName || undefined,
           lastName: lastName || undefined,
           phone: phone || undefined,
-          businessName: businessName || undefined,
+          ...industryEdit(null, industry),
         },
       }),
     onSuccess: () => {
@@ -853,7 +857,7 @@ function AddContactModal({ open, onClose }: { open: boolean; onClose: () => void
       setFirst("");
       setLast("");
       setPhone("");
-      setBusiness("");
+      setIndustry("");
       onClose();
     },
   });
@@ -883,14 +887,7 @@ function AddContactModal({ open, onClose }: { open: boolean; onClose: () => void
             <label className="label">Phone number <span className="text-slate-550">(optional)</span></label>
             <PhoneInput value={phone} onChange={setPhone} />
           </div>
-          <div>
-            <label className="label">Business name <span className="text-slate-550">(optional)</span></label>
-            <input
-              className="input"
-              value={businessName}
-              onChange={(e) => setBusiness(e.target.value)}
-            />
-          </div>
+          <IndustryField value={industry} onChange={setIndustry} optional />
         </div>
         {mut.error && <ErrorNote error={mut.error} />}
         <div className="mt-4 flex justify-end gap-2">
@@ -923,7 +920,7 @@ function EditContactForm({ contact, onClose }: { contact: Contact; onClose: () =
     firstName: contact.firstName ?? "",
     lastName: contact.lastName ?? "",
     phone: contact.phone ?? "",
-    businessName: contact.businessName ?? "",
+    industry: displayIndustry(contact) ?? "",
     status: contact.status,
   });
   const mut = useMutation({
@@ -935,7 +932,8 @@ function EditContactForm({ contact, onClose }: { contact: Contact; onClose: () =
           firstName: form.firstName || null,
           lastName: form.lastName || null,
           phone: form.phone || null,
-          businessName: form.businessName || null,
+          // The business name is not sent, so it stays as it was saved.
+          ...industryEdit(contact, form.industry),
           status: form.status,
         },
       }),
@@ -983,14 +981,7 @@ function EditContactForm({ contact, onClose }: { contact: Contact; onClose: () =
           <label className="label">Phone number <span className="text-slate-550">(optional)</span></label>
           <PhoneInput value={form.phone} onChange={(phone) => setForm({ ...form, phone })} />
         </div>
-        <div>
-          <label className="label">Business name <span className="text-slate-550">(optional)</span></label>
-          <input
-            className="input"
-            value={form.businessName}
-            onChange={(e) => setForm({ ...form, businessName: e.target.value })}
-          />
-        </div>
+        <IndustryField value={form.industry} onChange={(industry) => setForm({ ...form, industry })} saved={contact} optional />
       </div>
       <label className="label">Status</label>
       <select

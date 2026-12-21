@@ -387,7 +387,7 @@ describe("Voicecall Contact → Import file", () => {
 
 /* ------------------------------------------------------------------ Business name filter */
 
-describe("Business name contains (in the filter step)", () => {
+describe("Industry contains (in the filter step)", () => {
   it("WhatsApp: only rows whose business matches are shown and imported (any case, Tamil too)", async () => {
     state.flag = true;
     wrap(<WhatsAppContactsPage />);
@@ -395,7 +395,7 @@ describe("Business name contains (in the filter step)", () => {
     pick(fileInput(".csv,.xlsx"), new File(["x"], "contacts.xlsx"));
     await screen.findByRole("button", { name: "Import 3 selected" });
 
-    const business = screen.getByRole("textbox", { name: "Business name contains" });
+    const business = screen.getByRole("textbox", { name: "Industry contains" });
     fireEvent.change(business, { target: { value: "ஸ்டோர்ஸ்" } });
     expect(screen.getByText(/Showing 1 of 4/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Import 1 selected" })).toBeTruthy();
@@ -413,7 +413,7 @@ describe("Business name contains (in the filter step)", () => {
     await openVoicecallMapping();
     await screen.findByRole("button", { name: "Import 2 selected" });
 
-    const business = screen.getByRole("textbox", { name: "Business name contains" });
+    const business = screen.getByRole("textbox", { name: "Industry contains" });
     fireEvent.change(business, { target: { value: "no such shop" } });
     expect((screen.getByRole("button", { name: "Import 0 selected" }) as HTMLButtonElement).disabled).toBe(true);
 
@@ -545,13 +545,13 @@ describe("Clear filters returns to the page's defaults, not to a blank panel", (
     pick(fileInput(".csv,.xlsx"), new File(["x"], "contacts.xlsx"));
     await screen.findByRole("button", { name: "Import 3 selected" });
     fireEvent.click(checkbox("Landline"));
-    fireEvent.change(screen.getByRole("textbox", { name: "Business name contains" }), { target: { value: "ravi" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Industry contains" }), { target: { value: "ravi" } });
     fireEvent.click(checkbox("Tamil"));
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     expect(checkbox("Mobile").checked).toBe(true);
     expect(checkbox("Landline").checked).toBe(false);
     expect(checkbox("Tamil").checked).toBe(true);
-    expect((screen.getByRole("textbox", { name: "Business name contains" }) as HTMLInputElement).value).toBe("");
+    expect((screen.getByRole("textbox", { name: "Industry contains" }) as HTMLInputElement).value).toBe("");
     expect(screen.getByText(/Showing 3 of 4/)).toBeTruthy();
   });
 
@@ -603,7 +603,7 @@ describe("AI score in the filter view (Data Quality's, nothing saved)", () => {
     // Still usable meanwhile.
     expect(disabled(checkbox("Landline"))).toBe(false);
     expect(disabled(checkbox("Valid"))).toBe(false);
-    expect(disabled(screen.getByRole("textbox", { name: "Business name contains" }))).toBe(false);
+    expect(disabled(screen.getByRole("textbox", { name: "Industry contains" }))).toBe(false);
     expect(screen.getAllByText(/rules 100 · AI …/).length).toBeGreaterThan(0);
 
     // Only the name, the business name and the rules score are sent; never the phone or the email.

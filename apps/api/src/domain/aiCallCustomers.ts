@@ -21,12 +21,19 @@ import {
   type ArchivedDuplicateDetails,
   type AiCallLanguage,
   type AiCallStage,
+  cleanIndustry,
   cleanName,
+  displayIndustry,
   normalizeMadamIn,
   skipReasons,
+  spreadsheetPhone,
+  AI_CALL_CONTACT_GENDER_LABELS,
+  AI_CALL_STAGE_LABELS,
 } from "@dispatch/shared";
 import { prisma } from "../prisma.js";
-import { listSearchWhere } from "./listSearch.js";
+import { csvCell } from "./csv.js";
+import { listSearchWhere, shownIndustry } from "./listSearch.js";
+import { safe } from "./whatsappContacts.js";
 import { genderForWrite, knownGuesses, pickedIfChanged } from "./genderGuess.js";
 import { logger } from "../logger.js";
 import { aiCallsConfig } from "../config/aiCalls.js";
@@ -61,7 +68,9 @@ function cleanInput(input: AiCallCustomerInput) {
   return {
     customerName: normalizeMadamIn(input.customerName),
     phone: check.phone,
-    businessName: input.businessName,
+    // Absent = not sent: an edit keeps the saved value.
+    ...(input.industry !== undefined ? { industry: input.industry } : {}),
+    ...(input.businessName !== undefined ? { businessName: input.businessName } : {}),
     followUpDetail: normalizeMadamIn(input.followUpDetail),
     email: check.email,
     whatsappOptIn: input.whatsappOptIn,
@@ -312,27 +321,77 @@ export async function setCustomerStage(
 
 /* ------------------------------------------------------------------ list */
 
-export async function listCustomers(q: {
+export interface CustomerFilters {
   language?: AiCallLanguage;
   search?: string;
   gender?: string;
   stage?: AiCallCustomerStage;
   /** true = only the customers "Remove contact after Interested / Not interested" archived (0048). */
   archived?: boolean;
-  page: number;
-  pageSize: number;
-}) {
+}
+
+function customersWhere(q: CustomerFilters): Prisma.AiCallCustomerWhereInput {
   const language = q.language ?? DEFAULT_AI_CALL_LANGUAGE;
   // Archived customers (0048) are only listed under the "Archived" filter.
   const where: Prisma.AiCallCustomerWhereInput = { deletedAt: null, language, archivedAt: q.archived ? { not: null } : null };
   if (q.gender) where.gender = q.gender;
   if (q.stage) where.stage = q.stage;
-  // Search box (domain/listSearch.ts): name, business, email, follow-up note and phone (with or without +91).
+  // Search box (domain/listSearch.ts): name, industry as shown, email, follow-up note and phone (with or without +91).
   const search = listSearchWhere<Prisma.AiCallCustomerWhereInput>(q.search, {
-    text: ["customerName", "businessName", "email", "followUpDetail"],
+    text: ["customerName", shownIndustry(), "email", "followUpDetail"],
     phone: ["phone"],
   });
   if (search) where.AND = [search];
+  return where;
+}
+
+const EXPORT_BATCH = 1000;
+
+/**
+ * The list as a CSV, with the page's filters and search: the headings the import reads back, then the stage and the date
+ * added. UTF-8 with BOM, so Excel shows Tamil and Hindi.
+ */
+export async function* exportCustomers(q: CustomerFilters): AsyncGenerator<string> {
+  yield "\uFEFFName,Gender,Phone,Industry,Email,Follow-up detail,WhatsApp opt-in,Call stage,Added\r\n";
+  const where = customersWhere(q);
+  let cursor: string | undefined;
+  for (;;) {
+    const rows = await prisma.aiCallCustomer.findMany({
+      where,
+      orderBy: { id: "asc" },
+      take: EXPORT_BATCH,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      select: {
+        id: true, customerName: true, gender: true, phone: true, industry: true, businessName: true, email: true, followUpDetail: true,
+        whatsappOptIn: true, stage: true, createdAt: true,
+      },
+    });
+    if (!rows.length) return;
+    yield rows
+      .map((c) =>
+        [
+          safe(c.customerName ?? ""),
+          c.gender === "male" || c.gender === "female" ? AI_CALL_CONTACT_GENDER_LABELS[c.gender] : "",
+          spreadsheetPhone(c.phone),
+          safe(displayIndustry(c) ?? ""),
+          safe(c.email ?? ""),
+          safe(c.followUpDetail ?? ""),
+          c.whatsappOptIn ? "Yes" : "No",
+          AI_CALL_STAGE_LABELS[c.stage],
+          c.createdAt.toISOString().slice(0, 10),
+        ]
+          .map(csvCell)
+          .join(",") + "\r\n",
+      )
+      .join("");
+    cursor = rows.at(-1)!.id;
+    if (rows.length < EXPORT_BATCH) return;
+  }
+}
+
+export async function listCustomers(q: CustomerFilters & { page: number; pageSize: number }) {
+  const language = q.language ?? DEFAULT_AI_CALL_LANGUAGE;
+  const where = customersWhere(q);
   const slice = { skip: (q.page - 1) * q.pageSize, take: q.pageSize };
   const [items, total] = await Promise.all([
     q.archived
@@ -427,6 +486,7 @@ export async function importCustomers(
     /** Picked by a person in the preview: saved as manual, "Not specified" too. */
     genderEdited?: boolean;
     phone?: string | null;
+    industry?: string | null;
     businessName?: string | null;
     followUpDetail?: string | null;
     email?: string | null;
@@ -461,6 +521,7 @@ export async function importCustomers(
         ...genderForWrite({ name: customerName, picked: r.genderEdited ? (r.gender ?? "unspecified") : null, file: r.gender, known }),
         phone: check.phone,
         activePhone: check.phone,
+        industry: text(cleanIndustry(r.industry), 160),
         businessName: text(r.businessName, 160),
         followUpDetail: normalizeMadamIn(text(r.followUpDetail, 500)),
         email: check.email,
@@ -592,7 +653,7 @@ export interface CopyToLanguageResult {
 }
 
 /**
- * Copy ticked customers into other language lists: name, gender, phone, business, follow-up detail, email
+ * Copy ticked customers into other language lists: name, gender, phone, industry, business name, follow-up detail, email
  * and WhatsApp opt-in only (no stage, calls, follow-ups or recordings). The source rows are never changed.
  * Numbers already in a target list and do-not-call numbers are skipped. dryRun = the preview: counts only.
  */
@@ -639,6 +700,7 @@ export async function copyCustomersToLanguages(
             genderConfidence: s.genderConfidence,
             phone: s.phone,
             activePhone: s.phone,
+            industry: s.industry,
             businessName: s.businessName,
             followUpDetail: s.followUpDetail,
             email: s.email,

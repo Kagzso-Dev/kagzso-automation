@@ -8,8 +8,8 @@
 import { cleanListSearch, listSearchWords, phoneSearchDigits } from "@dispatch/shared";
 
 export interface ListSearchFields {
-  /** Text columns ("customerName", or a to-one relation's column: "customer.businessName"). */
-  text: readonly string[];
+  /** Text columns ("customerName", or a to-one relation's column: "customer.customerName"), or a filter for one word. */
+  text: readonly (string | ((contains: string) => Where))[];
   /** Phone columns: searched by digits, with or without +91, spaces and dashes. */
   phone?: readonly string[];
 }
@@ -25,6 +25,19 @@ function at(path: string, filter: unknown): Where {
 }
 
 /**
+ * The industry as the lists show it (shared industry.ts displayIndustry): the industry, and the business name only where
+ * there is no industry. `relation`: "customer." for a to-one relation's columns.
+ */
+export const shownIndustry =
+  (relation = "") =>
+  (contains: string): Where => ({
+    OR: [
+      at(`${relation}industry`, { contains }),
+      { AND: [{ OR: [at(`${relation}industry`, null), at(`${relation}industry`, "")] }, at(`${relation}businessName`, { contains })] },
+    ],
+  });
+
+/**
  * The filter for a search, or undefined when there is no search (empty or only spaces). Each word must be in one of
  * the text columns; a phone-like search also matches the phone columns by digits.
  */
@@ -32,7 +45,7 @@ export function listSearchWhere<W = Where>(raw: unknown, fields: ListSearchField
   const term = cleanListSearch(raw);
   if (!term) return undefined;
   const words = listSearchWords(term);
-  const byWords: Where = { AND: words.map((w) => ({ OR: fields.text.map((f) => at(f, { contains: w })) })) };
+  const byWords: Where = { AND: words.map((w) => ({ OR: fields.text.map((f) => (typeof f === "string" ? at(f, { contains: w }) : f(w))) })) };
   const digits = fields.phone?.length ? phoneSearchDigits(term) : [];
   if (!digits.length) return byWords as W;
   return { OR: [...fields.phone!.flatMap((f) => digits.map((d) => at(f, { contains: d }))), byWords] } as W;

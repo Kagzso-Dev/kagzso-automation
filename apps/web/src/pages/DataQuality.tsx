@@ -480,6 +480,7 @@ export function FilterPanel({
   busy,
   onClear,
   scoreLocked,
+  businessLabel = "Business name contains",
 }: {
   filters: DqFilters;
   onChange: (f: DqFilters) => void;
@@ -489,10 +490,12 @@ export function FilterPanel({
   onClear: () => void;
   /** Import filter step only: Score and Tier disabled while AI scores are still coming. Data Quality never sets it. */
   scoreLocked?: boolean;
+  /** Import filter step only: "Industry contains". */
+  businessLabel?: string;
 }) {
   const set = <K extends keyof DqFilters>(key: K, value: DqFilters[K]) => onChange({ ...filters, [key]: value });
   const searches: [keyof DqFilters, string][] = [
-    ["business", "Business name contains"],
+    ["business", businessLabel],
     ["name", "Contact name contains"],
     ["email", "Email contains"],
     ["phone", "Phone contains"],

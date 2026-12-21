@@ -4,6 +4,7 @@
 // loading, an error, or an API without the endpoint all count as OFF, so "Import file" works as before.
 
 import { useQuery, type QueryClient } from "@tanstack/react-query";
+import { displayIndustry } from "@dispatch/shared";
 import { api } from "./api";
 import {
   EXTRA_FIELD_LABELS,
@@ -56,6 +57,8 @@ export interface DraftCheck {
   phoneRaw: string | null;
   phone: string | null;
   businessName: string | null;
+  /** Shown in the step: the industry, else the business name. Absent on an older API. */
+  industry?: string | null;
   email: string | null;
   status: DqRecordStatus;
   excludedReason: "do_not_call" | "not_interested" | "wrong_person" | null;
@@ -249,7 +252,7 @@ export function draftRowMatches(r: DraftRow, f: DqFilters, languages: DraftLangu
   if (view.status && r.status !== view.status) return false;
   if (view.minScore != null && (r.score == null || r.score < view.minScore)) return false;
   const contains = (q: string | undefined, v: string | null) => !q || norm(v).includes(norm(q));
-  if (!contains(f.business, r.businessName) || !contains(f.name, r.name) || !contains(f.email, r.email)) return false;
+  if (!contains(f.business, displayIndustry(r)) || !contains(f.name, r.name) || !contains(f.email, r.email)) return false;
   if (f.phone) {
     const q = digitsOf(f.phone);
     if (!q || !(digitsOf(r.phone).includes(q) || digitsOf(r.phoneRaw).includes(q))) return false;

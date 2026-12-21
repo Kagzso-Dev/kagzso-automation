@@ -16,9 +16,14 @@ import {
   archiveReasonLabel,
   archivedDuplicateOf,
   checkAiCallCustomerRow,
+  displayIndustry,
   formatPhoneDisplay,
+  industryColumn,
+  industryEdit,
+  industryText,
   noAnswerLimitNote,
   parseOptIn,
+  pickIndustryColumn,
   stageLabelWithAttempts,
   type AiCallContactGender,
   type AiCallCustomerColumnMapping,
@@ -29,6 +34,7 @@ import {
 } from "@dispatch/shared";
 import { GenderCell, GenderGuessNote, ImportGenderCell, useGenderGuesses } from "./Gender";
 import { LastNameColumn, useSavedRowNotes } from "./ImportPreview";
+import { IndustryField } from "./IndustryField";
 import { t } from "../i18n";
 import { api, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
@@ -38,6 +44,7 @@ import { AiCallLanguageNotice } from "./AiCallLanguageNotice";
 import { RunningCallsNote } from "./RunningCallsNote";
 import {
   downloadSample,
+  exportCustomers,
   openLanguages,
   STAGE_TONE,
   useAiCallCustomerDetail,
@@ -50,7 +57,7 @@ import {
   type LanguageImportSummary,
 } from "../lib/aiCallCustomers";
 import { formatDateTime } from "../lib/schedule";
-import { ArchiveRestore, Copy, PhoneCall, Plus, Trash2, Upload } from "lucide-react";
+import { ArchiveRestore, Copy, Download, PhoneCall, Plus, Trash2, Upload } from "lucide-react";
 import { FILTER_ROW, FILTER_SELECT, PageHeader, ROW_ACTIONS_CELL, TABLE_ROW } from "./PageHeader";
 import { ListSearch, NoSearchResults, useListSearch } from "./ListSearch";
 import { BulkActionBar } from "./BulkActionBar";
@@ -70,6 +77,9 @@ import { ContactStatsBar } from "./ContactStatsBar";
 import { importFilterStepOn, useImportFilterStep } from "../lib/importFilter";
 import { VoicecallImportFilter, withPickedGender } from "./ImportFilterFlows";
 
+/** Edit / Delete stay at the right edge while a wide table scrolls sideways (not on phones, where they would cover it). */
+const STAYS_IN_VIEW = "bg-surface sm:sticky sm:right-0 sm:shadow-[inset_1px_0_0_rgb(var(--c-line)/0.7)] [tr:hover>&]:bg-[rgb(var(--c-tint))]";
+
 /**
  * "AI Call Customers" page (/ai-call-customers): saved customers for AI voice calls.
  * Separate from the email contacts table (own API: /api/ai-call-customers).
@@ -85,7 +95,7 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
   const [gender, setGender] = useState("");
   const [stage, setStage] = useState("");
   const [page, setPage] = useState(1);
-  // The search box: name, business, email or phone (with or without +91), over every customer of this language's
+  // The search box: name, industry, email or phone (with or without +91), over every customer of this language's
   // list (the API searches); a new search → page 1.
   const search = useListSearch(() => setPage(1));
   const term = search.term;
@@ -99,14 +109,18 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
   // Other language lists the ticked customers can be copied into (switched on in Settings).
   const copyTargets = openLanguages(config.languages, language).slice(1);
 
+  /** This list, its search and its filters: the same for the page and the export. */
+  const listParams = (p: URLSearchParams) => {
+    if (!isEnglish(language)) p.set("language", language);
+    if (term) p.set("search", term);
+    if (gender) p.set("gender", gender);
+    if (stage) p.set("stage", stage);
+    return p;
+  };
   const query = useQuery({
     queryKey: ["ai-call-customers", language, term, gender, stage, page],
     queryFn: () => {
-      const p = new URLSearchParams({ page: String(page), pageSize: "25" });
-      if (!isEnglish(language)) p.set("language", language);
-      if (term) p.set("search", term);
-      if (gender) p.set("gender", gender);
-      if (stage) p.set("stage", stage);
+      const p = listParams(new URLSearchParams({ page: String(page), pageSize: "25" }));
       return api<AiCallCustomerPage>(`/api/ai-call-customers?${p}`);
     },
     refetchInterval: (q) => ((q.state.data?.items ?? []).some((c) => c.stage === "QUEUED" || c.stage === "CALLING") ? 5000 : false),
@@ -165,6 +179,11 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
     onError: (err) => toast.fromError(err, "Could not delete"),
   });
 
+  const exportList = useMutation({
+    mutationFn: () => exportCustomers(listParams(new URLSearchParams())),
+    onError: (err) => toast.fromError(err, t("contacts.exportFailed")),
+  });
+
   async function confirmDelete(ids: string[], label: string) {
     const ok = await confirm({
       title: `Delete ${label}?`,
@@ -190,7 +209,15 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
             : "This language's own customer list: they are called only with its call flows, in its language. The same number can also be in other languages' lists; do-not-call applies to every list."
         }
         dangerAction={<SectionHardStopButton section="CALLS" language={language} />}
-        secondaryActions={[{ label: "Import file", icon: Upload, onClick: () => setImportOpen(true) }]}
+        secondaryActions={[
+          { label: "Import file", icon: Upload, onClick: () => setImportOpen(true) },
+          {
+            label: exportList.isPending ? t("contacts.exporting") : t("contacts.export"),
+            icon: Download,
+            disabled: exportList.isPending,
+            onClick: () => exportList.mutate(),
+          },
+        ]}
         primaryAction={{ label: "Add contact", icon: Plus, onClick: () => setEditing("new") }}
       />
       <SectionHardStopStatus section="CALLS" language={language} />
@@ -233,7 +260,7 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
           ))}
           <option value="ARCHIVED">Call completed</option>
         </select>
-        <ListSearch value={search.text} onChange={search.setText} label="Search customers" placeholder="Search name, business, phone, email" />
+        <ListSearch value={search.text} onChange={search.setText} label="Search customers" placeholder={t("contacts.searchCalls")} />
       </div>
 
       {/* Actions on the ticked customers (shown only while some are ticked). */}
@@ -313,7 +340,8 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
               "Name",
               "Gender",
               "Phone",
-              "Business",
+              t("contacts.industry"),
+              t("contacts.email"),
               "Follow-up detail",
               "Call stage",
               "Added",
@@ -342,7 +370,12 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
                   <GenderCell list="voicecall" contact={c} name={c.customerName ?? ""} queryKey={["ai-call-customers"]} />
                 </td>
                 <td className="whitespace-nowrap px-4 py-2.5 font-mono text-xs">{formatPhoneDisplay(c.phone)}</td>
-                <td className="px-4 py-2.5">{c.businessName || "—"}</td>
+                <td className="px-4 py-2.5">{industryText(c)}</td>
+                <td className="max-w-[13rem] px-4 py-2.5">
+                  <span className="block truncate" title={c.email ?? undefined}>
+                    {c.email || "—"}
+                  </span>
+                </td>
                 <td className="max-w-[16rem] px-4 py-2.5">
                   <span className="block truncate text-slate-550" title={c.followUpDetail ?? undefined}>
                     {c.followUpDetail || "—"}
@@ -371,7 +404,7 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
                   )}
                 </td>
                 <td className="px-4 py-2.5 text-slate-550">{new Date(c.createdAt).toLocaleDateString()}</td>
-                <td className={ROW_ACTIONS_CELL}>
+                <td className={`${ROW_ACTIONS_CELL} ${STAYS_IN_VIEW}`}>
                   <div className="flex items-center justify-end gap-3">
                     {c.archivedAt && (
                       <button
@@ -498,7 +531,7 @@ function CustomerFormModal({
     // A new contact starts as Not specified (never silently Male); an existing one keeps its own.
     gender: existing?.gender === "female" || existing?.gender === "male" || existing?.gender === "unspecified" ? existing.gender : "unspecified",
     phone: existing?.phone ?? "",
-    businessName: existing?.businessName ?? "",
+    industry: displayIndustry(existing) ?? "",
     followUpDetail: existing?.followUpDetail ?? "",
     email: existing?.email ?? "",
     whatsappOptIn: existing?.whatsappOptIn ?? false,
@@ -506,18 +539,21 @@ function CustomerFormModal({
   const set = <K extends keyof typeof form>(k: K, v: (typeof form)[K]) => setForm((f) => ({ ...f, [k]: v }));
   const save = useMutation({
     mutationFn: async (): Promise<AddToLanguageResult[] | null> => {
+      // The business name is not sent, so it stays as it was saved.
+      const { industry, ...rest } = form;
+      const customer = { ...rest, ...industryEdit(existing, industry) };
       if (existing) {
-        await api(`/api/ai-call-customers/${existing.id}`, { method: "PUT", json: form, notify: "Customer saved" });
+        await api(`/api/ai-call-customers/${existing.id}`, { method: "PUT", json: customer, notify: "Customer saved" });
         return null;
       }
       if (also.length === 0) {
         // One list: exactly as before.
-        await api(withLanguage("/api/ai-call-customers", language), { method: "POST", json: form, notify: "Customer added" });
+        await api(withLanguage("/api/ai-call-customers", language), { method: "POST", json: customer, notify: "Customer added" });
         return null;
       }
       const r = await api<{ results: AddToLanguageResult[] }>("/api/ai-call-customers/add-to-languages", {
         method: "POST",
-        json: { customer: form, languages: [language, ...also] },
+        json: { customer, languages: [language, ...also] },
         notify: false,
       });
       return r.results;
@@ -597,10 +633,7 @@ function CustomerFormModal({
           <PhoneInput value={form.phone} onChange={(v) => set("phone", v)} required />
           {existing?.doNotCall && <p className="mt-1 text-xs text-warn">On the do-not-call list — the number can't be changed.</p>}
         </div>
-        <div>
-          <label className="label">Business name</label>
-          <input className="input" value={form.businessName} onChange={(e) => set("businessName", e.target.value)} maxLength={160} />
-        </div>
+        <IndustryField value={form.industry} onChange={(v) => set("industry", v)} saved={existing} />
         <div>
           <label className="label">Follow-up detail</label>
           <textarea
@@ -658,11 +691,12 @@ function CustomerFormModal({
 
 /* ------------------------------------------------------------------ import */
 
-const IMPORT_LABELS: Record<AiCallCustomerField, string> = {
+/** The columns to match by hand. One Industry picker covers both the industry and the business name column. */
+const PICKED_FIELDS = AI_CALL_CUSTOMER_FIELDS.filter((f): f is Exclude<AiCallCustomerField, "business_name"> => f !== "business_name");
+const IMPORT_LABELS: Record<Exclude<AiCallCustomerField, "business_name" | "industry">, string> = {
   customer_name: "Customer name",
   gender: "Gender",
   phone: "Phone",
-  business_name: "Business",
   follow_up_detail: "Follow-up detail",
   email: "Email",
   whatsapp_opt_in: "WhatsApp opt-in",
@@ -723,6 +757,7 @@ function ImportFlow({ onClose }: { onClose: () => void }) {
       customerName: readFullName(r, { name: mapping.customer_name, last_name: mapping.last_name ?? null }).slice(0, 100),
       gender: col(r, "gender"),
       phone: col(r, "phone"),
+      industry: col(r, "industry"),
       businessName: col(r, "business_name"),
       followUpDetail: col(r, "follow_up_detail"),
       email: col(r, "email"),
@@ -862,7 +897,7 @@ function ImportFlow({ onClose }: { onClose: () => void }) {
       <div>
         <p className="mb-3 text-sm text-slate-550">
           Upload a <b>.xlsx</b> or <b>.csv</b> file with columns like <code>customer_name</code>, <code>gender</code>,{" "}
-          <code>phone</code>, <code>business_name</code>, <code>follow_up_detail</code>, <code>email</code> and{" "}
+          <code>phone</code>, <code>industry</code>, <code>follow_up_detail</code>, <code>email</code> and{" "}
           <code>whatsapp_opt_in</code> (variants such as <i>name</i>, <i>mobile</i>, <i>company</i>, <i>notes</i> are detected).
           Numbers without a country code are treated as +91.
         </p>
@@ -947,13 +982,20 @@ function ImportFlow({ onClose }: { onClose: () => void }) {
       {overLimit && <div className="mb-3">{overLimit}</div>}
       <div className="mb-4 grid gap-3 sm:grid-cols-4">
         <LastNameColumn headers={sheet.headers} value={mapping.last_name ?? null} onChange={(last_name) => setMapping({ ...mapping, last_name })} />
-        {AI_CALL_CUSTOMER_FIELDS.map((f) => (
+        {PICKED_FIELDS.map((f) => (
           <div key={f} className={f === "customer_name" ? "order-first" : ""}>
             <label className="label">
-              {IMPORT_LABELS[f]}
+              {f === "industry" ? t("contacts.industry") : IMPORT_LABELS[f]}
               {f === "phone" && <span className="text-crit"> *</span>}
             </label>
-            <select className="input" value={mapping[f] ?? ""} onChange={(e) => setMapping({ ...mapping, [f]: e.target.value || null })}>
+            <select
+              className="input"
+              value={(f === "industry" ? industryColumn(mapping) : mapping[f]) ?? ""}
+              onChange={(e) => {
+                const header = e.target.value || null;
+                setMapping(f === "industry" ? pickIndustryColumn(mapping, header) : { ...mapping, [f]: header });
+              }}
+            >
               <option value="">— not mapped —</option>
               {sheet.headers.map((h) => (
                 <option key={h} value={h}>
@@ -977,7 +1019,7 @@ function ImportFlow({ onClose }: { onClose: () => void }) {
               <th className="px-2 py-2">Name</th>
               <th className="px-2 py-2">Gender</th>
               <th className="px-2 py-2">Phone</th>
-              <th className="px-2 py-2">Business</th>
+              <th className="px-2 py-2">{t("contacts.industry")}</th>
               <th className="px-2 py-2">Email</th>
               <th className="px-2 py-2">WhatsApp</th>
               <th className="px-2 py-2">Issues</th>
@@ -1001,7 +1043,7 @@ function ImportFlow({ onClose }: { onClose: () => void }) {
                   <td className={`px-2 py-1.5 font-mono ${c.errors.some((e) => e.includes("phone")) || c.duplicate ? "text-crit" : ""}`}>
                     {c.phone ? formatPhoneDisplay(c.phone) : r.phone || "—"}
                   </td>
-                  <td className="px-2 py-1.5">{r.businessName || "—"}</td>
+                  <td className="px-2 py-1.5">{industryText(r)}</td>
                   <td className={`px-2 py-1.5 ${c.errors.includes("Invalid email") ? "text-crit" : ""}`}>{r.email || "—"}</td>
                   <td className="px-2 py-1.5">{r.whatsappOptIn ? "Yes" : "—"}</td>
                   <td className={`px-2 py-1.5 ${bad || c.duplicate ? "text-crit" : "text-warn"}`}>{issues.join("; ")}</td>
@@ -1166,8 +1208,7 @@ function CopyToLanguagesModal({ ids, onClose }: { ids: string[] | null; onClose:
     <Modal open={ids !== null} onClose={() => onClose(!!done)} title={`Copy ${n} customer${n === 1 ? "" : "s"} to other languages`}>
       <div className="space-y-3 text-sm">
         <p className="text-slate-550">
-          Name, gender, phone, business, follow-up detail, email and WhatsApp opt-in are copied. These customers are not changed, and no call
-          history, follow-ups or recordings are copied.
+          {t("contacts.copied")}
         </p>
         {!done && (
           <LanguageChecks
@@ -1383,7 +1424,7 @@ function DetailBody({ id, onClose, onCallsAllowed }: { id: string; onClose: () =
         <div className="text-sm">
           <div className="font-mono">{formatPhoneDisplay(c.phone)}</div>
           <div className="text-slate-550">
-            {[c.businessName, genderLabel(c.gender), c.email, c.whatsappOptIn ? "WhatsApp opt-in" : null]
+            {[displayIndustry(c), genderLabel(c.gender), c.email, c.whatsappOptIn ? "WhatsApp opt-in" : null]
               .filter(Boolean)
               .join(" · ") || "—"}
           </div>
