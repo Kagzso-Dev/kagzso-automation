@@ -23,6 +23,7 @@ import { checkedItems, checkedTime, type BulkResult } from "../callFollowups/sch
 import { suppressionKey, suppressionOf } from "../interestedLeads/contacts.js";
 import { skipsOf, TEST_MODE, type AutoSkip } from "../interestedLeads/autoSkip.js";
 import { noteEmailPassedBy } from "../interestedLeads/autoTimeline.js";
+import { currentHold, withHeld } from "../interestedLeads/holds.js";
 import { consentLinesOf, getSettings, industryNamesOf, InterestedLeadsError, leadSearchWhere, leadView, logEvent, modeOf, runTotalsOf, type Actor } from "../interestedLeads/store.js";
 import { emailDeps } from "./deps.js";
 import { approvedEmailTemplates, emailDefaultLost, resolveEmailTemplate, type ResolvedEmailTemplate } from "./templates.js";
@@ -294,7 +295,7 @@ export async function listEmails(q: { tab: EmailTab; search?: string; language?:
   const [runTotals, names, skips, earlier] = await Promise.all([
     runTotalsOf(leads),
     industryNamesOf(leads),
-    skipsOf("email", leads.filter((l) => open.has(l.id))),
+    skipsOf("email", leads.filter((l) => open.has(l.id))).then(async (own) => withHeld("email", await getSettings(), [...open], own)),
     earlierOfRows("email", leads, (id) => rows.filter((r) => r.leadId === id).map((r) => r.batchId)),
   ]);
   const items = [];
@@ -522,6 +523,7 @@ export async function emailConfig(isAdmin: boolean) {
     canEdit: isAdmin,
     autoEnabled: s.emailAutoEnabled,
     autoFromAt: s.emailAutoFromAt,
+    hold: await currentHold("email", s), // what holds automatic email now (interestedLeads/holds.ts)
     dailyCap: s.emailAutoDailyCap,
     sentToday,
     testMode: s.emailTestMode,

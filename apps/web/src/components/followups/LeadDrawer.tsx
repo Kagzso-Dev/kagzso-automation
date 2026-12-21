@@ -7,9 +7,10 @@ import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { t } from "../../i18n";
 import { api } from "../../lib/api";
-import { INTERESTED_LEADS_API, INTERESTED_LEADS_KEY, type InterestedLeadsConfig, type Lead, type TranscriptLine } from "../../lib/interestedLeads";
+import { INTERESTED_LEADS_API, INTERESTED_LEADS_KEY, useWhyNotSent, type InterestedLeadsConfig, type Lead, type TranscriptLine } from "../../lib/interestedLeads";
 import { CallRecording, type RecordingStatusName } from "../CallRecording";
 import { Spinner } from "../ui";
+import { NotSentLine } from "./Hold";
 import { IndustryCheck, RunNumbers } from "./industry";
 import { canApprove, canSend, canSetIndustry, fmtWhen, metaError, senderName, stageName, who } from "./leads";
 import { templateOf, type LeadActions } from "./LeadsList";
@@ -63,6 +64,10 @@ export function LeadDrawer({
   /** The Email page: its status, what holds it back, its message and its buttons, instead of WhatsApp's. */
   email?: { status: ReactNode; reason: string | null; autoSkip: string | null; earlierNote: string | null; open: boolean; message: ReactNode; footer: ReactNode };
 }) {
+  // The "Not sent because" line already names the switch or the hold: not a second time below it.
+  const why = useWhyNotSent({ leadId: lead.id }).data?.[email ? "email" : "whatsapp"];
+  const waSkip = why?.code ? null : lead.autoSkip;
+  const emailSkip = why?.code ? null : email?.autoSkip;
   const send = !email && canSend(lead, config);
   const approve = !email && canApprove(lead, config);
   const error = lead.status === "failed" || !!metaError(lead.reason);
@@ -90,22 +95,23 @@ export function LeadDrawer({
       </header>
 
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
+        <NotSentLine leadId={lead.id} channels={[email ? "email" : "whatsapp"]} className="mx-5 mb-4 !text-[13px]" />
         {email ? (
-          email.reason || email.autoSkip || email.earlierNote ? (
+          email.reason || emailSkip || email.earlierNote ? (
             <div className="mx-5 mb-5 flex gap-2.5 rounded-lg bg-warn-soft p-3 text-[13px] leading-relaxed text-warn">
               <TriangleAlert size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
               <div className="min-w-0 space-y-0.5 break-words">
                 {email.reason ? <p>{email.reason}</p> : null}
-                {email.autoSkip ? <p>{email.autoSkip}</p> : null}
+                {emailSkip ? <p>{emailSkip}</p> : null}
                 {email.earlierNote ? <p>{email.earlierNote}</p> : null}
               </div>
             </div>
           ) : null
-        ) : lead.reason || lead.autoSkip || lead.earlierNote || lead.willSendAt || lead.addedByEmail || lead.contact.result === "skipped" ? (
+        ) : lead.reason || waSkip || lead.earlierNote || lead.willSendAt || lead.addedByEmail || lead.contact.result === "skipped" ? (
           <div className={`mx-5 mb-5 flex gap-2.5 rounded-lg p-3 ${error ? "bg-crit-soft text-crit" : "bg-warn-soft text-warn"} [&_*]:!text-inherit`}>
             <TriangleAlert size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
             <div className="min-w-0 break-words [&>div]:!mt-0 [&_p]:!text-[13px] [&_p]:leading-relaxed">
-              <StatusNotes lead={lead} full />
+              <StatusNotes lead={{ ...lead, autoSkip: waSkip }} full />
             </div>
           </div>
         ) : null}

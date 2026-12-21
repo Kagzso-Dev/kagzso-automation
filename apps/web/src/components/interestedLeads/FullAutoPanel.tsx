@@ -10,6 +10,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../lib/api";
 import { INTERESTED_LEADS_API, INTERESTED_LEADS_KEY, INTERESTED_LEADS_PATH, type Settings } from "../../lib/interestedLeads";
 import { useConfirm } from "../confirm";
+import { HoldNote } from "../followups/Hold";
 import { ErrorNote } from "../ui";
 import { RandomDelay, StageBoxes, TestMode } from "./AutoStages";
 
@@ -56,6 +57,7 @@ export function FullAutoPanel({ s }: { s: Settings }) {
   return (
     <fieldset className="space-y-3 rounded-lg border border-line px-4 py-3" data-testid="il-full-auto">
       <legend className="px-1 text-sm font-semibold text-ink">Full auto</legend>
+      <HoldNote hold={s.hold} className="" />
       {s.paused ? (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-crit-line bg-crit-soft/40 px-3 py-2" data-testid="il-paused">
           <p className="text-sm text-ink">

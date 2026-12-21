@@ -1459,7 +1459,9 @@ describe("the default message (0065): WhatsApp and Email", () => {
     nothingSent();
     expect(leadOf(A)).toMatchObject({ status: "needs_review", reason: expect.stringMatching(/do-not-contact/) });
     expect(emailOf(A).reason).toMatch(/unsubscribed/);
-    expect((await results(A)).map((r) => r.defaultUsed)).toEqual(tx === "TX-KOT" ? ["missing", "missing"] : ["unclear", "unclear"]);
+    const shown = await results(A);
+    expect(shown.filter((r) => r.type.endsWith("_held")).map((r) => r.type)).toEqual(["auto_email_held"]); // the hours, once
+    expect(shown.filter((r) => !r.type.endsWith("_held")).map((r) => r.defaultUsed)).toEqual(tx === "TX-KOT" ? ["missing", "missing"] : ["unclear", "unclear"]);
   });
 
   it("never sent: not interested, and no saved email address (WhatsApp still goes)", async () => {

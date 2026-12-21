@@ -46,10 +46,67 @@ export interface InterestedLeadsConfig {
   decisions: ShadowDecision[];
   /** Phase D (0061): Full auto is paused (its banner). Absent on an older API. */
   paused?: boolean;
+  /** Auto WhatsApp is ON but held now, and why; null = nothing holds it. Absent on an older API. */
+  hold?: Hold | null;
   /** 0063: for the Auto ON / OFF button and the schedule dialog. Absent on an older API. */
   testMode?: boolean;
   autoIndustries?: number;
   sendingHours?: SendingHours;
+}
+
+/** What holds automatic sending (the API: interestedLeads/holds.ts). */
+export type HoldCode =
+  | "quality_yellow"
+  | "quality_red"
+  | "opt_out_rate"
+  | "failures"
+  | "template_lost"
+  | "paused"
+  | "quality_unreadable"
+  | "templates_unchecked"
+  | "gap"
+  | "hours"
+  | "cap"
+  | "no_industry"
+  | "email_failures";
+export interface Hold {
+  code: HoldCode;
+  /** The figures or Meta's error, without secrets. */
+  detail: string | null;
+  since: string;
+  /** Only a person ends it (Resume, or for email: turn it ON). */
+  resume: boolean;
+}
+
+/** GET /why: the first check that keeps the automatic message from a call or lead (the API: interestedLeads/whyNotSent.ts). */
+export interface WhyNot {
+  code: string;
+  /** The API's English, for a code this version doesn't know. */
+  text: string;
+  fix:
+    | "nothing" | "wait" | "by_hand" | "turn_on" | "server" | "stage" | "industry" | "resume_green" | "resume" | "meta"
+    | "email_on" | "hours" | "cap" | "test_mode" | "choose_industry" | "template" | "address" | "domain";
+  detail: string | null;
+  industry: string | null;
+  stage: string | null;
+  hold: HoldCode | null;
+  at: string | null;
+}
+/** null = it was sent, or is on its way. */
+export interface WhyView {
+  callLogId: string;
+  leadId: string | null;
+  whatsapp: WhyNot | null;
+  email: WhyNot | null;
+}
+export function useWhyNotSent({ callLogId, leadId }: { callLogId?: string; leadId?: string }) {
+  const by = leadId ? `leadId=${encodeURIComponent(leadId)}` : `callLogId=${encodeURIComponent(callLogId ?? "")}`;
+  return useQuery({
+    queryKey: [...INTERESTED_LEADS_KEY, "why", by],
+    queryFn: () => api<WhyView>(`${INTERESTED_LEADS_API}/why?${by}`, { notify: false }),
+    enabled: !!(leadId || callLogId),
+    retry: false,
+  });
 }
 
 /** Automatic and scheduled messages go out only between these times (in this time zone). */
@@ -66,6 +123,7 @@ export function useInterestedLeadsConfig(enabled = true) {
     enabled,
     retry: false,
     staleTime: 60_000,
+    refetchInterval: 60_000, // the hold banner comes and goes by itself
   });
 }
 
@@ -120,6 +178,7 @@ export interface Settings {
   testMode?: boolean;
   testAllowlist?: string[];
   paused?: { at: string; reason: string | null; byEmail: string | null } | null;
+  hold?: Hold | null;
   autoFromAt?: string | null;
   nextAutoSendAt?: string | null;
   // Migration 0067 (absent on an older API): one box per call stage, and the random delay before an automatic send.
@@ -169,7 +228,9 @@ export interface ConsentEvidence {
 
 /** Why automatic sending passed a call by: the first switch that is off (the API: interestedLeads/autoSkip.ts). */
 export interface AutoSkip {
-  code: "auto_off" | "stage_off" | "industry_off" | "test_mode";
+  code: "auto_off" | "stage_off" | "industry_off" | "test_mode" | "held";
+  /** held: nothing is off, but automatic sending waits for this. */
+  hold?: HoldCode;
   /** industry_off: the industry whose switch is off. */
   industry: string | null;
   /** stage_off: the call stage whose box is off (0067). */

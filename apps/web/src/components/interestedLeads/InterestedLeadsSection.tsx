@@ -21,11 +21,13 @@ import {
   pct,
   useInterestedLeadsConfig,
   type AuditEvent,
+  type HoldCode,
   type Mode,
   type Settings,
   type TemplateOption,
 } from "../../lib/interestedLeads";
 import { useConfirm } from "../confirm";
+import { holdText } from "../followups/leads";
 import { FullAutoPanel, TestModePanel } from "./FullAutoPanel";
 import { TimePicker12 } from "../TimePicker12";
 import { ErrorNote, Spinner } from "../ui";
@@ -96,7 +98,12 @@ const EVENT_LABEL: Record<string, string> = {
   test_mode_changed: "Test mode",
   industry_changed: "Industry",
   auto_earlier_message: "Sent after an earlier message",
+  auto_hold_started: "Automatic sending held",
+  auto_hold_ended: "Automatic sending goes on",
 };
+
+/** "Email: Waiting for the sending hours": which channel, and what held it. */
+const holdEvent = (e: AuditEvent) => `${e.oldValue === "email" ? "Email" : "WhatsApp"}: ${holdText(e.newValue as HoldCode)}${e.detail ? ` (${e.detail})` : ""}`;
 
 export function InterestedLeadsSection({ isAdmin }: { isAdmin: boolean }) {
   if (!isAdmin) return null;
@@ -399,7 +406,7 @@ function Section() {
               {events.data.items.map((e) => (
                 <li key={e.id}>
                   <span className="tabular-nums text-slate-550">{new Date(e.createdAt).toLocaleString()}</span> · {e.userEmail ?? "system"} · <strong>{EVENT_LABEL[e.type] ?? e.type}</strong>:{" "}
-                  {e.type === "mode_changed" || e.type === "kill_switch" ? `${MODE_LABEL[e.oldValue as Mode] ?? e.oldValue} → ${MODE_LABEL[e.newValue as Mode] ?? e.newValue}` : e.detail ?? `${e.oldValue ?? ""} → ${e.newValue ?? ""}`}
+                  {e.type === "mode_changed" || e.type === "kill_switch" ? `${MODE_LABEL[e.oldValue as Mode] ?? e.oldValue} → ${MODE_LABEL[e.newValue as Mode] ?? e.newValue}` : e.type.startsWith("auto_hold_") ? holdEvent(e) : e.detail ?? `${e.oldValue ?? ""} → ${e.newValue ?? ""}`}
                 </li>
               ))}
             </ul>

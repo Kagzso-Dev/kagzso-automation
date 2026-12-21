@@ -8,14 +8,15 @@
 // Three automatic emails failing in a row turn it OFF. A claim without a queue batch after 10 minutes (the worker
 // stopped mid-way) is never sent again by itself: Manual Check.
 
-import type { InterestedLead, InterestedLeadEmail } from "@prisma/client";
+import type { InterestedLead, InterestedLeadEmail, InterestedLeadSettings } from "@prisma/client";
 import { AUTO_CLAIM_STALE_MS, AUTO_MAX_AGE_MS, EMAIL_DUE_BATCH, EMAIL_FAILURE_PAUSE, RESULT_FOLLOW_MS, SCHEDULE_LATE_MS } from "../../config/interestedLeads.js";
 import { logger } from "../../logger.js";
 import { prisma } from "../../prisma.js";
 import { defaultOff, defaultOnSince } from "../callFollowups/defaults.js";
-import { TEST_MODE } from "../interestedLeads/autoSkip.js";
+import { NOT_SENT, TEST_MODE } from "../interestedLeads/autoSkip.js";
 import { emailTestSkip, noteEarlier, noteNotSent } from "../interestedLeads/autoTimeline.js";
 import { deps } from "../interestedLeads/deps.js";
+import { EMAIL_OFF_BY_ITSELF, noteHeld, trackedHold, trackHold, type HoldCode } from "../interestedLeads/holds.js";
 import { windowState } from "../interestedLeads/rules.js";
 import { getSettings, logEvent } from "../interestedLeads/store.js";
 import { autoEmailsToday, claimEmail, EMAIL_TEST_REASON, emailAllowlistOf, evaluateEmail, handOver, prepareEmailRows, type Claimed } from "./service.js";
@@ -105,30 +106,34 @@ async function runDueEmails(now: Date): Promise<number> {
 async function autoEmails(now: Date): Promise<{ sent: number; held: string | null }> {
   const no = (held: string | null) => ({ sent: 0, held });
   const s = await getSettings();
-  if (!s.emailAutoEnabled || !s.emailAutoFromAt) return no(null);
+  if (!s.emailAutoEnabled || !s.emailAutoFromAt) {
+    await trackHold("email", null);
+    return no(null);
+  }
   if (await failuresInARow(s.emailAutoFromAt)) {
     await prisma.interestedLeadSettings.updateMany({ where: { id: s.id, emailAutoEnabled: true }, data: { emailAutoEnabled: false } });
-    await logEvent({ type: "email_auto", oldValue: "on", newValue: "off", detail: `Turned OFF by itself: the last ${EMAIL_FAILURE_PAUSE} automatic emails all failed` });
+    await logEvent({ type: "email_auto", oldValue: "on", newValue: "off", detail: `${EMAIL_OFF_BY_ITSELF}: the last ${EMAIL_FAILURE_PAUSE} automatic emails all failed` });
+    await trackHold("email", null);
     logger.warn("email follow-ups: automatic email turned OFF — the last emails all failed");
     return no("Turned off: the last automatic emails all failed");
   }
-  if (s.emailNextAutoSendAt && s.emailNextAutoSendAt > now) return no("Waiting for the gap between emails");
-  if (!windowState({ startTime: s.startTime, endTime: s.endTime, timezone: s.timezone, startDate: null, endDate: null }, now).open) return no("Outside the sending hours");
-  if ((await autoEmailsToday(s, now)) >= s.emailAutoDailyCap) return no("Today's limit is reached");
   const industries = (await prisma.followUpIndustry.findMany({ where: { emailAutoSend: true }, select: { id: true } })).map((i) => i.id);
   const unclearFrom = defaultOnSince(s, "email", "unclear");
-  if (!industries.length && !unclearFrom) return no("No industry is switched on for automatic email");
+  // Held while emails wait: said once in the log and once on each of them (holds.ts), not on every tick.
+  const held = async (code: HoldCode, why: string) => {
+    const waiting = [...(await autoRows(s, now, code === "no_industry" ? null : industries)).byId.keys()];
+    const hold = await trackHold("email", waiting.length ? { code } : null, s.emailAutoFromAt);
+    await noteHeld("email", hold, code === "no_industry" ? await notYetSaid(waiting) : waiting.slice(0, HELD_NOTE_MAX));
+    return no(why);
+  };
+  if (s.emailNextAutoSendAt && s.emailNextAutoSendAt > now) return held("gap", "Waiting for the gap between emails");
+  if (!windowState({ startTime: s.startTime, endTime: s.endTime, timezone: s.timezone, startDate: null, endDate: null }, now).open) return held("hours", "Outside the sending hours");
+  if ((await autoEmailsToday(s, now)) >= s.emailAutoDailyCap) return held("cap", "Today's limit is reached");
+  if (!industries.length && !unclearFrom) return held("no_industry", "No industry is switched on for automatic email");
 
-  const from = new Date(Math.max(s.emailAutoFromAt.getTime(), now.getTime() - AUTO_MAX_AGE_MS));
-  const rows = await prisma.interestedLeadEmail.findMany({ where: { OR: [{ status: "new" }, ...(unclearFrom ? [{ status: "manual_check", defaultUsed: "unclear", attempts: 0 }] : [])], result: null, createdAt: { gte: from } }, orderBy: { createdAt: "asc" }, take: 1000 });
-  if (!rows.length) return no(null);
-  const leads = await prisma.interestedLead.findMany({
-    // Only an industry the customer said clearly (the AI's verdict), or an unclear one for the default message; one a
-    // person chose waits for that person's Send.
-    where: { id: { in: rows.map((r) => r.leadId) }, deletedAt: null, interested: true, stage: null, industryConfirmed: { not: null }, industryConfirmedByEmail: null, analysedAt: { gte: from } },
-  });
-  const mayGo = (l: InterestedLead) => (l.industryConfirmed ? !!l.industryId && industries.includes(l.industryId) : defaultOff(s, "email", "unclear", l) === null);
-  const byId = new Map(leads.filter(mayGo).map((l) => [l.id, l]));
+  const { rows, byId } = await autoRows(s, now, industries);
+  // The gap is one hold from the first email that waits for it to the last: a send in between does not end it.
+  if (!byId.size || trackedHold("email")?.code !== "gap") await trackHold("email", null);
   const allow = emailAllowlistOf(s);
   for (const row of rows) {
     const lead = byId.get(row.leadId);
@@ -161,6 +166,30 @@ async function autoEmails(now: Date): Promise<{ sent: number; held: string | nul
     return { sent: 1, held: null };
   }
   return no(null);
+}
+
+/** Most leads that get a note for one hold in one tick. */
+const HELD_NOTE_MAX = 500;
+
+/** The leads whose Timeline does not say yet that the switch of their industry is off. */
+async function notYetSaid(leadIds: string[]): Promise<string[]> {
+  const said = await prisma.interestedLeadEvent.findMany({ where: { leadId: { in: leadIds }, type: NOT_SENT.email, oldValue: "industry_off" }, select: { leadId: true } });
+  return leadIds.filter((id) => !said.some((e) => e.leadId === id)).slice(0, HELD_NOTE_MAX);
+}
+
+/** The emails that wait for automatic sending, oldest first, and the leads of those that may go (`industries` null: any clear industry). */
+async function autoRows(s: InterestedLeadSettings, now: Date, industries: string[] | null): Promise<{ rows: InterestedLeadEmail[]; byId: Map<string, InterestedLead> }> {
+  const unclearFrom = defaultOnSince(s, "email", "unclear");
+  const from = new Date(Math.max(s.emailAutoFromAt?.getTime() ?? now.getTime(), now.getTime() - AUTO_MAX_AGE_MS));
+  const rows = await prisma.interestedLeadEmail.findMany({ where: { OR: [{ status: "new" }, ...(unclearFrom ? [{ status: "manual_check", defaultUsed: "unclear", attempts: 0 }] : [])], result: null, createdAt: { gte: from } }, orderBy: { createdAt: "asc" }, take: 1000 });
+  if (!rows.length) return { rows, byId: new Map() };
+  const leads = await prisma.interestedLead.findMany({
+    // Only an industry the customer said clearly (the AI's verdict), or an unclear one for the default message; one a
+    // person chose waits for that person's Send.
+    where: { id: { in: rows.map((r) => r.leadId) }, deletedAt: null, interested: true, stage: null, industryConfirmed: { not: null }, industryConfirmedByEmail: null, analysedAt: { gte: from } },
+  });
+  const mayGo = (l: InterestedLead) => (l.industryConfirmed ? !!l.industryId && (!industries || industries.includes(l.industryId)) : defaultOff(s, "email", "unclear", l) === null);
+  return { rows, byId: new Map(leads.filter(mayGo).map((l) => [l.id, l])) };
 }
 
 async function failuresInARow(since: Date): Promise<boolean> {

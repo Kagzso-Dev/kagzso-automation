@@ -16,6 +16,7 @@ import { useQuery } from "@tanstack/react-query";
 import { aiCallLanguagePath, isAiCallLanguage } from "@dispatch/shared";
 import "../components/followups/followups.css";
 import { WhatsAppAutoSwitch } from "../components/followups/AutoSwitch";
+import { HoldNote } from "../components/followups/Hold";
 import { TemplatesTab } from "../components/callFollowups/TemplatesTab";
 import { ALL, dayStats, language as languageInfo, modeLabel, tabsFor, type Tab } from "../components/followups/leads";
 import { ListSkeleton, useDesktop } from "../components/followups/LeadsList";
@@ -243,7 +244,9 @@ function Banners({ config: c, onShowShadow }: { config: InterestedLeadsConfig; o
       {c.effectiveMode === "full_auto"
         ? note("border-accent/30 bg-accent-soft text-ink", text("banner.fullAuto"))
         : null}
-      {c.paused
+      {c.hold ? (
+        <HoldNote hold={c.hold} testId={c.paused ? "il-paused-banner" : "auto-hold"} />
+      ) : c.paused // an older API
         ? note(
             "border-crit-line bg-crit-soft text-ink",
             <>{text("banner.paused")} {c.canEdit ? text("banner.pausedAdmin") : text("banner.pausedEditor")}</>,

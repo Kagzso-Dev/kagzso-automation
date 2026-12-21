@@ -2,7 +2,8 @@
 //
 //   1. read     finished AI calls (COMPLETED, ended after the mode left Off, settled 2 min) whose outcome or insights
 //               say interested → one lead each ("analysing"). Calls are only read: nothing on the call is changed.
-//               0067: while Full auto runs, also the calls of the other ticked stages (scanOtherStages).
+//               0067: while Full auto runs, also the calls of the other ticked stages (scanOtherStages). A call that says
+//               interested only later (its result was late) is read again within two hours (scanLateInterested).
 //   2. analyse  the transcript with the AI (analysis.ts), and save the CONSENT EVIDENCE (the exact transcript lines,
 //               the call id and the times). Interested with evidence → "new" (a person clicks Send template). Interested
 //               without evidence, an analysis failure or an invalid answer → Needs review. Nothing is ever sent here.
@@ -26,8 +27,8 @@
 // only step 4 runs. Never throws for one bad row: it is logged and the tick moves on.
 
 import { DEFAULT_AI_CALL_LANGUAGE, isInterested, stageForCallResult, startOfTodayIn, type AiCallInterest } from "@dispatch/shared";
-import type { InterestedLead, InterestedLeadSettings } from "@prisma/client";
-import { ANALYSE_BATCH, ANALYSIS_RETRY_FOR_MS, ANALYSIS_RETRY_MS, RESULT_FOLLOW_MS, SCAN_BATCH, SCAN_SETTLE_MS, STAGE_SCAN_BACK_MS, STAGE_SCAN_MAX, STOP_HEARD_REASON, stopAutoOptOut } from "../../config/interestedLeads.js";
+import type { AiCallLog, InterestedLead, InterestedLeadSettings } from "@prisma/client";
+import { ANALYSE_BATCH, ANALYSIS_RETRY_FOR_MS, ANALYSIS_RETRY_MS, LATE_SCAN_BACK_MS, LATE_SCAN_EVERY_MS, RESULT_FOLLOW_MS, SCAN_BATCH, SCAN_SETTLE_MS, STAGE_SCAN_BACK_MS, STAGE_SCAN_MAX, STOP_HEARD_REASON, stopAutoOptOut } from "../../config/interestedLeads.js";
 import { whatsappConfig } from "../../config/whatsapp.js";
 import { logger } from "../../logger.js";
 import { prisma } from "../../prisma.js";
@@ -46,9 +47,10 @@ import { refreshPendingCopies } from "../callFollowups/catalog.js";
 import { runDueFollowUps } from "../callFollowups/schedule.js";
 import { emailTick } from "../emailFollowups/tick.js";
 import { autoSendTick } from "./autoSend.js";
-import { noteNotSent, noteWhatsAppPassedBy } from "./autoTimeline.js";
+import { LATE_NOTE, LATE_TEXT, noteNotSent, noteWhatsAppPassedBy } from "./autoTimeline.js";
 import { autoStagesOf, callProblem, FINISHED, isInterestedLead, leadBox, noResultYet, type AutoStage } from "./stages.js";
 import { cancelPersonStopped } from "./waiting.js";
+import { trackHold } from "./holds.js";
 import { sweepLateDrafts } from "./draftGuard.js";
 import { decideForAuto } from "./autoRules.js";
 
@@ -94,7 +96,7 @@ export async function interestedLeadsTick(now = new Date()): Promise<TickSummary
     } catch (err) {
       logger.warn({ err: err instanceof Error ? err.message : String(err) }, "interested leads: Full auto step failed — nothing more sent this tick");
     }
-  }
+  } else await trackHold("whatsapp", null);
   await step("email follow-ups failed this tick", async () => void (sum.emailSent = (await emailTick(now)).sent));
   return sum;
 }
@@ -134,7 +136,19 @@ async function scanCalls(s: InterestedLeadSettings, now: Date): Promise<{ scanne
     take: SCAN_BATCH,
     select: { id: true, runId: true, phone: true, customerName: true, outcome: true, insights: true, startedAt: true, endedAt: true },
   });
-  let created = 0;
+  let created = (await addInterested(logs, now)).length;
+  const last = logs[logs.length - 1]?.endedAt;
+  if (last) await prisma.interestedLeadSettings.update({ where: { id: s.id }, data: { scanCursor: last } });
+  await step("late results could not be read again", async () => void (created += await scanLateInterested(s, now)));
+  if (effectiveMode(s) === "full_auto") await step("the calls of the other ticked stages could not be read", async () => void (created += await scanOtherStages(s, now)));
+  return { scanned: logs.length, created };
+}
+
+type CallRow = Pick<AiCallLog, "id" | "runId" | "phone" | "customerName" | "outcome" | "insights" | "startedAt" | "endedAt">;
+
+/** A lead for each of these calls that is Interested, unless it has one (deleted ones too) or its number opted out. */
+async function addInterested(logs: CallRow[], now: Date): Promise<string[]> {
+  const created: string[] = [];
   const waOf = (phone: string) => normalizeWhatsAppPhone(phone, whatsappConfig.defaultCountryCode);
   const suppressed = await suppressedAmong(logs.map((l) => waOf(l.phone)));
   const dnc = logs.length ? await doNotCallSet(now) : new Set<string>();
@@ -147,7 +161,7 @@ async function scanCalls(s: InterestedLeadSettings, now: Date): Promise<{ scanne
       // A lead for this call exists — deleted ones too (0059 soft delete: the row stays), so a call is never re-added.
       const exists = await prisma.interestedLead.findUnique({ where: { callLogId: log.id }, select: { id: true } });
       if (exists) continue;
-      await prisma.interestedLead.create({
+      const lead = await prisma.interestedLead.create({
         data: {
           callLogId: log.id,
           phone: log.phone,
@@ -159,15 +173,56 @@ async function scanCalls(s: InterestedLeadSettings, now: Date): Promise<{ scanne
           status: "analysing",
         },
       });
-      created++;
+      created.push(lead.id);
     } catch (err) {
       if ((err as { code?: string })?.code !== "P2002") logger.warn({ logId: log.id, err: err instanceof Error ? err.message : String(err) }, "interested leads: could not add a lead");
     }
   }
-  const last = logs[logs.length - 1]?.endedAt;
-  if (last) await prisma.interestedLeadSettings.update({ where: { id: s.id }, data: { scanCursor: last } });
-  if (effectiveMode(s) === "full_auto") await step("the calls of the other ticked stages could not be read", async () => void (created += await scanOtherStages(s, now)));
-  return { scanned: logs.length, created };
+  return created;
+}
+
+/**
+ * From when an Interested call may still be read late: the last LATE_SCAN_BACK_MS, and only calls that ended after every
+ * switch that could send them was turned ON (Auto WhatsApp with its Interested box and default message, Auto Email with
+ * its default message). So a late lead gets nothing it would not have got had its result been there at the first reading.
+ * Null while neither channel sends automatically.
+ */
+export function lateFrom(s: InterestedLeadSettings, now: Date): Date | null {
+  const whatsapp = effectiveMode(s) === "full_auto" && s.autoFromAt ? [s.autoFromAt, autoStagesOf(s).get("INTERESTED"), s.waDefaultMissingFromAt, s.waDefaultUnclearFromAt] : null;
+  const email = s.emailAutoEnabled && s.emailAutoFromAt ? [s.emailAutoFromAt, s.emailDefaultMissingFromAt, s.emailDefaultUnclearFromAt] : null;
+  if (!whatsapp && !email) return null;
+  return new Date(Math.max(now.getTime() - LATE_SCAN_BACK_MS, ...[s.scanFrom, ...(whatsapp ?? []), ...(email ?? [])].map((d) => d?.getTime() ?? 0)));
+}
+
+/** The call's row changed after the moment its first reading starts. */
+export const cameLate = (log: Pick<AiCallLog, "endedAt" | "updatedAt">) => !!log.endedAt && log.updatedAt.getTime() > log.endedAt.getTime() + SCAN_SETTLE_MS;
+
+let lastLateScan = 0;
+
+/**
+ * The calls the first reading already passed, without a lead, that say Interested only now (their result or insights came
+ * late). A call whose lead a person deleted keeps its row, so it is never added again. The new lead is read and checked
+ * like any other.
+ */
+async function scanLateInterested(s: InterestedLeadSettings, now: Date): Promise<number> {
+  const from = lateFrom(s, now);
+  if (!from || !s.scanCursor || now.getTime() - lastLateScan < LATE_SCAN_EVERY_MS) return 0;
+  lastLateScan = now.getTime();
+  const logs = (
+    await prisma.aiCallLog.findMany({
+      where: { status: "COMPLETED", endedAt: { gt: from, lte: s.scanCursor } },
+      orderBy: { endedAt: "desc" },
+      take: STAGE_SCAN_MAX,
+      select: { id: true, runId: true, phone: true, customerName: true, outcome: true, insights: true, startedAt: true, endedAt: true, updatedAt: true },
+    })
+    // Written after the first reading could have seen it. A call that said Interested then was left out for a reason (the
+    // opt-out lists): it stays out, also when its number is taken off the list since.
+  ).filter((l) => looksInterested(l.outcome, l.insights) && cameLate(l));
+  if (!logs.length) return 0;
+  const have = new Set((await prisma.interestedLead.findMany({ where: { callLogId: { in: logs.map((l) => l.id) } }, select: { callLogId: true } })).map((l) => l.callLogId));
+  const ids = await addInterested(logs.filter((l) => !have.has(l.id)).slice(0, SCAN_BATCH), now);
+  for (const leadId of ids) await logEvent({ type: LATE_NOTE, leadId, detail: LATE_TEXT });
+  return ids.length;
 }
 
 /**
@@ -405,7 +460,7 @@ function isTemporaryAiError(err: unknown): boolean {
 
 let dncCache: { at: number; set: Set<string> } | null = null;
 const DNC_CACHE_MS = 2 * 60_000;
-async function doNotCallSet(now: Date): Promise<Set<string>> {
+export async function doNotCallSet(now: Date): Promise<Set<string>> {
   if (!dncCache || now.getTime() - dncCache.at >= DNC_CACHE_MS) dncCache = { at: now.getTime(), set: await deps().doNotCallPhones() };
   return dncCache.set;
 }
@@ -457,6 +512,7 @@ const FULL_SYNC_MS = 5 * 60_000;
 /** Tests only. */
 export function resetEngineState() {
   lastFullSync = 0;
+  lastLateScan = 0;
   dncCache = null;
 }
 

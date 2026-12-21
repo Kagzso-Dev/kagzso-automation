@@ -37,6 +37,7 @@ import { listSearchWhere, shownIndustry } from "../listSearch.js";
 import { buildWhatsAppVars, missingTemplateVariables } from "../whatsappSend.js";
 import { industryNames } from "../callFollowups/catalog.js";
 import { skipsOf, type AutoSkip } from "./autoSkip.js";
+import { currentHold, HOLD_ENDED, HOLD_STARTED, withHeld } from "./holds.js";
 import { AUTO_STAGES, autoStagesOf, isInterestedLead, leadProblem, leadStage, stopHeard } from "./stages.js";
 import { cancelWaitingAuto, willSendAt } from "./waiting.js";
 import { measurement, qualifyLead, suppressedAmong, suppressionOf, suppressionText } from "./contacts.js";
@@ -224,6 +225,7 @@ export async function settingsView(s: InterestedLeadSettings) {
     // Phase D (0061): Full auto's own settings and state.
     fullAutoMinThreshold: FULL_AUTO_MIN_THRESHOLD,
     ...fullAutoView(s),
+    hold: await currentHold("whatsapp", s),
     updatedByEmail: s.updatedByEmail,
     updatedAt: s.updatedAt,
     counts: { needsReview, waiting },
@@ -420,7 +422,7 @@ export async function logEvent(e: { type: string; leadId?: string | null; oldVal
 }
 
 export async function listEvents(page: number, pageSize: number, settingsOnly = false) {
-  const where: Prisma.InterestedLeadEventWhereInput = settingsOnly ? { type: { in: ["mode_changed", "setting_changed", "kill_switch", "shadow_overridden", "industry_changed", "auto_paused", "auto_resumed", "test_mode_changed"] } } : {};
+  const where: Prisma.InterestedLeadEventWhereInput = settingsOnly ? { type: { in: ["mode_changed", "setting_changed", "kill_switch", "shadow_overridden", "industry_changed", "auto_paused", "auto_resumed", HOLD_STARTED, HOLD_ENDED, "test_mode_changed"] } } : {};
   const [total, items] = await Promise.all([
     prisma.interestedLeadEvent.count({ where }),
     prisma.interestedLeadEvent.findMany({ where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], skip: (page - 1) * pageSize, take: pageSize }),
@@ -804,7 +806,8 @@ export async function listLeads(q: { tab: LeadTab; search?: string; language?: s
   // 0065: the default message Full auto sent (or tried to send) it with, and why.
   const autoIds = rows.filter((l) => l.sentVia === "auto").map((l) => l.id);
   const defaultUsed = new Map(autoIds.length ? (await prisma.interestedLeadAuto.findMany({ where: { leadId: { in: autoIds } }, select: { leadId: true, defaultUsed: true } })).map((a) => [a.leadId, a.defaultUsed]) : []);
-  const skips = await skipsOf("whatsapp", rows.filter((l) => !l.sentVia && ["new", "needs_review"].includes(l.status)));
+  const unsent = rows.filter((l) => !l.sentVia && ["new", "needs_review"].includes(l.status));
+  const skips = await withHeld("whatsapp", s, unsent.map((l) => l.id), await skipsOf("whatsapp", unsent));
   // 0067: when Full auto sends the ones it has waiting (nothing is said while it is off or paused).
   const auto = effectiveMode(s) === "full_auto" && !s.pausedAt ? rows.filter((l) => ["new", "needs_review"].includes(l.status)).map((l) => l.id) : [];
   const waits = new Map((auto.length ? await prisma.interestedLeadAuto.findMany({ where: { leadId: { in: auto }, state: "waiting" } }) : []).map((a) => [a.leadId, willSendAt(a, s, new Date())]));
@@ -1003,6 +1006,7 @@ export async function publicConfig() {
     fullAutoAvailable: fullAutoAvailable(),
     hasLeads: any > 0,
     paused: !!s.pausedAt, // Phase D: Full auto's auto-pause (the page's banner)
+    hold: await currentHold("whatsapp", s), // what holds automatic WhatsApp now, and why (holds.ts); a pause too
     // 0063: what the pages' Auto ON / OFF buttons and the schedule dialog need.
     testMode: s.testMode,
     autoIndustries: await prisma.followUpIndustry.count({ where: { autoSend: true } }).catch(() => 0),

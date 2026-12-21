@@ -4,6 +4,7 @@
 //   WhatsApp sent / queued / failed   interested_leads_auto + interested_leads_sends
 //   Email sent / queued               interested_leads_emails (sent via "auto")
 //   not sent, and why                 the event log: noteNotSent() below, written when the automatic step passes a lead by
+//   held, and why                     the event log: one note per lead and hold (holds.ts)
 // The log keeps the reason as it was then: a person who sends the lead later does not change what Auto did.
 
 import type { InterestedLead, InterestedLeadSettings } from "@prisma/client";
@@ -15,13 +16,14 @@ import { stringList } from "../callFollowups/rules.js";
 import { EARLIER_NOTE, earlierMessages, lastReceived, whoAreLeads } from "../earlierMessages.js";
 import { stageForCallResult, type AiCallStage } from "@dispatch/shared";
 import { AUTO_OFF, autoRowSkip, industryOff, NOT_SENT, readSkip, skipDetail, skipStage, stageOff, TEST_MODE, type AutoChannel, type AutoSkip } from "./autoSkip.js";
+import { heldSkip, HOLD_NOTE, type HoldCode } from "./holds.js";
 import { autoStagesOf, callProblem, FINISHED, isAutoStage, isInterestedLead, leadBox, leadStage, noResultYet, type AutoStage } from "./stages.js";
 import { effectiveMode, getSettings, logEvent } from "./store.js";
 import { CANCEL_CODES, WAITING_CANCELLED, willSendAt } from "./waiting.js";
 
 export interface AutoResult {
   at: string;
-  type: `auto_${AutoChannel}_${"sent" | "queued" | "not_sent"}` | "auto_whatsapp_waiting" | "auto_whatsapp_cancelled";
+  type: `auto_${AutoChannel}_${"sent" | "queued" | "not_sent"}` | "auto_whatsapp_waiting" | "auto_whatsapp_cancelled" | `auto_${AutoChannel}_held` | "auto_late_result";
   stage: null;
   detail: string | null;
   actor: null;
@@ -36,6 +38,10 @@ export interface AutoResult {
   /** 0067: waiting: when it can go out at the earliest. */
   sendAt?: string | null;
 }
+/** On a lead made from a call whose result came late (engine.scanLateInterested). */
+export const LATE_NOTE = "late_result";
+export const LATE_TEXT = "Result arrived after the first reading; read again";
+
 const whyOf = (v: string | null | undefined): DefaultWhy | null => (v === "missing" || v === "unclear" ? v : null);
 
 /**
@@ -121,7 +127,7 @@ export async function automaticResults(callLogIds: string[]): Promise<AutoResult
     const [autos, emails, events] = await Promise.all([
       prisma.interestedLeadAuto.findMany({ where: { leadId: { in: ids }, state: { not: "claimed" } } }),
       prisma.interestedLeadEmail.findMany({ where: { leadId: { in: ids }, sentVia: "auto", status: { in: ["sending", "sent"] } } }),
-      prisma.interestedLeadEvent.findMany({ where: { leadId: { in: ids }, type: { in: [...Object.values(NOT_SENT), "email_auto_sent", EARLIER_NOTE, WAITING_CANCELLED] } }, orderBy: { createdAt: "asc" } }),
+      prisma.interestedLeadEvent.findMany({ where: { leadId: { in: ids }, type: { in: [...Object.values(NOT_SENT), "email_auto_sent", EARLIER_NOTE, WAITING_CANCELLED, HOLD_NOTE, LATE_NOTE] } }, orderBy: { createdAt: "asc" } }),
     ]);
     const out: AutoResult[] = [...notRead];
     const s = autos.some((a) => a.state === "waiting") ? await getSettings() : null;
@@ -185,6 +191,9 @@ export async function automaticResults(callLogIds: string[]): Promise<AutoResult
     }
     for (const e of events) {
       if (e.type === WAITING_CANCELLED) add(e.leadId, e.createdAt, "auto_whatsapp_cancelled", [e.detail]);
+      // Once per hold: automatic sending was held while this one waited.
+      if (e.type === HOLD_NOTE) add(e.leadId, e.createdAt, `auto_${e.oldValue === "email" ? "email" : "whatsapp"}_held`, [e.detail], null, heldSkip(e.newValue as HoldCode));
+      if (e.type === LATE_NOTE) add(e.leadId, e.createdAt, "auto_late_result", []);
       const channel = (["whatsapp", "email"] as const).find((c) => NOT_SENT[c] === e.type);
       if (!channel) continue;
       const { skip, own } = readSkip(channel, e);

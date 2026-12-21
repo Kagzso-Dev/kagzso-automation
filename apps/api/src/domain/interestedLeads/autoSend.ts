@@ -60,6 +60,7 @@ import { decideForAuto } from "./autoRules.js";
 import { qualifyLead } from "./contacts.js";
 import { noteEarlier } from "./autoTimeline.js";
 import { deps } from "./deps.js";
+import { noteHeld, pauseHold, resetHoldState, safeReason, trackHold, type Hold, type HoldCode } from "./holds.js";
 import { AUTO_STAGES, autoStagesOf, isAutoStage, isInterestedLead, leadStage, nextAutoStages, stageLabel, type AutoStage } from "./stages.js";
 import { cancelWaitingAuto } from "./waiting.js";
 import { DRAFT_APPROVED, holdDrafts, noteHeldDrafts, releaseDrafts } from "./draftGuard.js";
@@ -88,6 +89,7 @@ let lastTemplateSweep = 0;
 export function resetAutoState() {
   quality = null;
   lastTemplateSweep = 0;
+  resetHoldState();
 }
 
 /** Meta's quality rating, read at most every 5 minutes. `error` set when it could not be read. */
@@ -109,18 +111,30 @@ export async function autoSendTick(now = new Date()): Promise<AutoTickResult> {
   let s = await getSettings();
   if (effectiveMode(s) !== "full_auto") return out;
   await recoverStaleClaims(now);
-  if (s.pausedAt) return { ...out, held: `Paused: ${s.pausedReason ?? ""}` };
-
   const autoIndustryIds = (await prisma.followUpIndustry.findMany({ where: { autoSend: true }, select: { id: true } })).map((i) => i.id);
+  // Held: said once in the log and once on each lead that waits (holds.ts); nothing is picked.
+  const held = async (hold: Hold | null, why: string): Promise<AutoTickResult> => {
+    if (hold) await noteHeld("whatsapp", hold, await waitingLeads(s, now, autoIndustryIds));
+    return { ...out, held: why };
+  };
+  if (s.pausedAt) {
+    await trackHold("whatsapp", null); // a pause has its own entries (auto_paused, auto_resumed)
+    return held(pauseHold(s), `Paused: ${s.pausedReason ?? ""}`);
+  }
   // No industry switched on, and no default message for an unclear one (0065): nothing can be sent, so Meta is not asked
   // anything either.
-  if (!autoIndustryIds.length && !defaultOnSince(s, "whatsapp", "unclear")) return out;
+  if (!autoIndustryIds.length && !defaultOnSince(s, "whatsapp", "unclear")) {
+    await trackHold("whatsapp", null);
+    return out;
+  }
   const check = await pauseCheck(s, now, autoIndustryIds);
   if (check.pause) {
     await pauseFullAuto(check.pause, null, now);
-    return { ...out, held: `Paused: ${check.pause}` };
+    await trackHold("whatsapp", null);
+    return held(pauseHold({ pausedAt: now, pausedReason: check.pause }), `Paused: ${check.pause}`);
   }
-  if (check.wait) return { ...out, held: check.wait };
+  if (check.wait) return held(await trackHold("whatsapp", { code: check.code ?? "quality_unreadable", detail: safeReason(check.detail) }, s.autoFromAt), check.wait);
+  await trackHold("whatsapp", null);
 
   for (const c of await candidates(s, now, autoIndustryIds)) {
     s = await getSettings(); // fresh: a pause, Stop all now or a mode change applies to the next lead at once
@@ -139,6 +153,57 @@ export async function autoSendTick(now = new Date()): Promise<AutoTickResult> {
   return out;
 }
 
+/** Leads looked at per page while the ones Full auto has already decided are passed over. */
+const FRESH_PAGE = 100;
+
+/**
+ * The oldest `need` leads that Full auto has not claimed yet. Page by page: a lead it already decided about can stay New
+ * (test mode, a cancelled message), and any number of those must not hide the newer ones behind them.
+ */
+async function unclaimed(where: Prisma.InterestedLeadWhereInput, need: number, keep: (l: InterestedLead) => boolean = () => true): Promise<InterestedLead[]> {
+  const out: InterestedLead[] = [];
+  for (let skip = 0; out.length < need; skip += FRESH_PAGE) {
+    const leads = await prisma.interestedLead.findMany({ where, orderBy: [{ analysedAt: "asc" }, { id: "asc" }], skip, take: FRESH_PAGE });
+    if (!leads.length) break;
+    const claimed = new Set((await prisma.interestedLeadAuto.findMany({ where: { leadId: { in: leads.map((l) => l.id) } }, select: { leadId: true } })).map((r) => r.leadId));
+    out.push(...leads.filter((l) => !claimed.has(l.id) && keep(l)));
+    if (leads.length < FRESH_PAGE) break;
+  }
+  return out.slice(0, need);
+}
+
+/** The leads Full auto may pick for the first time, oldest first. */
+async function freshLeads(s: InterestedLeadSettings, now: Date, autoIndustryIds: string[], need: number): Promise<InterestedLead[]> {
+  if (!s.autoFromAt) return [];
+  const from = new Date(Math.max(s.autoFromAt.getTime(), now.getTime() - AUTO_MAX_AGE_MS));
+  const stages = tickedStages(s, from);
+  if (!stages.length) return [];
+  const leads = await unclaimed(
+    // 0063: a lead whose industry a person chose (Manual Check) waits for that person's Send, never sent automatically.
+    { status: "new", deletedAt: null, sentVia: null, industryId: { in: autoIndustryIds }, industryConfirmedByEmail: null, addedByEmail: null, AND: [{ OR: stages }] },
+    need,
+  );
+  // 0065: Manual Check leads where only the industry is unclear, while the default message is ON for them.
+  const unclearFrom = defaultOnSince(s, "whatsapp", "unclear");
+  if (unclearFrom) {
+    const unclear = await unclaimed(
+      { status: "needs_review", deletedAt: null, sentVia: null, whatsappConsent: true, industryConfirmed: false, industryConfirmedByEmail: null, addedByEmail: null, analysedAt: { gte: unclearFrom > from ? unclearFrom : from }, AND: [{ OR: stages }, { OR: [{ interested: true }, { stage: { not: null } }] }] },
+      need,
+      (l) => waitsForDefault(l, s),
+    );
+    leads.push(...unclear);
+    leads.sort((a, b) => a.analysedAt!.getTime() - b.analysedAt!.getTime());
+  }
+  return leads.slice(0, need);
+}
+
+/** While sending is held: the leads that wait for it (ids), for their note. */
+const HELD_NOTE_MAX = 500;
+async function waitingLeads(s: InterestedLeadSettings, now: Date, autoIndustryIds: string[]): Promise<string[]> {
+  const rows = await prisma.interestedLeadAuto.findMany({ where: { state: "waiting" }, orderBy: { claimedAt: "asc" }, take: HELD_NOTE_MAX, select: { leadId: true } });
+  return [...rows.map((r) => r.leadId), ...(await freshLeads(s, now, autoIndustryIds, HELD_NOTE_MAX)).map((l) => l.id)];
+}
+
 /** Waiting claims whose time came first (oldest first), then new leads Full auto has not claimed yet. */
 async function candidates(s: InterestedLeadSettings, now: Date, autoIndustryIds: string[]) {
   const out: { lead: InterestedLead; row: InterestedLeadAuto | null }[] = [];
@@ -151,34 +216,7 @@ async function candidates(s: InterestedLeadSettings, now: Date, autoIndustryIds:
     const lead = await prisma.interestedLead.findUnique({ where: { id: row.leadId } });
     if (lead) out.push({ lead, row });
   }
-  if (out.length >= AUTO_SCAN || !s.autoFromAt) return out;
-  const from = new Date(Math.max(s.autoFromAt.getTime(), now.getTime() - AUTO_MAX_AGE_MS));
-  const stages = tickedStages(s, from);
-  if (!stages.length) return out;
-  const leads = await prisma.interestedLead.findMany({
-    // 0063: a lead whose industry a person chose (Manual Check) waits for that person's Send, never sent automatically.
-    where: { status: "new", deletedAt: null, sentVia: null, industryId: { in: autoIndustryIds }, industryConfirmedByEmail: null, addedByEmail: null, AND: [{ OR: stages }] },
-    orderBy: { analysedAt: "asc" },
-    take: AUTO_SCAN * 3,
-  });
-  // 0065: Manual Check leads where only the industry is unclear, while the default message is ON for them.
-  const unclearFrom = defaultOnSince(s, "whatsapp", "unclear");
-  if (unclearFrom) {
-    const unclear = await prisma.interestedLead.findMany({
-      where: { status: "needs_review", deletedAt: null, sentVia: null, whatsappConsent: true, industryConfirmed: false, industryConfirmedByEmail: null, addedByEmail: null, analysedAt: { gte: unclearFrom > from ? unclearFrom : from }, AND: [{ OR: stages }, { OR: [{ interested: true }, { stage: { not: null } }] }] },
-      orderBy: { analysedAt: "asc" },
-      take: AUTO_SCAN * 3,
-    });
-    leads.push(...unclear.filter((l) => waitsForDefault(l, s)));
-    leads.sort((a, b) => a.analysedAt!.getTime() - b.analysedAt!.getTime());
-  }
-  const claimed = new Set(
-    leads.length ? (await prisma.interestedLeadAuto.findMany({ where: { leadId: { in: leads.map((l) => l.id) } }, select: { leadId: true } })).map((r) => r.leadId) : [],
-  );
-  for (const lead of leads) {
-    if (out.length >= AUTO_SCAN) break;
-    if (!claimed.has(lead.id)) out.push({ lead, row: null });
-  }
+  if (out.length < AUTO_SCAN) for (const lead of await freshLeads(s, now, autoIndustryIds, AUTO_SCAN - out.length)) out.push({ lead, row: null });
   return out;
 }
 
@@ -436,7 +474,7 @@ async function countFrom(s: InterestedLeadSettings, now: Date): Promise<Date> {
  *              its approval is marked (Templates tab) and counts as no default message, without a pause
  *   quality    Meta's quality rating YELLOW or RED → pause; unreadable / unknown → wait (nothing sent, no pause)
  */
-export async function pauseCheck(s: InterestedLeadSettings, now: Date, autoIndustryIds: string[]): Promise<{ pause?: string; wait?: string }> {
+export async function pauseCheck(s: InterestedLeadSettings, now: Date, autoIndustryIds: string[]): Promise<{ pause?: string; wait?: string; code?: HoldCode; detail?: string }> {
   const since = await countFrom(s, now);
   const sends = await prisma.interestedLeadSend.findMany({
     where: { via: "auto", createdAt: { gte: since }, status: { not: "cancelled" } },
@@ -466,7 +504,7 @@ export async function pauseCheck(s: InterestedLeadSettings, now: Date, autoIndus
     for (const c of [...defaults, ...own]) {
       const check = await templateCheck(c.sourceTemplateId, !refreshed);
       refreshed = true;
-      if (!check.checked) return { wait: `Meta could not be asked whether the templates are still approved (${check.detail}): nothing sent, retried next tick` };
+      if (!check.checked) return { wait: `Meta could not be asked whether the templates are still approved (${check.detail}): nothing sent, retried next tick`, code: "templates_unchecked", detail: check.detail };
       if (!check.approved) {
         await prisma.followUpTemplateCopy.update({ where: { id: c.id }, data: { approvalStatus: "not_approved", approvalDetail: check.detail.slice(0, 300) || null, approvalCheckedAt: now } });
         if (c.kind === "company" || (missingOn && (await waDefault(s, c.language)).copy)) {
@@ -482,7 +520,7 @@ export async function pauseCheck(s: InterestedLeadSettings, now: Date, autoIndus
 
   const q = await qualityNow(now);
   if (q.rating && (QUALITY_PAUSE as readonly string[]).includes(q.rating)) return { pause: `WhatsApp quality rating is ${q.rating}` };
-  if (q.rating !== "GREEN") return { wait: `WhatsApp quality rating can't be read (${q.error ?? q.rating ?? "unknown"}): nothing sent until it reads GREEN` };
+  if (q.rating !== "GREEN") return { wait: `WhatsApp quality rating can't be read (${q.error ?? q.rating ?? "unknown"}): nothing sent until it reads GREEN`, code: "quality_unreadable", detail: q.error ?? `Meta says ${q.rating ?? "nothing"}` };
   return {};
 }
 

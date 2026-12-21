@@ -69,7 +69,10 @@
     "notAvailable": "not available",
     "signOut": "Sign out",
     "unread": "{count} unread",
-    "role": { "ADMIN": "ADMIN", "EDITOR": "EDITOR" }
+    "role": {
+      "ADMIN": "ADMIN",
+      "EDITOR": "EDITOR"
+    }
   },
   "toast": {
     "thing": {
@@ -622,6 +625,111 @@
           "whatsapp": "Test mode: number not in the allowlist",
           "email": "Test mode: address not in the allowlist"
         }
+      }
+    },
+    "hold": {
+      "short": "Held",
+      "timeline": {
+        "whatsapp": "Automatic WhatsApp is held",
+        "email": "Automatic email is held",
+        "late": "Result arrived after the first reading; read again"
+      },
+      "text": {
+        "quality_yellow": "Auto sending is held: Meta quality rating is YELLOW",
+        "quality_red": "Auto sending is held: Meta quality rating is RED",
+        "opt_out_rate": "Auto sending is held: too many customers opted out",
+        "failures": "Auto sending is held: the last messages all failed",
+        "template_lost": "Auto sending is held: a template is no longer approved in Meta",
+        "paused": "Auto sending is paused",
+        "quality_unreadable": "Auto sending is held: the Meta quality rating could not be read",
+        "templates_unchecked": "Auto sending is held: Meta could not be asked about the templates",
+        "gap": "Waiting for the gap between messages",
+        "hours": "Waiting for the sending hours",
+        "cap": "Today's limit is reached",
+        "no_industry": "No industry is switched ON",
+        "email_failures": "Auto Email turned itself OFF: the last emails all failed"
+      }
+    },
+    "why": {
+      "line": "Not sent because: {reason}",
+      "yet": "Not sent yet: {reason}",
+      "email": "Email",
+      "reason": {
+        "call_running": "The call is not finished yet",
+        "reading_off": "Auto was OFF, so calls were not read",
+        "before_reading": "The call ended before calls were being read",
+        "reading_soon": "The call is read about 2 minutes after it ends",
+        "late_waiting": "The result came late; the call is read again within a minute",
+        "late_missed": "The result came too late to be read again",
+        "missed": "The call was not read in time",
+        "do_not_call": "The call ended in Do not call",
+        "email_interested_only": "Automatic email only goes to Interested calls",
+        "reading": "The AI is still reading the call",
+        "ai_busy": "The AI could not be reached; it is tried again in 2 minutes",
+        "analysis_failed": "The AI could not read the call",
+        "not_interested": "The AI did not find clear interest on the call",
+        "no_consent": "No clear yes to WhatsApp on the call",
+        "no_consent_evidence": "The customer's yes was not found in the transcript",
+        "low_confidence": "The AI is not sure enough",
+        "stop_requested": "The customer asked not to be contacted",
+        "deleted": "A person deleted this lead",
+        "person_closed": "A person closed this lead",
+        "person_stopped": "A person closed this customer after the call",
+        "person_decides": "A person must check this one",
+        "person_industry": "A person chose the industry, so a person sends it",
+        "added_by_hand": "A person added this lead, so a person sends it",
+        "wrong_lead": "Marked as a wrong lead",
+        "scheduled": "A person scheduled it",
+        "followup_approved": "A person approved this call's own WhatsApp message",
+        "before_on": "The call was read before Auto was last turned ON",
+        "before_box": "The call was read before {stage} was ticked",
+        "too_old": "The call was read more than 24 hours ago",
+        "no_phone": "No valid WhatsApp number",
+        "field_not_allowed": "The industry is not in the list",
+        "no_industry": "No industry was matched",
+        "industry_conflict": "The call names a different industry than the contact",
+        "industry_unconfirmed": "The industry is unclear",
+        "opted_out": "The number is on an opt-out list",
+        "no_template": "No approved template for this industry and language",
+        "template_not_approved": "The template is not approved",
+        "template_variables": "The template can't be filled for this customer",
+        "header_template": "The template's header can't be sent automatically",
+        "listing_ambiguous": "More than one listing could fit",
+        "duplicate_template": "The customer already received this message",
+        "no_address": "No email address is saved",
+        "bad_address": "The email address is not valid",
+        "unsubscribed": "This address unsubscribed, bounced or complained",
+        "domain_not_allowed": "Email to this domain is not allowed",
+        "random_delay": "Waiting for the random delay",
+        "meta_retry": "Meta could not be asked about the template; it is tried again",
+        "queue_refused": "The WhatsApp queue refused the message",
+        "expired": "It waited too long",
+        "cancelled": "The waiting message was cancelled",
+        "stopped": "Sending was stopped before it went out",
+        "interrupted": "The send was interrupted",
+        "send_failed": "It was tried, but it failed",
+        "next_check": "Every check passed: it goes at the next check"
+      },
+      "fix": {
+        "nothing": "Nothing to change: this customer must not get an automatic message",
+        "wait": "Nothing to do: it goes on by itself",
+        "by_hand": "Check the call and send it by hand",
+        "turn_on": "Turn Auto ON; it counts for calls read from then on",
+        "server": "Set INTERESTED_LEADS_FULL_AUTO_ENABLED=true on the server",
+        "stage": "Tick {stage} in Settings → Full auto",
+        "industry": "Turn {industry} ON in Templates, or send this one by hand",
+        "any_industry": "Turn an industry ON in Templates",
+        "resume_green": "When the rating is GREEN again, an admin must press Resume in Settings → Full auto",
+        "resume": "Fix the cause, then an admin must press Resume in Settings → Full auto",
+        "meta": "Check the WhatsApp token and permissions. It goes on by itself when Meta answers",
+        "email_on": "Check the email settings, then turn Auto Email ON again",
+        "hours": "It goes when the sending hours open (change them in Settings)",
+        "cap": "It goes tomorrow, or raise the daily limit in Settings",
+        "test_mode": "Add it to the test list or turn test mode OFF in Settings; send this one by hand",
+        "choose_industry": "Choose the industry in Manual Check, then send it",
+        "template": "Add an approved template in Templates, or turn on the default message there",
+        "address": "Add a valid email address, then send it",
+        "domain": "Allow the domain in Settings, sending domains"
       }
     }
   },

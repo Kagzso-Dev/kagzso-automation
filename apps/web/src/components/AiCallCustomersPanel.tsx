@@ -2,6 +2,7 @@ import { FailureHelpBox } from "./FailureHelpBox";
 import { AutoSwitches } from "./followups/AutoSwitch";
 import { useCustomerReceived } from "../lib/earlierMessages";
 import { earlierNoteText, ReceivedBadge } from "./followups/EarlierMessages";
+import { NotSentLine } from "./followups/Hold";
 import { autoSkipText, reasonText, stageName, willSendText } from "./followups/leads";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -1316,6 +1317,15 @@ const EVENT_LABEL: Record<string, string> = {
   get auto_whatsapp_cancelled() {
     return t("stages.timeline.cancelled");
   },
+  get auto_whatsapp_held() {
+    return t("followups.hold.timeline.whatsapp");
+  },
+  get auto_email_held() {
+    return t("followups.hold.timeline.email");
+  },
+  get auto_late_result() {
+    return t("followups.hold.timeline.late");
+  },
 };
 
 function toLocalInput(d: Date): string {
@@ -1429,6 +1439,9 @@ function DetailBody({ id, onClose, onCallsAllowed }: { id: string; onClose: () =
     onSuccess: refresh,
   });
 
+  // "Not sent because: …" is about the last call that ended.
+  const lastCall = d.calls.find((l) => ["COMPLETED", "NO_ANSWER", "BUSY", "FAILED"].includes(l.status))?.id;
+
   const locked = c.doNotCall || !!c.deletedAt;
   const busy = stage.isPending;
 
@@ -1530,6 +1543,7 @@ function DetailBody({ id, onClose, onCallsAllowed }: { id: string; onClose: () =
                 {l.summary && <p className="mt-1 text-slate-550">{l.summary}</p>}
                 <CallInsightsLine insights={l.insights} />
                 {l.error && <p className="mt-1 text-crit">{l.error}</p>}
+                {l.id === lastCall && <NotSentLine callLogId={l.id} channels={["whatsapp", "email"]} className="mt-1.5" />}
                 <FailureHelpBox input={{ channel: "call", status: l.status, outcome: l.outcome, summary: l.summary, error: l.error }} language={language} />
                 {l.transcript && (
                   <details className="mt-1">

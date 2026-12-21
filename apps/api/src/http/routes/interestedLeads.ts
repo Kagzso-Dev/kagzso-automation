@@ -15,6 +15,7 @@
 //   POST /auto/pause, /auto/resume    ADMIN   Phase D: pause Full auto by hand (cancels its waiting messages) / resume it
 //   GET  /auto, /auto.csv                     Phase D: the Auto-sent review (?state=&from=&to=); number masked unless ADMIN
 //   POST /auto/:id/feedback                   Phase D: { feedback: good | wrong_lead | opted_out }
+//   GET  /why?callLogId= | leadId=             "Not sent because": the first check that keeps this call from an automatic message
 //   GET  /templates                   ADMIN   WhatsApp templates + Meta approval
 //   GET  /leads?tab=leads|needs_review|all|deleted&stage=   (deleted: ADMIN only; every other tab leaves deleted leads out)
 //   GET  /leads/:id/transcript        ADMIN   numbered transcript lines (to tick consent evidence)
@@ -48,6 +49,7 @@ import { SHADOW_DECISIONS, type ShadowDecision } from "../../domain/interestedLe
 import * as contacts from "../../domain/interestedLeads/contacts.js";
 import * as store from "../../domain/interestedLeads/store.js";
 import * as auto from "../../domain/interestedLeads/autoSend.js";
+import { whyNotSent } from "../../domain/interestedLeads/whyNotSent.js";
 import * as autoReview from "../../domain/interestedLeads/autoReview.js";
 import { sendFollowUp } from "../../domain/callFollowups/send.js";
 import { addStageCustomers, listStageCustomers } from "../../domain/interestedLeads/stageCustomers.js";
@@ -231,6 +233,19 @@ interestedLeadsRouter.post(
   admin,
   safe(async (req, res) => {
     res.json(await store.settingsView(await auto.resumeFullAuto(me(req))));
+  }),
+);
+
+// Read only: nothing is sent, saved or changed (whyNotSent.ts).
+interestedLeadsRouter.get(
+  "/why",
+  read,
+  viewer,
+  safe(async (req, res) => {
+    const callLogId = str(req.query.callLogId, 191);
+    const leadId = str(req.query.leadId, 191);
+    if (!callLogId && !leadId) throw badRequest("Give a callLogId or a leadId");
+    res.json(await whyNotSent({ callLogId, leadId }));
   }),
 );
 

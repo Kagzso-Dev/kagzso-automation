@@ -7,6 +7,7 @@
 
 import { logger } from "../../logger.js";
 import { prisma } from "../../prisma.js";
+import type { HoldCode } from "./holds.js";
 import { leadStage, stageLabel } from "./stages.js";
 
 export type AutoChannel = "whatsapp" | "email";
@@ -15,11 +16,14 @@ export const NOT_SENT: Record<AutoChannel, string> = { whatsapp: "auto_not_sent"
 const CODES = ["auto_off", "stage_off", "industry_off", "test_mode"] as const;
 export type SkipCode = (typeof CODES)[number];
 export interface AutoSkip {
-  code: SkipCode;
+  /** "held": nothing is off, but automatic sending waits (holds.ts); never saved as a "not sent" entry. */
+  code: SkipCode | "held";
   /** The industry whose switch is off (industry_off only). */
   industry: string | null;
   /** The call stage whose box is off (stage_off only, 0067). */
   stage?: string;
+  /** What it waits for (held only). */
+  hold?: HoldCode;
 }
 export const AUTO_OFF: AutoSkip = { code: "auto_off", industry: null };
 export const TEST_MODE: AutoSkip = { code: "test_mode", industry: null };

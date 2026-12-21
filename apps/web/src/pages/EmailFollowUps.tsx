@@ -10,6 +10,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import "../components/followups/followups.css";
 import { EmailAutoSwitch } from "../components/followups/AutoSwitch";
+import { HoldNote } from "../components/followups/Hold";
 import { EmailTab } from "../components/followups/EmailTab";
 import { EmailTemplatesTab } from "../components/followups/EmailTemplatesTab";
 import { ALL, language as languageInfo } from "../components/followups/leads";
@@ -83,6 +84,7 @@ function FollowUps({ config: c, email, lang }: { config: InterestedLeadsConfig; 
         </div>
       </header>
 
+      <HoldNote hold={email.hold} />
       {email.reading ? null : (
         <div role="note" className="mb-5 flex items-start gap-3 rounded-lg border border-line bg-surface-muted px-4 py-2.5 text-[13px] leading-relaxed text-slate-600">
           <Info size={16} className="mt-0.5 shrink-0" aria-hidden="true" />

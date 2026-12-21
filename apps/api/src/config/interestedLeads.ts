@@ -165,6 +165,12 @@ export const SCAN_SETTLE_MS = 2 * 60_000;
  */
 export const STAGE_SCAN_BACK_MS = 2 * 3_600_000;
 export const STAGE_SCAN_MAX = 1000;
+/**
+ * An Interested call is read once, SCAN_SETTLE_MS after it ended. One whose result came later is looked for this often,
+ * among the calls of the last LATE_SCAN_BACK_MS that ended after automatic sending was last turned ON.
+ */
+export const LATE_SCAN_EVERY_MS = 60_000;
+export const LATE_SCAN_BACK_MS = 2 * 3_600_000;
 /** "Add to follow-ups" takes at most this many customers at a time. */
 export const ADD_LEADS_MAX = 200;
 /** Calls read per tick, and leads analysed per tick (each analysis is one AI request). */

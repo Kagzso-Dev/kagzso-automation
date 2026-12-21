@@ -5,7 +5,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 import type { Received } from "./earlierMessages";
-import type { AutoSkip, Lead, SendingHours } from "./interestedLeads";
+import type { AutoSkip, Hold, Lead, SendingHours } from "./interestedLeads";
 
 export const EMAIL_FOLLOWUPS_API = "/api/email-followups";
 export const EMAIL_FOLLOWUPS_KEY = ["email-followups"] as const;
@@ -56,6 +56,8 @@ export interface EmailConfig {
   /** AI calls are being read (else no new follow-up appears). */
   reading: boolean;
   sendingHours: SendingHours;
+  /** What holds automatic email now, or why it turned itself OFF. Absent on an older API. */
+  hold?: Hold | null;
 }
 
 /** GET /leads/:id/preview. `blocks` stop everybody; `warnings` only keep it from being sent automatically. */
@@ -93,7 +95,7 @@ export interface EmailTemplates {
 /** A person may send or schedule from these. */
 export const EMAIL_OPEN: readonly EmailStatus[] = ["new", "manual_check", "failed"];
 
-export const useEmailConfig = () => useQuery({ queryKey: [...EMAIL_FOLLOWUPS_KEY, "config"], queryFn: () => api<EmailConfig>(`${EMAIL_FOLLOWUPS_API}/config`), retry: false });
+export const useEmailConfig = () => useQuery({ queryKey: [...EMAIL_FOLLOWUPS_KEY, "config"], queryFn: () => api<EmailConfig>(`${EMAIL_FOLLOWUPS_API}/config`), retry: false, refetchInterval: 60_000 });
 
 export const useEmailTemplates = (language: string, enabled = true) =>
   useQuery({

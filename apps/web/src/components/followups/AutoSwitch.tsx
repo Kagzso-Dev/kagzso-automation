@@ -12,10 +12,11 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { t } from "../../i18n";
 import { api } from "../../lib/api";
 import { EMAIL_FOLLOWUPS_API, useEmailConfig, type EmailConfig } from "../../lib/emailFollowups";
-import { INTERESTED_LEADS_API, INTERESTED_LEADS_KEY, MODE_LABEL, useInterestedLeadsConfig, type InterestedLeadsConfig, type SendingHours, type Settings } from "../../lib/interestedLeads";
+import { INTERESTED_LEADS_API, INTERESTED_LEADS_KEY, MODE_LABEL, useInterestedLeadsConfig, type Hold, type InterestedLeadsConfig, type SendingHours, type Settings } from "../../lib/interestedLeads";
 import { Switch as Toggle } from "../Switch";
 import { useToast } from "../toast";
 import { ErrorNote, Modal, Spinner } from "../ui";
+import { holdLine } from "./Hold";
 import { useRefreshFollowUps, type Channel } from "./industry";
 
 interface SwitchProps {
@@ -28,6 +29,8 @@ interface SwitchProps {
   testMode: boolean;
   /** WhatsApp only: ON, but paused (its banner says why). */
   paused?: boolean;
+  /** What holds it now (the gap between two messages is not worth saying here). */
+  hold?: Hold | null;
   /** On the Voicecall Contact page: a coloured switch with its state and test mode beside it. */
   inline?: boolean;
   onTurnOn: () => void;
@@ -36,7 +39,8 @@ interface SwitchProps {
 
 const COLOR = { whatsapp: "green", email: "red" } as const;
 
-function Switch({ channel, on, canEdit, blocked, pending, testMode, paused, inline, onTurnOn, onTurnOff }: SwitchProps) {
+function Switch({ channel, on, canEdit, blocked, pending, testMode, paused, hold, inline, onTurnOn, onTurnOff }: SwitchProps) {
+  const held = hold && hold.code !== "gap" ? holdLine(hold) : null;
   const why = !canEdit ? t("followups.auto.adminHint") : !on ? blocked : undefined;
   if (inline)
     return (
@@ -48,6 +52,11 @@ function Switch({ channel, on, canEdit, blocked, pending, testMode, paused, inli
             {on && paused ? <span className="font-medium text-warn"> · {t("followups.auto.paused")}</span> : null}
           </span>
           <span className="block text-xs text-slate-550">{testMode ? t("followups.auto.testModeOn") : t("followups.auto.testModeOff")}</span>
+          {held ? (
+            <span className="block max-w-[260px] whitespace-normal break-words text-xs text-warn" data-testid={`auto-held-${channel}`}>
+              {held}
+            </span>
+          ) : null}
         </span>
       </span>
     );
@@ -56,6 +65,11 @@ function Switch({ channel, on, canEdit, blocked, pending, testMode, paused, inli
       <Zap size={15} aria-hidden="true" />
       <span className="whitespace-nowrap font-medium">
         {t(`followups.auto.${channel}`)}: <strong>{on ? t("followups.auto.on") : t("followups.auto.off")}</strong>
+        {held ? (
+          <span className="text-warn" title={held} data-testid={`auto-held-${channel}`}>
+            {" "}· {t("followups.hold.short")}
+          </span>
+        ) : null}
       </span>
       <button type="button" className="fu-btn fu-btn-sm" title={why} disabled={!!why || pending} onClick={on ? onTurnOff : onTurnOn}>
         {on ? t("followups.auto.turnOff") : t("followups.auto.turnOn")}
@@ -159,6 +173,7 @@ export function WhatsAppAutoSwitch({ config: c, inline }: { config: InterestedLe
         pending={save.isPending}
         testMode={c.testMode ?? true}
         paused={c.paused}
+        hold={c.hold}
         inline={inline}
         onTurnOn={() => setAsking(true)}
         onTurnOff={() => save.mutate(false, { onError: (err) => toast.fromError(err) })}
@@ -199,7 +214,7 @@ export function EmailAutoSwitch({ config: c, inline }: { config: EmailConfig; in
   );
   return (
     <>
-      <Switch channel="email" on={c.autoEnabled} canEdit={c.canEdit} pending={save.isPending} testMode={c.testMode} inline={inline} onTurnOn={() => setAsking(true)} onTurnOff={() => save.mutate(false, { onError: (err) => toast.fromError(err) })} />
+      <Switch channel="email" on={c.autoEnabled} canEdit={c.canEdit} pending={save.isPending} testMode={c.testMode} hold={c.hold} inline={inline} onTurnOn={() => setAsking(true)} onTurnOff={() => save.mutate(false, { onError: (err) => toast.fromError(err) })} />
       {asking ? (
         <TurnOnModal
           channel="email"
