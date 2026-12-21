@@ -221,7 +221,7 @@ export function AiCallCustomersPanel({ config }: { config: AiCallsConfig }) {
         ]}
         primaryAction={{ label: "Add contact", icon: Plus, onClick: () => setEditing("new") }}
       />
-      <SectionHardStopStatus section="CALLS" language={language} />
+      <SectionHardStopStatus section="CALLS" language={language} aside={<AutoSwitches />} />
       <SendScheduleCard channel={`calls-${language}`} />
       {/* This language's customers only (GET /api/contacts/stats?channel=calls-<language>). */}
       <ContactStatsBar channel={`calls-${language}`} listKey="ai-call-customers" />
@@ -1578,7 +1578,6 @@ function DetailBody({ id, onClose, onCallsAllowed }: { id: string; onClose: () =
             <button className="btn-ghost py-1.5" disabled={addFollowup.isPending || (fuChannel === "CALL" && !fuWhen)} onClick={() => addFollowup.mutate()}>
               Add follow-up
             </button>
-            <AutoSwitches />
             <span className="basis-full text-xs text-slate-550">{t("followups.auto.addFollowUpNote")}</span>
           </div>
         )}

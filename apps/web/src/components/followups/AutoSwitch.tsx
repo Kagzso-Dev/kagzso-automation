@@ -3,8 +3,8 @@
 // that is not finished (a warning, no longer a block). OFF needs no question: new follow-ups wait for a person.
 //   WhatsApp   ON = the mode Full auto, OFF = Review first (PUT /api/interested-leads/mode)
 //   Email      PUT /api/email-followups/auto
-// AutoSwitches shows the same two settings as switches inside the Call detail (AI Call Customers): not a setting of that
-// customer, but the channel's one for everybody.
+// AutoSwitches shows the same two settings as switches on the Voicecall Contact page of every call language: one setting
+// per channel, for all languages (its tooltip says so).
 
 import { TriangleAlert, Zap } from "lucide-react";
 import { useState, type ReactNode } from "react";
@@ -12,7 +12,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { t } from "../../i18n";
 import { api } from "../../lib/api";
 import { EMAIL_FOLLOWUPS_API, useEmailConfig, type EmailConfig } from "../../lib/emailFollowups";
-import { INTERESTED_LEADS_API, INTERESTED_LEADS_KEY, useInterestedLeadsConfig, type InterestedLeadsConfig, type SendingHours, type Settings } from "../../lib/interestedLeads";
+import { INTERESTED_LEADS_API, INTERESTED_LEADS_KEY, MODE_LABEL, useInterestedLeadsConfig, type InterestedLeadsConfig, type SendingHours, type Settings } from "../../lib/interestedLeads";
 import { Switch as Toggle } from "../Switch";
 import { useToast } from "../toast";
 import { ErrorNote, Modal, Spinner } from "../ui";
@@ -28,7 +28,7 @@ interface SwitchProps {
   testMode: boolean;
   /** WhatsApp only: ON, but paused (its banner says why). */
   paused?: boolean;
-  /** Inside the Call detail: a coloured switch with its state and test mode beside it. */
+  /** On the Voicecall Contact page: a coloured switch with its state and test mode beside it. */
   inline?: boolean;
   onTurnOn: () => void;
   onTurnOff: () => void;
@@ -40,7 +40,7 @@ function Switch({ channel, on, canEdit, blocked, pending, testMode, paused, inli
   const why = !canEdit ? t("followups.auto.adminHint") : !on ? blocked : undefined;
   if (inline)
     return (
-      <span className="inline-flex items-center gap-2" title={why} data-testid={`auto-${channel}`}>
+      <span className="inline-flex items-center gap-2" title={[why, t("followups.auto.allLanguages")].filter(Boolean).join(". ")} data-testid={`auto-${channel}`}>
         <Toggle on={on} label={t(`followups.auto.${channel}`)} color={COLOR[channel]} disabled={!!why || pending} onChange={on ? onTurnOff : onTurnOn} />
         <span className="leading-tight">
           <span className="block whitespace-nowrap text-ink">
@@ -67,6 +67,8 @@ function Switch({ channel, on, canEdit, blocked, pending, testMode, paused, inli
 interface Facts {
   /** A warning shown first; the button then says "Turn ON anyway". */
   warning?: string;
+  /** What turning it OFF later does, when that isn't the mode it has now. */
+  offLater?: string;
   testMode: boolean;
   testCount: number;
   industries: number;
@@ -90,6 +92,7 @@ function TurnOnModal({ channel, facts: f, pending, error, onConfirm, onClose }: 
             <ul className="list-disc space-y-1 pl-5 text-ink">
               {f.industries ? <li>{t("followups.auto.industries", { count: f.industries })}</li> : null}
               <li>{t("followups.auto.limits", { cap: f.cap, start: f.hours.startTime, end: f.hours.endTime, zone: f.hours.timezone })}</li>
+              {f.offLater ? <li>{f.offLater}</li> : null}
             </ul>
             <label className="flex items-start gap-2 font-medium text-ink">
               <input type="checkbox" className="mt-0.5" checked={sure} onChange={(e) => setSure(e.target.checked)} />
@@ -166,6 +169,7 @@ export function WhatsAppAutoSwitch({ config: c, inline }: { config: InterestedLe
           facts={
             s && {
               warning: unfinished ? t("followups.auto.shadow", { days: s.shadow.days, needDays: s.shadow.needDays, decisions: s.shadow.decisions, needDecisions: s.shadow.needDecisions }) : undefined,
+              offLater: inline && (c.mode === "off" || c.mode === "shadow") ? t("followups.auto.offLater", { from: MODE_LABEL[c.mode], to: MODE_LABEL.review_first }) : undefined,
               testMode: s.testMode ?? true,
               testCount: s.testAllowlist?.length ?? 0,
               industries: c.autoIndustries ?? 0,
@@ -213,7 +217,7 @@ export function EmailAutoSwitch({ config: c, inline }: { config: EmailConfig; in
   );
 }
 
-/** Both channels side by side, for the Call detail. A channel whose settings can't be read here is left out. */
+/** Both channels side by side, for the Voicecall Contact page. A channel whose settings can't be read here is left out. */
 export function AutoSwitches() {
   const whatsapp = useInterestedLeadsConfig().data;
   const email = useEmailConfig().data;
@@ -222,7 +226,6 @@ export function AutoSwitches() {
     <div className="flex flex-wrap items-center gap-x-5 gap-y-2" role="group" aria-label={t("followups.auto.group")}>
       {whatsapp?.effectiveMode ? <WhatsAppAutoSwitch config={whatsapp} inline /> : null}
       {email?.sendingHours ? <EmailAutoSwitch config={email} inline /> : null}
-      <span className="text-xs text-slate-550">{t("followups.auto.everyone")}</span>
     </div>
   );
 }

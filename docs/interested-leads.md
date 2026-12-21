@@ -928,11 +928,16 @@ every language, both **OFF** at first. The code: `callFollowups/defaults.ts`.
 
 Apply migration 0065 **before** restarting the API and the worker (`down.sql` beside it removes it again).
 
-### The same switches in the Call detail
+### The same switches on the Voicecall Contact page
 
-AI Call Customers → a customer → **Auto WhatsApp** (light green) and **Auto Email** (light red), next to "Add follow-up".
-They are the channel's own settings from the follow-ups pages, for every customer and language, not a setting of that
-customer. Turning one ON asks first and warns about the test mode; admins only.
+Voicecall Contact (every call language's page) → **Auto WhatsApp** (light green when ON) and **Auto Email** (light red
+when ON), on the right of the "Stopped: …" banner, or alone in that place when there is no banner. They are the channel's
+own settings from the follow-ups pages, for every customer and all call languages (the tooltip says so). Each shows ON or
+OFF and the test mode. Turning one ON asks first and warns about the test mode; OFF needs no question. Admins change them,
+editors only see them. They are no longer in the Call detail.
+
+Auto WhatsApp OFF always means Review first. When it is turned ON from Off or Shadow, the question says that turning it
+OFF later does not go back to that mode.
 
 - **Automatic email also needs the customer's "yes" on the call.** Today that is the WhatsApp "yes" (the agent asks to
   send the details on WhatsApp). Without it the email is in Manual Check; a person can still send it.

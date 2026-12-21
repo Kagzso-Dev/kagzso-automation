@@ -138,13 +138,13 @@ export function HardStopTargetStatus({ scope, targetId, compact = false }: { sco
 }
 
 /** "Stopping... (N in progress)" until the last in-progress item ends, then "Stopped" with the summary. */
-export function HardStopStatus({ stop, compact = false }: { stop: HardStopView; compact?: boolean }) {
+export function HardStopStatus({ stop, compact = false, bare = false }: { stop: HardStopView; compact?: boolean; /** All of it, without its own box. */ bare?: boolean }) {
   const paused = [
     ...stop.paused.campaigns.map((c) => `campaign "${c.name}"`),
     ...stop.paused.triggers.map((t) => `trigger "${t.name}"`),
   ];
   return (
-    <div className={`text-xs ${compact ? "" : "rounded-lg border border-line bg-surface-sunken px-3 py-2"}`} role="status">
+    <div className={`text-xs ${compact || bare ? "" : "rounded-lg border border-line bg-surface-sunken px-3 py-2"}`} role="status">
       <div className={stop.status === "STOPPING" ? "font-medium text-warn" : "font-medium text-ink"}>{hardStopStatusText(stop)}</div>
       {!compact && <div className="mt-0.5 text-slate-550">{stop.reason}</div>}
       {!compact && stop.finishedAt && <div className="text-slate-550">Finished {formatDateTime(stop.finishedAt)}</div>}
@@ -230,9 +230,13 @@ export function SectionHardStopButton({ section, language = DEFAULT_AI_CALL_LANG
   );
 }
 
-/** That section's latest stop ("Stopping... / Stopped" and the CSV downloads), as a full-width block under the header. */
-export function SectionHardStopStatus({ section, language = DEFAULT_AI_CALL_LANGUAGE }: { section: HardStopSection; language?: AiCallLanguage }) {
+/**
+ * That section's latest stop ("Stopping... / Stopped" and the CSV downloads), as a full-width block under the header.
+ * `aside` (Voicecall Contact) is a control on the right of that block; it stays there, alone, when there is no stop.
+ */
+export function SectionHardStopStatus({ section, language = DEFAULT_AI_CALL_LANGUAGE, aside }: { section: HardStopSection; language?: AiCallLanguage; aside?: ReactNode }) {
   const enabled = useHardStopEnabled();
+  if (aside) return <SectionHardStopWithAside section={section} language={language} enabled={enabled} aside={aside} />;
   if (!enabled) return null;
   return <SectionHardStopLatest section={section} language={language} />;
 }
@@ -244,6 +248,22 @@ function SectionHardStopLatest({ section, language }: { section: HardStopSection
   return (
     <div className="mb-4">
       <HardStopStatus stop={stop} />
+    </div>
+  );
+}
+
+/** One tree with and without a stop, so a stop that arrives never resets the control (its open question). */
+function SectionHardStopWithAside({ section, language, enabled, aside }: { section: HardStopSection; language: AiCallLanguage; enabled: boolean; aside: ReactNode }) {
+  const latest = useLatestSectionStop(section, section === "CALLS" ? language : null, enabled);
+  const stop = enabled ? latest.data?.stop : null;
+  return (
+    <div className={`flex flex-wrap items-center justify-end gap-x-6 gap-y-3 ${stop ? "mb-4 rounded-lg border border-line bg-surface-sunken px-3 py-2" : ""}`}>
+      {stop ? (
+        <div className="min-w-0 grow basis-72">
+          <HardStopStatus stop={stop} bare />
+        </div>
+      ) : null}
+      <div className={`text-sm max-sm:w-full ${stop ? "" : "mb-4 empty:hidden"}`}>{aside}</div>
     </div>
   );
 }

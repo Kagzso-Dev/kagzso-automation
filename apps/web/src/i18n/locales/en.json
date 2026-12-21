@@ -608,7 +608,8 @@
       "paused": "Paused",
       "testModeOn": "Test mode ON: only test contacts",
       "testModeOff": "Test mode OFF: real customers",
-      "everyone": "Applies to all customers",
+      "allLanguages": "Applies to all call languages",
+      "offLater": "The mode is {from} now. If you turn this OFF later, it goes to {to}, not back to {from}.",
       "group": "Automatic messages",
       "addFollowUpNote": "“Add follow-up” only: it is not sent until approved in Send Queue → AI Call follow-ups.",
       "skip": {
