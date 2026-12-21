@@ -85,7 +85,7 @@ async function duplicateError(phone: string, language: AiCallLanguage): Promise<
     const details: ArchivedDuplicateDetails = { code: "ARCHIVED_DUPLICATE", customerId: same.id, language };
     return new CustomerError(
       409,
-      `This number is in the ${AI_CALL_LANGUAGE_NAMES[language]} Restore list (pick "Restore" in the stage filter to bring it back)`,
+      `This number is in the ${AI_CALL_LANGUAGE_NAMES[language]} Call completed list (pick "Call completed" in the stage filter to bring it back)`,
       details,
     );
   }
@@ -486,7 +486,7 @@ export async function importCustomers(
     const saved = existing.get(v.data.phone);
     if (saved?.archivedAt) {
       summary.alreadyArchived++;
-      if (summary.problems.length < 200) summary.problems.push({ row: v.row, errors: ["Already in Restore (not re-added)"] });
+      if (summary.problems.length < 200) summary.problems.push({ row: v.row, errors: ["Already in Call completed (not re-added)"] });
       continue;
     }
     if (saved) {

@@ -1330,10 +1330,10 @@ function SendScheduleBody({ channel }: { channel: SendScheduleChannel }) {
             </label>
             <p className="mt-1 text-xs text-slate-550">
               {isCalls
-                ? "Off: nobody leaves the list. On: a customer whose call ends Interested or Not interested moves to “Restore”. Not answered, busy, call back later and failed stay, so the next run retries them."
+                ? "Off: nobody leaves the list. On: a customer whose call ends Interested or Not interested moves to “Call completed”. Not answered, busy, call back later and failed stay, so the next run retries them."
                 : `Off: nobody leaves the list. On: a contact whose ${words.unit} was sent successfully moves to “Restore”. A failed or bounced send stays in the list.`}{" "}
-              {words.who[0]!.toUpperCase() + words.who.slice(1)} in Restore are never sent the same {isCalls ? "flow" : "template"} again, and you can restore them from the
-              “Restore” filter.
+              {words.who[0]!.toUpperCase() + words.who.slice(1)} in {isCalls ? "Call completed" : "Restore"} are never sent the same {isCalls ? "flow" : "template"} again, and you can restore them from the
+              “{isCalls ? "Call completed" : "Restore"}” filter.
             </p>
           </div>
 

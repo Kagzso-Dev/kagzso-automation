@@ -12,14 +12,18 @@ export interface SavedRowNote {
   saved?: true;
 }
 
-const ARCHIVED = "Contact in Restore: not added again (bring it back from the Restore filter)";
+/** The filter's name on the page: "Call completed" on Voicecall, "Restore" on Email and WhatsApp. */
+const archivedNote = (kind: CheckKind) => {
+  const list = kind === "voicecall" ? "Call completed" : "Restore";
+  return `Contact in ${list}: not added again (bring it back from the ${list} filter)`;
+};
 const DOMAIN = { not_approved: "Email domain is not on the approved list", blocked: "Email domain is blocked", invalid: "Not a usable email address" } as const;
 
 /** By key: the phone (WhatsApp digits; Voicecall +E.164), the email or the LinkedIn profile link. Keys with nothing to say are left out. */
 export async function savedRowNotes(kind: CheckKind, keys: string[], language: AiCallLanguage): Promise<Record<string, SavedRowNote>> {
   const out: Record<string, SavedRowNote> = {};
   if (!keys.length) return out;
-  const add = (key: string, archived: boolean) => (out[key] = archived ? { saved: true, skip: ARCHIVED } : { saved: true });
+  const add = (key: string, archived: boolean) => (out[key] = archived ? { saved: true, skip: archivedNote(kind) } : { saved: true });
   if (kind === "whatsapp") {
     for (const c of await prisma.whatsAppContact.findMany({ where: { phone: { in: keys } }, select: { phone: true, archivedAt: true } })) add(c.phone, !!c.archivedAt);
   } else if (kind === "email") {

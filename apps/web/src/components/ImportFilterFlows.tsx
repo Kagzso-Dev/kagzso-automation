@@ -502,7 +502,7 @@ export function VoicecallImportFilter({
           }}
           extra={[
             { label: "Do not call", value: done.doNotCall, tone: done.doNotCall ? "warn" : "neutral" },
-            ...(done.alreadyArchived ? [{ label: "Already in Restore", value: done.alreadyArchived, tone: "warn" as const }] : []),
+            ...(done.alreadyArchived ? [{ label: "Already in Call completed", value: done.alreadyArchived, tone: "warn" as const }] : []),
             { label: "Excluded (already used)", value: done.excluded },
             { label: "Filtered out", value: done.filteredOut },
           ]}

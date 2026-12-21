@@ -134,7 +134,7 @@ export function ContactStatsBar({ channel, listKey }: { channel: ContactStatsCha
       <StatCard
         label="Total contacts"
         value={s.total.toLocaleString()}
-        sub={s.archived ? `${s.archived.toLocaleString()} in Restore` : undefined}
+        sub={s.archived ? `${s.archived.toLocaleString()} in ${channel === "email" || channel === "whatsapp" ? "Restore" : "Call completed"}` : undefined}
       />
       <StatCard
         label="Pending for this template"
