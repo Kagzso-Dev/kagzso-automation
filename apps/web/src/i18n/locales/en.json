@@ -571,7 +571,7 @@
         "missing": "While Auto is ON, customers whose industry is clear and has its auto switch on, but has no approved template, get the default message without a click.",
         "unclear": "While Auto is ON, customers whose industry is unclear get the default message without a click, instead of waiting in Manual Check."
       },
-      "rules": "Only interested customers who agreed, from calls read from now on. Opt-outs, sending hours and the daily limit still apply. This covers all languages.",
+      "rules": "Only customers who agreed, from calls read from now on. Opt-outs, sending hours and the daily limit still apply. This covers all languages.",
       "testOn": "Test mode is ON: only test contacts get it until you turn test mode off.",
       "notReady": "No approved default message is set for {language} yet: those customers still wait in Manual Check.",
       "used": {
@@ -763,5 +763,98 @@
     "exportFailed": "Export failed",
     "exportFailedBody": "The contacts could not be exported. Try again.",
     "copied": "Name, gender, phone, industry, follow-up detail, email and WhatsApp opt-in are copied. These customers are not changed, and no call history, follow-ups or recordings are copied."
+  },
+  "stages": {
+    "label": "Call stage",
+    "all": "All call stages",
+    "name": {
+      "NOT_CALLED": "Not called",
+      "QUEUED": "Queued",
+      "CALLING": "Calling",
+      "NO_ANSWER": "No answer",
+      "FAILED": "Failed",
+      "INTERESTED": "Interested",
+      "NOT_INTERESTED": "Not interested",
+      "FOLLOW_UP_NEEDED": "Follow-up needed",
+      "CALLBACK_REQUESTED": "Callback requested",
+      "DO_NOT_CALL": "Do not call",
+      "APPROVED": "Approved",
+      "REJECTED": "Rejected",
+      "ARCHIVED": "Call completed"
+    },
+    "autoOff": "Auto for {stage} is OFF",
+    "willSend": "Will send at {when}",
+    "cancel": "Cancel sending",
+    "cancelDone": "The automatic message is cancelled. It stays here for you to send.",
+    "cancelledBy": "Cancelled by {name}",
+    "stoppedBy": "Stopped with “Stop all now” by {name}",
+    "closedBy": "Not sent: {stage} was set by {name}",
+    "setBy": "{stage} was set by {name}",
+    "addedBy": "Added by {name}: never sent automatically",
+    "testNote": "Test mode is ON: only the numbers on the test allowlist get a message, also when a person sends it.",
+    "pickWarning": "Tick a line only if the customer clearly agrees to WhatsApp.",
+    "reason": {
+      "nobody_spoke": "No consent: nobody spoke on this call",
+      "hung_up": "Never sent: the customer hung up without speaking",
+      "wrong_person": "Never sent: someone else answered (wrong person)",
+      "stop_heard": "The AI heard a request not to be contacted on this call. It is never sent: use Add to opt-out if the customer said so.",
+      "test_mode": "Test mode is ON: this number is not on the test allowlist",
+      "calling": "A call is queued or running: wait for its result",
+      "no_call": "No finished call yet",
+      "no_result": "The call has no result yet",
+      "in_followups": "Already in the follow-ups",
+      "deleted": "This call's follow-up was deleted: restore it on the Deleted tab",
+      "do_not_contact": "On a do-not-contact or opt-out list"
+    },
+    "auto": {
+      "title": "Which call stages get automatic WhatsApp",
+      "hint": "Only calls read after you tick a box are sent, and only when the customer clearly agreed to WhatsApp on that call. No box overrides consent, opt-outs, test mode, sending hours or the daily cap.",
+      "interested": "Also covers calls the AI insights rate as interested, even when the stage is Follow-up needed or Callback requested.",
+      "followUp": "A mixed group. Customers who hung up without speaking and wrong persons are never sent. A call without a result waits for it.",
+      "nobody": "Never sent: nobody spoke on the call, so there is no consent.",
+      "notResult": "Not a call result",
+      "doNotCall": "Do not call is never sent and has no box.",
+      "since": "On since {when}",
+      "askTitle": "Turn on automatic WhatsApp for {stage}?",
+      "who": "Customers whose call ends in {stage} from now on can get a WhatsApp message without a click. Older calls are never sent.",
+      "few": "Most customers of this stage were never asked about WhatsApp on the call, so few messages will be sent.",
+      "none": "Nobody speaks on these calls, so no customer was asked about WhatsApp: no message will be sent.",
+      "testOff": "Test mode is OFF: real customers will get these messages.",
+      "testOn": "Test mode is ON: only the numbers on the allowlist get them.",
+      "turnOn": "Turn ON"
+    },
+    "delay": {
+      "title": "Random delay",
+      "on": "Wait a random time before each automatic message",
+      "min": "Shortest wait (seconds)",
+      "max": "Longest wait (seconds)",
+      "hint": "From 0 to {max} seconds. It is added to the gap between messages and never goes past the sending hours or the daily cap. Your own sends go at once.",
+      "wrong": "Use whole seconds from 0 to {max}, the shortest first.",
+      "save": "Save delay"
+    },
+    "customers": {
+      "title": "Voicecall customers: {stage}",
+      "body": "Customers whose stage is {stage} now. Add one to the follow-ups: the AI reads the last call, then a person can send. It is never sent automatically.",
+      "lastCall": "Last call",
+      "canAdd": "Can be added",
+      "add": "Add to follow-ups",
+      "addSelected": "Add selected ({value})",
+      "select": "Select {name}",
+      "selectPage": "Select all on this page",
+      "askTitle_one": "Add {count} customer to the follow-ups?",
+      "askTitle_other": "Add {count} customers to the follow-ups?",
+      "askBody_one": "The AI reads each call: {count} AI request. Nothing is sent.",
+      "askBody_other": "The AI reads each call: {count} AI requests. Nothing is sent.",
+      "askRefused": "{value} of them can't be added.",
+      "added_one": "{count} customer added. The AI reads the call in the next minutes.",
+      "added_other": "{count} customers added. The AI reads the calls in the next minutes.",
+      "cantAdd": "None of them can be added",
+      "empty": "No customer has this stage now."
+    },
+    "timeline": {
+      "line": "Auto WhatsApp: {stage}",
+      "waiting": "Automatic WhatsApp is waiting",
+      "cancelled": "Automatic WhatsApp cancelled"
+    }
   }
 }

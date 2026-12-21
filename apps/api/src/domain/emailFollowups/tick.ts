@@ -125,7 +125,7 @@ async function autoEmails(now: Date): Promise<{ sent: number; held: string | nul
   const leads = await prisma.interestedLead.findMany({
     // Only an industry the customer said clearly (the AI's verdict), or an unclear one for the default message; one a
     // person chose waits for that person's Send.
-    where: { id: { in: rows.map((r) => r.leadId) }, deletedAt: null, interested: true, industryConfirmed: { not: null }, industryConfirmedByEmail: null, analysedAt: { gte: from } },
+    where: { id: { in: rows.map((r) => r.leadId) }, deletedAt: null, interested: true, stage: null, industryConfirmed: { not: null }, industryConfirmedByEmail: null, analysedAt: { gte: from } },
   });
   const mayGo = (l: InterestedLead) => (l.industryConfirmed ? !!l.industryId && industries.includes(l.industryId) : defaultOff(s, "email", "unclear", l) === null);
   const byId = new Map(leads.filter(mayGo).map((l) => [l.id, l]));

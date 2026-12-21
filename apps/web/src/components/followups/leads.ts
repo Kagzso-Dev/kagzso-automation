@@ -1,5 +1,6 @@
 // WhatsApp follow-ups: the pure rules the page uses (languages, tabs, filters, today's numbers, Meta's error codes, dates).
 
+import { AI_CALL_STAGE_LABELS, type AiCallStage } from "@dispatch/shared";
 import { labels, t as text } from "../../i18n";
 import { formatShortDate, formatTime, joinDayTime, relativeDay } from "../../i18n/format";
 import { MODE_LABEL, STATUS_LABEL, type AutoSkip, type InterestedLeadsConfig, type Lead } from "../../lib/interestedLeads";
@@ -57,9 +58,40 @@ export function followUpStatus(l: Pick<Lead, "status" | "sentBy" | "manualCheck"
 
 /** "Restaurant auto-send is OFF": the switch that kept automatic sending from this call, in the reader's language. */
 export function autoSkipText(channel: "whatsapp" | "email", s: AutoSkip): string {
+  if (s.code === "stage_off") return text("stages.autoOff", { stage: stageName(s.stage ?? "") });
   if (s.code === "industry_off") return text("followups.auto.skip.industry_off", { name: s.industry ?? text("followups.industry.label") });
   return text(`followups.auto.skip.${s.code}.${channel}`);
 }
+
+/* ------------------------------------------------------------------ call stages (0067) */
+
+/** The Voicecall page's "Call completed" list. */
+export const ARCHIVED = "ARCHIVED";
+export type StageFilter = AiCallStage | typeof ARCHIVED;
+const STAGE_NAME: Record<StageFilter, string> = labels("stages.name", [...(Object.keys(AI_CALL_STAGE_LABELS) as AiCallStage[]), ARCHIVED]);
+/** Most used first. */
+export const STAGE_FILTERS: StageFilter[] = ["INTERESTED", "FOLLOW_UP_NEEDED", "CALLBACK_REQUESTED", "NOT_INTERESTED", "NO_ANSWER", "FAILED", "DO_NOT_CALL", "NOT_CALLED", "QUEUED", "CALLING", "APPROVED", "REJECTED", ARCHIVED];
+export const stageName = (stage: string): string => STAGE_NAME[stage as StageFilter] ?? stage;
+
+/** The API's own English reasons, said in the reader's language. Anything else (a template's, Meta's) stays as it is. */
+const REASONS: Record<string, "nobody_spoke" | "hung_up" | "wrong_person"> = {
+  "No consent: nobody spoke on this call": "nobody_spoke",
+  "Never sent: the customer hung up without speaking": "hung_up",
+  "Never sent: someone else answered (wrong person)": "wrong_person",
+};
+const stageOfLabel = (label: string) => stageName(Object.entries(AI_CALL_STAGE_LABELS).find(([, name]) => name === label)?.[0] ?? label);
+export function reasonText(reason: string): string {
+  const known = REASONS[reason];
+  if (known) return text(`stages.reason.${known}`);
+  const set = reason.match(/^(Not sent: )?(.+) was set by (\S+)$/);
+  if (set) return text(set[1] ? "stages.closedBy" : "stages.setBy", { stage: stageOfLabel(set[2]!), name: set[3]! });
+  const cancelled = reason.match(/^Cancelled by (\S+)$/);
+  if (cancelled) return text("stages.cancelledBy", { name: cancelled[1]! });
+  const stopped = reason.match(/^Stopped with “Stop all now” by (\S+)$/);
+  return stopped ? text("stages.stoppedBy", { name: stopped[1]! }) : reason;
+}
+/** "12:05" today, with the day otherwise. */
+export const willSendText = (at: string) => text("stages.willSend", { when: daysAgo(at) === 0 ? fmtTime(at) : fmtWhen(at) });
 
 const META_ERROR: Record<string, string> = labels("metaError", ["131049", "131026", "131042"]);
 /** Meta's error code in a lead's reason ("Meta 131049: …"), with what it means when it is one of the known ones. */
@@ -78,11 +110,14 @@ export const needsIndustry = (l: Pick<Lead, "status" | "manualCheck">) => !!l.ma
 /** The industry can still be changed (the API refuses it while a message is scheduled). */
 export const canSetIndustry = (l: Lead, c: InterestedLeadsConfig) => c.canEdit && !l.deletedAt && ["new", "needs_review", "failed"].includes(l.status);
 
-const consentAllows = (l: Lead) => l.whatsappConsent !== false || !!l.canOverrideConsent;
+// 0067: only an Interested lead can be confirmed by hand; one of another call stage needs the AI's own evidence. A request
+// not to be contacted that the AI heard blocks everybody.
+const consentAllows = (l: Lead) =>
+  !l.stopHeard && (l.interestedLead === false ? l.whatsappConsent === true && l.consent.lines.length > 0 : l.whatsappConsent !== false || !!l.canOverrideConsent);
 export const canSend = (l: Lead, c: InterestedLeadsConfig) =>
   c.canEdit && !l.deletedAt && ["new", "needs_review", "failed"].includes(l.status) && l.canRetry && c.mode !== "off" && consentAllows(l) && !l.manualCheck;
 export const canApprove = (l: Lead, c: InterestedLeadsConfig) =>
-  c.canEdit && !l.deletedAt && ["new", "needs_review"].includes(l.status) && !l.qualifiedAt && !l.wrongLead && !l.suppressed && c.mode !== "off" && consentAllows(l);
+  c.canEdit && l.interestedLead !== false && !l.deletedAt && ["new", "needs_review"].includes(l.status) && !l.qualifiedAt && !l.wrongLead && !l.suppressed && c.mode !== "off" && consentAllows(l);
 export const canDismiss = (l: Lead, c: InterestedLeadsConfig) => c.canEdit && ["new", "needs_review", "failed", "not_interested"].includes(l.status);
 export const modeLabel = (c: InterestedLeadsConfig) => MODE_LABEL[c.effectiveMode];
 

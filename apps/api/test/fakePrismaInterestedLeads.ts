@@ -52,6 +52,11 @@ const DEFAULTS: Record<string, () => Row> = {
     waDefaultUnclearFromAt: null,
     emailDefaultMissingFromAt: null,
     emailDefaultUnclearFromAt: null,
+    // Auto WhatsApp per call stage (0067)
+    autoStages: null,
+    randomDelayEnabled: false,
+    randomDelayMinSec: 30,
+    randomDelayMaxSec: 180,
   }),
   interestedLead: () => ({
     deletedAt: null,
@@ -110,6 +115,8 @@ const DEFAULTS: Record<string, () => Row> = {
     transcriptComment: null,
     scheduledAt: null,
     scheduledByEmail: null,
+    stage: null, // 0067
+    addedByEmail: null, // 0067
   }),
   interestedLeadEmail: () => ({ defaultUsed: null, email: null, contactId: null, status: "new", reason: null, templateId: null, sentVia: null, attempts: 0, batchId: null, scheduledAt: null, scheduledByEmail: null, claimedAt: null, sentByEmail: null, sentAt: null, result: null, resultAt: null }),
   followUpEmailTemplate: () => ({ industryId: "", approvedAt: null, approvedByEmail: null, createdByEmail: null }),
@@ -122,7 +129,7 @@ const DEFAULTS: Record<string, () => Row> = {
   // Call follow-ups (0055)
   followUpIndustry: () => ({ keywords: null, createdByEmail: null, autoSend: false, emailAutoSend: false }),
   // Full auto (0061)
-  interestedLeadAuto: () => ({ defaultUsed: null, code: null, reason: null, waitUntil: null, attempts: 0, sendId: null, industryId: null, copyId: null, listingId: null, confidence: null, claimedAt: new Date(), finishedAt: null, feedback: null, feedbackByEmail: null, feedbackAt: null }),
+  interestedLeadAuto: () => ({ defaultUsed: null, code: null, reason: null, waitUntil: null, sendNotBefore: null, attempts: 0, sendId: null, industryId: null, copyId: null, listingId: null, confidence: null, claimedAt: new Date(), finishedAt: null, feedback: null, feedbackByEmail: null, feedbackAt: null }),
   followUpClient: () => ({ agentIds: null }),
   followUpListing: () => ({ area: null, location: null, price: null, details: null, photoUrls: null, active: true }),
   followUpTemplateCopy: () => ({ industryId: null, clientId: null, listingId: null, headerType: null, approvalDetail: null, approvalCheckedAt: null, placeholderMap: null, createdByEmail: null }),

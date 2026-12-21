@@ -7,12 +7,16 @@
 //   PUT  /mode                        ADMIN   { mode, confirmRisks?, overrideShadow? } — Full auto: flag, Shadow run (no
 //                                             override; FULL_AUTO_MIN_*), risks confirmed (Phase D: built; test mode on, industries off)
 //   POST /stop-all                    ADMIN   kill switch: back to Review first, cancel this feature's waiting messages
-//   PUT  /auto/settings               ADMIN   Phase D: { autoDailyCap?, testMode?, confirmTestModeOff?, testAllowlist? }
+//   PUT  /auto/settings               ADMIN   Phase D: { autoDailyCap?, testMode?, confirmTestModeOff?, testAllowlist?,
+//                                             0067: stages?, confirmStages?, randomDelayEnabled?, randomDelayMinSec?, randomDelayMaxSec? }
+//   POST /leads/:id/cancel-auto       ADMIN   0067: cancel a lead Full auto has waiting; it stays for a person
+//   GET  /stage-customers?stage=              0067: the Voicecall customers of a call stage, with their last finished call
+//   POST /stage-customers/add         ADMIN   0067: { ids, dryRun? } "Add to follow-ups" (at most 200; never sent automatically)
 //   POST /auto/pause, /auto/resume    ADMIN   Phase D: pause Full auto by hand (cancels its waiting messages) / resume it
 //   GET  /auto, /auto.csv                     Phase D: the Auto-sent review (?state=&from=&to=); number masked unless ADMIN
 //   POST /auto/:id/feedback                   Phase D: { feedback: good | wrong_lead | opted_out }
 //   GET  /templates                   ADMIN   WhatsApp templates + Meta approval
-//   GET  /leads?tab=leads|needs_review|all|deleted   (deleted: ADMIN only; every other tab leaves deleted leads out)
+//   GET  /leads?tab=leads|needs_review|all|deleted&stage=   (deleted: ADMIN only; every other tab leaves deleted leads out)
 //   GET  /leads/:id/transcript        ADMIN   numbered transcript lines (to tick consent evidence)
 //   POST /leads/:id/send              ADMIN   { copyId?, listingId?, consentLines?, consentConfirmed? } — Phase C: the same as
 //                                             /api/call-followups/leads/:id/send (template copies only; a templateId is ignored)
@@ -38,14 +42,15 @@
 import { Router, type NextFunction, type Request, type Response } from "express";
 import { rateLimit } from "express-rate-limit";
 import { z } from "zod";
-import { AI_CALL_LANGUAGE_NAMES } from "@dispatch/shared";
-import { MODES, optOutUnsubscribesContact } from "../../config/interestedLeads.js";
+import { AI_CALL_LANGUAGE_NAMES, AI_CALL_STAGES } from "@dispatch/shared";
+import { ADD_LEADS_MAX, MODES, optOutUnsubscribesContact } from "../../config/interestedLeads.js";
 import { SHADOW_DECISIONS, type ShadowDecision } from "../../domain/interestedLeads/rules.js";
 import * as contacts from "../../domain/interestedLeads/contacts.js";
 import * as store from "../../domain/interestedLeads/store.js";
 import * as auto from "../../domain/interestedLeads/autoSend.js";
 import * as autoReview from "../../domain/interestedLeads/autoReview.js";
 import { sendFollowUp } from "../../domain/callFollowups/send.js";
+import { addStageCustomers, listStageCustomers } from "../../domain/interestedLeads/stageCustomers.js";
 import { undoDoNotCallFromStop } from "../../domain/interestedLeads/doNotCall.js";
 import { assertLeadNotDeleted, BULK_DELETE_MAX, bulkDeleteLeads, deleteLead, restoreLead } from "../../domain/interestedLeads/deleteLeads.js";
 import { SUPPRESSION_REASONS } from "../../domain/interestedLeads/rules.js";
@@ -196,6 +201,12 @@ interestedLeadsRouter.put(
         testMode: z.boolean().optional(),
         confirmTestModeOff: z.boolean().optional(),
         testAllowlist: z.array(z.string().max(32)).max(50).optional(),
+        // 0067: the ticked call stages (all of them) and the random delay
+        stages: z.array(z.string().max(24)).max(20).optional(),
+        confirmStages: z.boolean().optional(),
+        randomDelayEnabled: z.boolean().optional(),
+        randomDelayMinSec: z.number().optional(),
+        randomDelayMaxSec: z.number().optional(),
       }),
       req.body,
     );
@@ -282,7 +293,50 @@ interestedLeadsRouter.get(
     if (tab === "deleted" && req.user!.role !== "ADMIN") throw new AppError(403, "Only admins can see deleted leads.", "forbidden");
     const language = str(req.query.language, 8);
     if (language && !languages.some((l) => l.code === language)) throw badRequest("Unknown language");
-    res.json(await store.listLeads({ tab: tab as store.LeadTab, search: str(req.query.search), language, ...paging(req.query) }));
+    res.json(await store.listLeads({ tab: tab as store.LeadTab, search: str(req.query.search), language, stage: stageParam(req.query.stage), ...paging(req.query) }));
+  }),
+);
+
+/** 0067: a call stage, or ARCHIVED (the Voicecall page's "Call completed" list). */
+const stageParam = (v: unknown): string | undefined => {
+  const stage = str(v, 24);
+  if (stage && stage !== "ARCHIVED" && !(AI_CALL_STAGES as readonly string[]).includes(stage)) throw badRequest("Unknown call stage");
+  return stage;
+};
+
+// 0067: the Voicecall customers of a stage with their last finished call, and "Add to follow-ups" (dryRun: only the counts,
+// for the confirmation). Adding sends nothing and is never sent automatically.
+interestedLeadsRouter.get(
+  "/stage-customers",
+  read,
+  viewer,
+  safe(async (req, res) => {
+    const stage = stageParam(req.query.stage);
+    if (!stage) throw badRequest("Pick a call stage");
+    const language = str(req.query.language, 8);
+    if (language && !languages.some((l) => l.code === language)) throw badRequest("Unknown language");
+    res.json(await listStageCustomers({ stage, language, search: str(req.query.search), ...paging(req.query) }));
+  }),
+);
+
+interestedLeadsRouter.post(
+  "/stage-customers/add",
+  write,
+  admin,
+  safe(async (req, res) => {
+    const b = parse(z.object({ ids: z.array(z.string().min(1).max(191)).min(1, "Pick at least one customer.").max(ADD_LEADS_MAX, `At most ${ADD_LEADS_MAX} customers at a time.`), dryRun: z.boolean().optional() }), req.body ?? {});
+    res.json(await addStageCustomers(b.ids, me(req), b.dryRun === true));
+  }),
+);
+
+// 0067: "Cancel" on a lead Full auto has waiting (the random delay, the hours, the cap): it stays for a person.
+interestedLeadsRouter.post(
+  "/leads/:id/cancel-auto",
+  write,
+  admin,
+  liveLead,
+  safe(async (req, res) => {
+    res.json(await auto.cancelAutoLead(String(req.params.id), me(req)));
   }),
 );
 

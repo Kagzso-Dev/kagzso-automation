@@ -155,7 +155,7 @@ const hint = (v: string | null | undefined, max: number): string | null => {
  * Check the AI's answer. Throws AnalysisError for anything that isn't exactly the expected shape. The consent lines are
  * kept only when the AI says there was consent, and only those found in `transcript`.
  */
-export function parseAnalysis(raw: unknown, fields: readonly string[], transcript: string): Analysis {
+export function parseAnalysis(raw: unknown, fields: readonly string[], transcript: string, needInterest = true): Analysis {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new AnalysisError("the AI did not answer with a JSON object");
   const r = answerSchema.safeParse(raw);
   if (!r.success) {
@@ -168,7 +168,8 @@ export function parseAnalysis(raw: unknown, fields: readonly string[], transcrip
   const stopQuoted = d.stop_request === true;
   const stopVerified = stopQuoted ? verifyEvidence(transcript, d.stop_lines ?? []).find((l) => l.speaker === "customer") : undefined;
   // No quote for the interest = no consent either: nothing automatic goes out, and an interested customer waits in Needs review.
-  const whatsappConsent = d.interested && d.whatsapp_consent && !!snippet && !stopVerified;
+  // 0067: on a call of another stage than Interested (needInterest false) the yes to WhatsApp stands on its own.
+  const whatsappConsent = (!needInterest || (d.interested && !!snippet)) && d.whatsapp_consent && !stopVerified;
   // The quoted lines must be in the transcript word for word AND the customer's yes must answer a WhatsApp question.
   const verified = whatsappConsent ? verifyEvidence(transcript, d.consent_lines) : [];
   const answersWhatsApp = consentAnswersWhatsApp(transcript, verified);
@@ -199,8 +200,9 @@ export async function analyseTranscript(
   transcript: string | null,
   fields: readonly string[],
   language: string,
+  needInterest = true,
 ): Promise<Analysis> {
   if (!transcript || !transcript.trim()) throw new AnalysisError("the call has no transcript");
   const raw = await generate(buildPrompt(transcript, fields, language));
-  return parseAnalysis(raw, fields, transcript);
+  return parseAnalysis(raw, fields, transcript, needInterest);
 }

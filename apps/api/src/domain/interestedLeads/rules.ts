@@ -278,6 +278,8 @@ export interface GateInput {
    * header template), or null. Checked right after the lead's own rules (consent, evidence, confidence, number, field).
    */
   extraReview?: { code: GateCode; reason: string } | null;
+  /** 0067: false = a lead of another call stage than Interested: consent and its evidence are enough. */
+  needInterest?: boolean;
   /** Phase D: every message this feature queued today (manual + auto) against the daily cap lowered to Meta's limit. */
   totalSentToday?: number;
   totalCap?: number;
@@ -310,6 +312,14 @@ export type GateCode =
   | "listing_ambiguous"
   | "mapping_guard"
   | "header_template"
+  // 0067: per call stage
+  | "stage_off" // the box of its stage is OFF: the lead stays as it is
+  | "nobody_spoke"
+  | "hung_up"
+  | "wrong_person"
+  | "added_by_hand"
+  | "person_stopped" // a person set Not interested, Rejected or Do not call
+  | "random_delay"
   | "followup_approved" // a person approved the call's own WhatsApp draft first (draftGuard.ts)
   | "send_blocked";
 
@@ -332,7 +342,7 @@ export function fullAutoGate(i: GateInput): Gate {
   if (!i.fullAutoActive) return review("not_active", "Full auto is off or paused");
   const l = i.lead;
   if (l.analysisError) return review("analysis_failed", `Analysis failed: ${l.analysisError}`);
-  if (l.interested !== true) return review("not_interested", "The analysis did not find clear interest");
+  if (i.needInterest !== false && l.interested !== true) return review("not_interested", "The analysis did not find clear interest");
   if (l.whatsappConsent !== true) return review("no_consent", "No clear WhatsApp consent on the call");
   if (!i.consentEvidence) return review("no_consent_evidence", "No consent evidence (no transcript line of the customer agreeing)");
   const conf = l.confidence;

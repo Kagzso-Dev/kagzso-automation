@@ -175,7 +175,7 @@ function seedCatalog() {
 function settings(o: Record<string, unknown> = {}) {
   const st = fake.tables.interestedLeadSettings.find((r) => r.id === "default");
   if (st) Object.assign(st, o);
-  else fake.seed("interestedLeadSettings", { id: "default", templateMapConvertedAt: new Date(), ...o });
+  else fake.seed("interestedLeadSettings", { id: "default", templateMapConvertedAt: new Date(), testMode: false, ...o });
 }
 async function reviewFirst() {
   settings();

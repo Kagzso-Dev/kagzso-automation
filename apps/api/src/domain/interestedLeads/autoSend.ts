@@ -6,6 +6,10 @@
 // every rule is logged "test skipped" and stays New for a person), every industry's auto-send OFF (nothing is picked at
 // all), the auto daily cap 20.
 //
+//   0067     only leads of a ticked call stage (stages.ts), read after its box was turned ON; and an optional random delay:
+//            a lead that is ready gets ONE random time (sendNotBefore), waits for it as a row (nothing sleeps, a restart
+//            changes nothing), and every rule is checked again when it comes.
+//
 //   pick     leads in status New, not deleted, never sent, of an industry whose auto-send is on, analysed after Full
 //            auto was chosen (and within 24 h). One CLAIM per lead (interested_leads_auto, unique per lead and per
 //            call): a lead is never sent twice by Full auto, even with two workers or after a restart. A claim older
@@ -28,7 +32,7 @@
 // file only calls the same sender a person's send uses, for this feature's own leads.
 
 import { maskPhone, startOfTodayIn } from "@dispatch/shared";
-import type { InterestedLead, InterestedLeadAuto, InterestedLeadSettings } from "@prisma/client";
+import type { InterestedLead, InterestedLeadAuto, InterestedLeadSettings, Prisma } from "@prisma/client";
 import {
   ALLOWLIST_MAX,
   AUTO_CLAIM_STALE_MS,
@@ -56,6 +60,8 @@ import { decideForAuto } from "./autoRules.js";
 import { qualifyLead } from "./contacts.js";
 import { noteEarlier } from "./autoTimeline.js";
 import { deps } from "./deps.js";
+import { AUTO_STAGES, autoStagesOf, isAutoStage, isInterestedLead, leadStage, nextAutoStages, stageLabel, type AutoStage } from "./stages.js";
+import { cancelWaitingAuto } from "./waiting.js";
 import { DRAFT_APPROVED, holdDrafts, noteHeldDrafts, releaseDrafts } from "./draftGuard.js";
 import type { Gate } from "./rules.js";
 import { cancelSendIfWaiting, effectiveMode, getSettings, InterestedLeadsError, latestSend, logEvent, messagingLimit, type Actor } from "./store.js";
@@ -147,9 +153,11 @@ async function candidates(s: InterestedLeadSettings, now: Date, autoIndustryIds:
   }
   if (out.length >= AUTO_SCAN || !s.autoFromAt) return out;
   const from = new Date(Math.max(s.autoFromAt.getTime(), now.getTime() - AUTO_MAX_AGE_MS));
+  const stages = tickedStages(s, from);
+  if (!stages.length) return out;
   const leads = await prisma.interestedLead.findMany({
     // 0063: a lead whose industry a person chose (Manual Check) waits for that person's Send, never sent automatically.
-    where: { status: "new", deletedAt: null, sentVia: null, industryId: { in: autoIndustryIds }, industryConfirmedByEmail: null, analysedAt: { gte: from } },
+    where: { status: "new", deletedAt: null, sentVia: null, industryId: { in: autoIndustryIds }, industryConfirmedByEmail: null, addedByEmail: null, AND: [{ OR: stages }] },
     orderBy: { analysedAt: "asc" },
     take: AUTO_SCAN * 3,
   });
@@ -157,7 +165,7 @@ async function candidates(s: InterestedLeadSettings, now: Date, autoIndustryIds:
   const unclearFrom = defaultOnSince(s, "whatsapp", "unclear");
   if (unclearFrom) {
     const unclear = await prisma.interestedLead.findMany({
-      where: { status: "needs_review", deletedAt: null, sentVia: null, interested: true, whatsappConsent: true, industryConfirmed: false, industryConfirmedByEmail: null, analysedAt: { gte: unclearFrom > from ? unclearFrom : from } },
+      where: { status: "needs_review", deletedAt: null, sentVia: null, whatsappConsent: true, industryConfirmed: false, industryConfirmedByEmail: null, addedByEmail: null, analysedAt: { gte: unclearFrom > from ? unclearFrom : from }, AND: [{ OR: stages }, { OR: [{ interested: true }, { stage: { not: null } }] }] },
       orderBy: { analysedAt: "asc" },
       take: AUTO_SCAN * 3,
     });
@@ -172,6 +180,14 @@ async function candidates(s: InterestedLeadSettings, now: Date, autoIndustryIds:
     if (!claimed.has(lead.id)) out.push({ lead, row: null });
   }
   return out;
+}
+
+/** 0067: the leads of each ticked stage, analysed since its box was turned ON. */
+function tickedStages(s: InterestedLeadSettings, from: Date): Prisma.InterestedLeadWhereInput[] {
+  return [...autoStagesOf(s)].map(([stage, since]) => {
+    const analysedAt = { gte: since && since > from ? since : from };
+    return stage === "INTERESTED" ? { analysedAt, OR: [{ stage: null }, { stage }] } : { analysedAt, stage };
+  });
 }
 
 /** Claim the lead: a new row (unique per lead and per call), or a waiting row taken back atomically. Null = not ours. */
@@ -227,6 +243,15 @@ async function processLead(picked: InterestedLead, existing: InterestedLeadAuto 
 
   // First look with Meta's cached answer; a lead that would be sent is checked again with Meta asked NOW.
   let d = await decideForAuto(lead, s, now, { ...base, fresh: false });
+  // Test mode: only the allowlisted numbers. Any other lead stays New for a person.
+  const testSkipped = s.testMode && !allowlistOf(s).includes(lead.waPhone ?? "");
+  // 0067: ready, and the random delay is ON: one random time, picked once. The rules are all checked again then.
+  if (d.gate.action === "send" && s.randomDelayEnabled && !row.sendNotBefore && !testSkipped) {
+    const seconds = s.randomDelayMinSec + deps().rand() * Math.max(0, s.randomDelayMaxSec - s.randomDelayMinSec);
+    const at = new Date(now.getTime() + Math.round(seconds * 1000));
+    await finish(row.id, { threshold: d.threshold, copyId: d.evaluation?.copy?.id ?? null, defaultUsed: d.defaultUsed, state: "waiting", code: "random_delay", reason: "Waiting for the random delay", waitUntil: at, sendNotBefore: at });
+    return "waiting";
+  }
   const fresh = d.gate.action === "send";
   if (fresh) d = await decideForAuto(lead, s, now, { ...base, fresh: true });
   const facts = { threshold: d.threshold, confidence: lead.confidence, copyId: d.evaluation?.copy?.id ?? null, listingId: d.listingId, industryId: lead.industryId, testMode: s.testMode, defaultUsed: d.defaultUsed };
@@ -240,8 +265,7 @@ async function processLead(picked: InterestedLead, existing: InterestedLeadAuto 
     return settle(lead, row, d.gate, facts, now, fresh);
   }
 
-  // Test mode: only the allowlisted numbers. Any other lead stays New for a person.
-  if (s.testMode && !allowlistOf(s).includes(lead.waPhone ?? "")) {
+  if (testSkipped) {
     await finish(row.id, { ...facts, state: "test_skipped", code: null, reason: "Test mode: the number is not on the allowlist (the lead stays New for a person)", finishedAt: now });
     return "test_skipped";
   }
@@ -257,8 +281,9 @@ async function settle(lead: InterestedLead, row: InterestedLeadAuto, gate: Exclu
     await finish(row.id, { ...facts, state: "waiting", code: gate.code, reason: gate.reason.slice(0, 300), waitUntil: until });
     return "waiting";
   }
-  // The industry's switch is off (turned off while it waited): not Full auto's lead any more — it stays New for a person.
-  if (gate.code !== "industry_auto_off")
+  // The industry's switch or the stage's box is off (turned off while it waited): not Full auto's lead any more — it stays
+  // New for a person.
+  if (gate.code !== "industry_auto_off" && gate.code !== "stage_off")
     await prisma.interestedLead.updateMany({ where: { id: lead.id, status: lead.status, industryConfirmedByEmail: null }, data: { status: "needs_review", reason: `Full auto: ${gate.reason}`.slice(0, 300) } });
   await finish(row.id, { ...facts, state: "review", code: gate.code, reason: gate.reason.slice(0, 300), finishedAt: now });
   // A template that is no longer approved pauses Full auto (when Meta was asked now, right before sending).
@@ -357,12 +382,13 @@ async function queueAuto(lead: InterestedLead, e: Evaluation, row: InterestedLea
     type: "auto_sent",
     leadId: lead.id,
     newValue: copy.name.slice(0, 64),
-    detail: `${numberOf(lead)} — attempt ${attempt}; confidence ${lead.confidence?.toFixed(2) ?? "?"} ≥ ${String(facts.threshold)}${e.listing ? `; listing ${e.listing.title}` : ""}${facts.defaultUsed ? `; default message (${facts.defaultUsed})` : ""}${s.testMode ? "; test mode (allowlisted)" : ""}`,
+    detail: `${numberOf(lead)} — attempt ${attempt}; confidence ${lead.confidence?.toFixed(2) ?? "?"} ≥ ${String(facts.threshold)}${e.listing ? `; listing ${e.listing.title}` : ""}${facts.defaultUsed ? `; default message (${facts.defaultUsed})` : ""}${isInterestedLead(lead) ? "" : `; ${stageLabel(leadStage(lead))}`}${s.testMode ? "; test mode (allowlisted)" : ""}`,
   });
   await noteEarlier("whatsapp", lead, batchId);
   // As with a person's send: the lead is qualified (by the AI) and in WhatsApp Contacts, tagged. Not when the call and the
   // contact record name different industries (0058): the tag would be a guess.
-  if (lead.matchedBy !== "stated_conflict") await qualifyLead(lead.id, "ai", null, now).catch((err) => logger.warn({ leadId: lead.id, err: err instanceof Error ? err.message : String(err) }, "interested leads: Full auto — move to WhatsApp Contacts failed"));
+  // 0067: a lead of another call stage is not an interested one: no "Interested" tag.
+  if (lead.matchedBy !== "stated_conflict" && isInterestedLead(lead)) await qualifyLead(lead.id, "ai", null, now).catch((err) => logger.warn({ leadId: lead.id, err: err instanceof Error ? err.message : String(err) }, "interested leads: Full auto — move to WhatsApp Contacts failed"));
   return "sent";
 }
 
@@ -496,6 +522,14 @@ export async function cancelAutoSends(reason: string): Promise<number> {
   return n;
 }
 
+/** 0067, an admin's "Cancel" on a waiting lead: Full auto never sends it; the lead stays for a person. */
+export async function cancelAutoLead(leadId: string, actor: Actor, now = new Date()): Promise<{ cancelled: true }> {
+  const n = await cancelWaitingAuto({ leadId }, "cancelled", `Cancelled by ${actor.email}`, now);
+  if (!n) throw new InterestedLeadsError(409, "This lead is not waiting for an automatic send any more: reload the page.");
+  await logEvent({ type: "auto_cancelled", leadId, oldValue: "waiting", newValue: "cancelled", detail: `Waiting automatic WhatsApp cancelled by ${actor.email}`, actor });
+  return { cancelled: true };
+}
+
 /* ================================================================== Full auto settings (admin) */
 
 export const allowlistOf = (s: Pick<InterestedLeadSettings, "testAllowlist">): string[] => stringList(s.testAllowlist);
@@ -506,6 +540,13 @@ export interface AutoSettingsInput {
   /** Turning test mode OFF needs this (the UI's confirmation). */
   confirmTestModeOff?: boolean;
   testAllowlist?: string[];
+  /** 0067: the ticked call stages, all of them. Turning one ON needs confirmStages (the UI's confirmation). */
+  stages?: string[];
+  confirmStages?: boolean;
+  /** 0067: the random delay before an automatic send, in seconds. */
+  randomDelayEnabled?: boolean;
+  randomDelayMinSec?: number;
+  randomDelayMaxSec?: number;
 }
 
 /** The allowlist as WhatsApp numbers (digits, country code first), or the first problem. */
@@ -551,6 +592,34 @@ export async function saveAutoSettings(input: AutoSettingsInput, actor: Actor): 
       throw new InterestedLeadsError(400, "Confirm turning test mode off: Full auto will then send to every qualified lead of the auto industries, not only the allowlist.", { confirmTestModeOff: "required" });
     data.testMode = input.testMode;
     events.push({ type: "test_mode_changed", oldValue: before.testMode ? "on" : "off", newValue: input.testMode ? "on" : "off", detail: input.testMode ? "Test mode on: only the allowlisted numbers are sent" : "Test mode OFF (confirmed): every qualified lead of the auto industries can be sent" });
+  }
+  if (input.stages !== undefined) {
+    const wrong = input.stages.find((x) => !isAutoStage(x));
+    if (wrong) throw new InterestedLeadsError(400, `“${stageLabel(wrong)}” can't be ticked: it is not a call result that may get a message.`, { stages: "locked" });
+    const { value, turnedOn, turnedOff } = nextAutoStages(before, input.stages as AutoStage[], new Date());
+    if (turnedOn.length && input.confirmStages !== true)
+      throw new InterestedLeadsError(400, `Confirm turning on automatic WhatsApp for ${turnedOn.map(stageLabel).join(", ")}: only calls read from now on are sent, and only with a clear yes to WhatsApp on the call.`, { confirmStages: "required" });
+    if (turnedOn.length || turnedOff.length) {
+      data.autoStages = value;
+      for (const stage of AUTO_STAGES) {
+        const on = turnedOn.includes(stage);
+        if (!on && !turnedOff.includes(stage)) continue;
+        const name = `auto ${stageLabel(stage)}`;
+        events.push({ type: "setting_changed", oldValue: `${name}: ${on ? "off" : "on"}`, newValue: `${name}: ${on ? "on" : "off"}`, detail: on ? `Only calls read from now on; test mode is ${before.testMode ? "on" : "OFF"}` : undefined });
+      }
+    }
+  }
+  const min = input.randomDelayMinSec ?? before.randomDelayMinSec;
+  const max = input.randomDelayMaxSec ?? before.randomDelayMaxSec;
+  if (input.randomDelayMinSec !== undefined || input.randomDelayMaxSec !== undefined) {
+    const lim = LIMITS.randomDelay;
+    if (![min, max].every((x) => Number.isInteger(x) && x >= lim.min && x <= lim.max)) throw new InterestedLeadsError(400, `The random delay must be whole seconds from ${lim.min} to ${lim.max}.`, { randomDelay: "range" });
+    if (min > max) throw new InterestedLeadsError(400, "The shortest random delay can't be longer than the longest one.", { randomDelay: "order" });
+  }
+  for (const [key, to] of [["randomDelayEnabled", input.randomDelayEnabled], ["randomDelayMinSec", input.randomDelayMinSec], ["randomDelayMaxSec", input.randomDelayMaxSec]] as const) {
+    if (to === undefined || to === before[key]) continue;
+    data[key] = to;
+    events.push({ type: "setting_changed", oldValue: `${key}: ${before[key]}`, newValue: `${key}: ${to}` });
   }
   const after = await prisma.interestedLeadSettings.update({ where: { id: SETTINGS_ID }, data });
   for (const ev of events) await logEvent({ ...ev, actor });

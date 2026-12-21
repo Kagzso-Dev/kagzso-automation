@@ -26,7 +26,7 @@ import {
   type TemplateOption,
 } from "../../lib/interestedLeads";
 import { useConfirm } from "../confirm";
-import { FullAutoPanel } from "./FullAutoPanel";
+import { FullAutoPanel, TestModePanel } from "./FullAutoPanel";
 import { TimePicker12 } from "../TimePicker12";
 import { ErrorNote, Spinner } from "../ui";
 
@@ -256,7 +256,7 @@ function Section() {
           </div>
         ) : null}
 
-        {s && s.testMode !== undefined && (s.fullAutoAvailable || mode === "full_auto") ? <FullAutoPanel s={s} /> : null}
+        {s && s.testMode !== undefined && (s.fullAutoAvailable || mode === "full_auto") ? <FullAutoPanel s={s} /> : s?.autoStages && mode !== "off" ? <TestModePanel s={s} /> : null}
 
         {form && s ? (
           <form

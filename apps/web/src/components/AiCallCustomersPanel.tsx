@@ -2,7 +2,7 @@ import { FailureHelpBox } from "./FailureHelpBox";
 import { AutoSwitches } from "./followups/AutoSwitch";
 import { useCustomerReceived } from "../lib/earlierMessages";
 import { earlierNoteText, ReceivedBadge } from "./followups/EarlierMessages";
-import { autoSkipText } from "./followups/leads";
+import { autoSkipText, reasonText, stageName, willSendText } from "./followups/leads";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CallRecording, RecordingBadge, useRecordingStatuses } from "./CallRecording";
@@ -54,6 +54,7 @@ import {
   type CopyToLanguageResult,
   type CustomerSheet,
   type ImportSummary,
+  type TimelineItem,
   type LanguageImportSummary,
 } from "../lib/aiCallCustomers";
 import { formatDateTime } from "../lib/schedule";
@@ -1267,6 +1268,13 @@ function CopyToLanguagesModal({ ids, onClose }: { ids: string[] | null; onClose:
 /** Timeline: the message was the default one, and why. */
 const defaultUsedText = (why: "missing" | "unclear") => t(`followups.default.used.${why}`);
 
+/** Timeline: "Auto WhatsApp: Callback requested, Doctor template" (0067). The box that is OFF names the stage itself. */
+const autoLine = (e: TimelineItem): string | null => {
+  const detail = e.detail && (e.type.startsWith("auto_whatsapp") ? reasonText(e.detail) : e.detail);
+  if (!e.callStage || e.skip?.code === "stage_off") return detail || null;
+  return [t("stages.timeline.line", { stage: stageName(e.callStage) }), detail].filter(Boolean).join(", ");
+};
+
 const EVENT_LABEL: Record<string, string> = {
   created: "Added",
   edited: "Edited",
@@ -1302,6 +1310,12 @@ const EVENT_LABEL: Record<string, string> = {
   auto_email_sent: "Email sent automatically",
   auto_email_queued: "Email queued automatically",
   auto_email_not_sent: "Email not sent automatically",
+  get auto_whatsapp_waiting() {
+    return t("stages.timeline.waiting");
+  },
+  get auto_whatsapp_cancelled() {
+    return t("stages.timeline.cancelled");
+  },
 };
 
 function toLocalInput(d: Date): string {
@@ -1574,7 +1588,7 @@ function DetailBody({ id, onClose, onCallsAllowed }: { id: string; onClose: () =
       <section>
         <h3 className="mb-2 text-sm font-semibold">Timeline</h3>
         <ol className="max-h-72 space-y-2 overflow-auto border-l border-line pl-4">
-          {d.timeline.map((t, i) => (
+          {d.timeline.map((t, i) => ({ t, line: autoLine(t), i })).map(({ t, line, i }) => (
             <li key={i} className="relative text-sm">
               <span className="absolute -left-[21px] top-1.5 h-2 w-2 rounded-full bg-line-strong" />
               <div className="flex flex-wrap items-center gap-2">
@@ -1584,7 +1598,8 @@ function DetailBody({ id, onClose, onCallsAllowed }: { id: string; onClose: () =
                 {t.actor && <span className="text-xs text-slate-400">{t.actor}</span>}
               </div>
               {t.defaultUsed && <div className="text-xs text-slate-550">{defaultUsedText(t.defaultUsed)}</div>}
-              {t.detail && <div className="text-xs text-slate-550">{t.detail}</div>}
+              {line && <div className="text-xs text-slate-550">{line}</div>}
+              {t.sendAt && <div className="text-xs text-slate-550">{willSendText(t.sendAt)}</div>}
               {t.skip && <div className="text-xs text-slate-550">{autoSkipText(t.type.startsWith("auto_email") ? "email" : "whatsapp", t.skip)}</div>}
               {t.earlier && <div className="text-xs text-slate-550">{earlierNoteText(t.earlier)}</div>}
             </li>

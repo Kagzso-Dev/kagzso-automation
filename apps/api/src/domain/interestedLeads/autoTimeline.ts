@@ -13,12 +13,15 @@ import { prisma } from "../../prisma.js";
 import { waitsForDefault, type DefaultWhy } from "../callFollowups/defaults.js";
 import { stringList } from "../callFollowups/rules.js";
 import { EARLIER_NOTE, earlierMessages, lastReceived, whoAreLeads } from "../earlierMessages.js";
-import { AUTO_OFF, autoRowSkip, industryOff, NOT_SENT, readSkip, skipDetail, TEST_MODE, type AutoChannel, type AutoSkip } from "./autoSkip.js";
+import { stageForCallResult, type AiCallStage } from "@dispatch/shared";
+import { AUTO_OFF, autoRowSkip, industryOff, NOT_SENT, readSkip, skipDetail, skipStage, stageOff, TEST_MODE, type AutoChannel, type AutoSkip } from "./autoSkip.js";
+import { autoStagesOf, callProblem, FINISHED, isAutoStage, isInterestedLead, leadBox, leadStage, noResultYet, type AutoStage } from "./stages.js";
 import { effectiveMode, getSettings, logEvent } from "./store.js";
+import { CANCEL_CODES, WAITING_CANCELLED, willSendAt } from "./waiting.js";
 
 export interface AutoResult {
   at: string;
-  type: `auto_${AutoChannel}_${"sent" | "queued" | "not_sent"}`;
+  type: `auto_${AutoChannel}_${"sent" | "queued" | "not_sent"}` | "auto_whatsapp_waiting" | "auto_whatsapp_cancelled";
   stage: null;
   detail: string | null;
   actor: null;
@@ -28,6 +31,10 @@ export interface AutoResult {
   skip: AutoSkip | null;
   /** It was sent although the customer already had an earlier message: that one's date (noteEarlier). */
   earlier?: string;
+  /** 0067, WhatsApp: the stage the call ended in. */
+  callStage?: AiCallStage;
+  /** 0067: waiting: when it can go out at the earliest. */
+  sendAt?: string | null;
 }
 const whyOf = (v: string | null | undefined): DefaultWhy | null => (v === "missing" || v === "unclear" ? v : null);
 
@@ -36,7 +43,7 @@ const whyOf = (v: string | null | undefined): DefaultWhy | null => (v === "missi
  * default message). Never throws: the log must not stop a tick.
  */
 export async function noteNotSent(channel: AutoChannel, leadId: string, own: string | null, used?: string | null, skip: AutoSkip | null = null): Promise<void> {
-  await logEvent({ type: NOT_SENT[channel], leadId, oldValue: skip?.code, newValue: skip?.industry ?? whyOf(used), detail: skipDetail(channel, own, skip) }).catch((err: unknown) =>
+  await logEvent({ type: NOT_SENT[channel], leadId, oldValue: skip?.code, newValue: skip?.stage ?? skip?.industry ?? whyOf(used), detail: skipDetail(channel, own, skip) }).catch((err: unknown) =>
     logger.warn({ leadId, err: err instanceof Error ? err.message : String(err) }, "interested leads: an automatic result could not be logged"),
   );
 }
@@ -69,13 +76,14 @@ async function industrySwitchOff(lead: InterestedLead, channel: AutoChannel): Pr
  */
 export async function noteWhatsAppPassedBy(leadId: string): Promise<void> {
   const lead = await prisma.interestedLead.findUnique({ where: { id: leadId } });
-  if (!lead || lead.interested === false || lead.status === "analysing") return;
+  if (!lead || (lead.interested === false && isInterestedLead(lead)) || lead.status === "analysing" || lead.addedByEmail) return;
   const s = await getSettings();
   const on = effectiveMode(s) === "full_auto";
   if (on && waitsForDefault(lead, s)) return; // Full auto looks at it next, for the default message
   const own = lead.status === "new" ? null : (lead.reason ?? "A person decides");
   const testStops = s.testMode && !!lead.waPhone && !stringList(s.testAllowlist).includes(lead.waPhone);
-  const skip = !on ? AUTO_OFF : ((await industrySwitchOff(lead, "whatsapp")) ?? (own && testStops ? TEST_MODE : null));
+  const box = leadBox(lead) as AutoStage;
+  const skip = !on ? AUTO_OFF : !autoStagesOf(s).has(box) ? stageOff(box) : ((await industrySwitchOff(lead, "whatsapp")) ?? (own && testStops ? TEST_MODE : null));
   if (own || skip) await noteNotSent("whatsapp", leadId, own, null, skip);
 }
 
@@ -104,18 +112,23 @@ const WENT = ["sent", "delivered", "read"];
 export async function automaticResults(callLogIds: string[]): Promise<AutoResult[]> {
   if (!callLogIds.length) return [];
   try {
-    const leads = await prisma.interestedLead.findMany({ where: { callLogId: { in: callLogIds } }, select: { id: true, field: true } });
-    if (!leads.length) return [];
+    const leads = await prisma.interestedLead.findMany({ where: { callLogId: { in: callLogIds } }, select: { id: true, callLogId: true, field: true, stage: true, callOutcome: true } });
+    const notRead = await passedStages(callLogIds.filter((id) => !leads.some((l) => l.callLogId === id)));
+    if (!leads.length) return notRead;
+    const leadOf = new Map(leads.map((l) => [l.id, l]));
     const ids = leads.map((l) => l.id);
     const fieldOf = new Map(leads.map((l) => [l.id, l.field]));
     const [autos, emails, events] = await Promise.all([
-      prisma.interestedLeadAuto.findMany({ where: { leadId: { in: ids }, state: { notIn: ["waiting", "claimed"] } } }),
+      prisma.interestedLeadAuto.findMany({ where: { leadId: { in: ids }, state: { not: "claimed" } } }),
       prisma.interestedLeadEmail.findMany({ where: { leadId: { in: ids }, sentVia: "auto", status: { in: ["sending", "sent"] } } }),
-      prisma.interestedLeadEvent.findMany({ where: { leadId: { in: ids }, type: { in: [...Object.values(NOT_SENT), "email_auto_sent", EARLIER_NOTE] } }, orderBy: { createdAt: "asc" } }),
+      prisma.interestedLeadEvent.findMany({ where: { leadId: { in: ids }, type: { in: [...Object.values(NOT_SENT), "email_auto_sent", EARLIER_NOTE, WAITING_CANCELLED] } }, orderBy: { createdAt: "asc" } }),
     ]);
-    const out: AutoResult[] = [];
-    const add = (at: Date, type: AutoResult["type"], parts: (string | null | false | undefined)[], used?: string | null, skip: AutoSkip | null = null) =>
-      void out.push({ at: at.toISOString(), type, stage: null, detail: parts.filter(Boolean).join(" · ") || null, actor: null, defaultUsed: whyOf(used), skip });
+    const out: AutoResult[] = [...notRead];
+    const s = autos.some((a) => a.state === "waiting") ? await getSettings() : null;
+    const add = (leadId: string | null, at: Date, type: AutoResult["type"], parts: (string | null | false | undefined)[], used?: string | null, skip: AutoSkip | null = null) => {
+      const lead = type.startsWith("auto_whatsapp") && leadId ? leadOf.get(leadId) : undefined;
+      out.push({ at: at.toISOString(), type, stage: null, detail: parts.filter(Boolean).join(" · ") || null, actor: null, defaultUsed: whyOf(used), skip, ...(lead ? { callStage: leadStage(lead) } : {}) });
+    };
 
     const earlier = (channel: AutoChannel, leadId: string) => events.filter((e) => e.type === EARLIER_NOTE && e.newValue === channel && e.leadId === leadId).at(-1)?.oldValue;
     /** The note goes with the message just added. */
@@ -131,20 +144,31 @@ export async function automaticResults(callLogIds: string[]): Promise<AutoResult
     const copies = copyIds.length ? await prisma.followUpTemplateCopy.findMany({ where: { id: { in: copyIds } }, select: { id: true, kind: true } }) : [];
     for (const a of autos) {
       const send = sends.find((s) => s.id === a.sendId);
+      if (a.state === "waiting") {
+        // Said only while Full auto runs: off or paused, nothing goes out at that time.
+        if (!s || effectiveMode(s) !== "full_auto" || s.pausedAt) continue;
+        add(a.leadId, a.claimedAt, "auto_whatsapp_waiting", [], a.defaultUsed);
+        out.at(-1)!.sendAt = willSendAt(a, s, new Date())?.toISOString() ?? null;
+        continue;
+      }
+      if ((CANCEL_CODES as readonly string[]).includes(a.code ?? "")) {
+        add(a.leadId, a.finishedAt ?? a.claimedAt, "auto_whatsapp_cancelled", [a.reason]);
+        continue;
+      }
       const test = a.testMode && "test mode";
       if (a.state !== "sent" || !send) {
-        const skip = autoRowSkip(a, fieldOf.get(a.leadId) ?? null);
-        add(a.finishedAt ?? a.claimedAt, "auto_whatsapp_not_sent", [!skip && a.reason], a.defaultUsed, skip);
+        const skip = autoRowSkip(a, fieldOf.get(a.leadId) ?? null, skipStage(leadOf.get(a.leadId)));
+        add(a.leadId, a.finishedAt ?? a.claimedAt, "auto_whatsapp_not_sent", [!skip && a.reason], a.defaultUsed, skip);
         continue;
       }
       const generic = copies.find((c) => c.id === send.copyId)?.kind === "company";
       const used = whyOf(a.defaultUsed);
       const template = used ? null : generic ? "Generic template" : `${fieldOf.get(a.leadId) ?? "Industry"} template`;
       const at = send.sentAt ?? a.finishedAt ?? a.claimedAt;
-      if (WENT.includes(send.status)) add(at, "auto_whatsapp_sent", [template, send.status !== "sent" && send.status, test], used);
-      else if (send.status === "queued") add(at, "auto_whatsapp_queued", [template, test], used);
+      if (WENT.includes(send.status)) add(a.leadId, at, "auto_whatsapp_sent", [template, send.status !== "sent" && send.status, test], used);
+      else if (send.status === "queued") add(a.leadId, at, "auto_whatsapp_queued", [template, test], used);
       else {
-        add(at, "auto_whatsapp_not_sent", [template, send.error ?? send.status, test], used);
+        add(a.leadId, at, "auto_whatsapp_not_sent", [template, send.error ?? send.status, test], used);
         continue;
       }
       note("whatsapp", a.leadId);
@@ -156,18 +180,44 @@ export async function automaticResults(callLogIds: string[]): Promise<AutoResult
       const used = whyOf(r.defaultUsed);
       const template = used ? null : log.includes("Generic template") ? "Generic template" : `${fieldOf.get(r.leadId) ?? "Industry"} template`;
       const sent = r.status === "sent";
-      add(r.sentAt ?? r.claimedAt ?? r.createdAt, sent ? "auto_email_sent" : "auto_email_queued", [template, sent && r.result !== "sent" && r.result, log.includes("test mode") && "test mode"], used);
+      add(r.leadId, r.sentAt ?? r.claimedAt ?? r.createdAt, sent ? "auto_email_sent" : "auto_email_queued", [template, sent && r.result !== "sent" && r.result, log.includes("test mode") && "test mode"], used);
       note("email", r.leadId);
     }
     for (const e of events) {
+      if (e.type === WAITING_CANCELLED) add(e.leadId, e.createdAt, "auto_whatsapp_cancelled", [e.detail]);
       const channel = (["whatsapp", "email"] as const).find((c) => NOT_SENT[c] === e.type);
       if (!channel) continue;
       const { skip, own } = readSkip(channel, e);
-      add(e.createdAt, `auto_${channel}_not_sent`, [own], skip?.industry ? null : e.newValue, skip);
+      add(e.leadId, e.createdAt, `auto_${channel}_not_sent`, [own], skip?.industry || skip?.stage ? null : e.newValue, skip);
     }
     return out;
   } catch (err) {
     logger.warn({ err: err instanceof Error ? err.message : String(err) }, "interested leads: the automatic results could not be read for the timeline");
+    return [];
+  }
+}
+
+/**
+ * 0067: calls Full auto never read because the box of their stage was OFF when they ended ("Auto for Follow-up needed is
+ * OFF"). Nothing is stored for them: read from the boxes and their ON-since times. Never throws.
+ */
+async function passedStages(callLogIds: string[]): Promise<AutoResult[]> {
+  if (!callLogIds.length) return [];
+  try {
+    const s = await getSettings();
+    if (effectiveMode(s) !== "full_auto" || !s.autoFromAt) return [];
+    const logs = await prisma.aiCallLog.findMany({ where: { id: { in: callLogIds }, status: { in: [...FINISHED] }, endedAt: { gt: s.autoFromAt } }, select: { status: true, outcome: true, endedAt: true } });
+    const boxes = autoStagesOf(s);
+    return logs.flatMap((log): AutoResult[] => {
+      const stage = stageForCallResult(log.status, log.outcome);
+      // An Interested call without a lead is on an opt-out list: said elsewhere.
+      if (noResultYet(log) || !isAutoStage(stage) || stage === "INTERESTED") return [];
+      const since = boxes.get(stage);
+      if (since && log.endedAt! > since) return [];
+      return [{ at: log.endedAt!.toISOString(), type: "auto_whatsapp_not_sent", stage: null, detail: callProblem(stage, log.outcome)?.reason ?? null, actor: null, defaultUsed: null, skip: stageOff(stage), callStage: stage }];
+    });
+  } catch (err) {
+    logger.warn({ err: err instanceof Error ? err.message : String(err) }, "interested leads: the calls Full auto passed by could not be read for the timeline");
     return [];
   }
 }

@@ -6,6 +6,8 @@
 //     industry conflict (0058), the industry's auto-send switch (0061, default OFF), more than one possible listing,
 //     the follow-up-only mapping guard, and ANY template whose header needs a parameter (LOCATION, IMAGE, VIDEO,
 //     DOCUMENT, or a TEXT header with a variable) — never auto-sent
+//   - the call's stage (0067): its box ON, never a call nobody spoke on, a customer who hung up without speaking, a wrong
+//     person, a lead a person added by hand, or a customer a person closed since (Not interested, Rejected, Do not call)
 //   - the template: the industry's own, or the default message while its option is ON (0065, callFollowups/defaults.ts)
 //   - the auto daily cap (0061, default 20) AND the total daily cap (manual + auto, lowered to Meta's messaging limit)
 //
@@ -16,6 +18,7 @@
 // Full auto acts on it. Nothing here writes, apart from evaluate saving Meta's fresh verdict on the copy.
 
 import type { FollowUpTemplateCopy, InterestedLead, InterestedLeadSettings } from "@prisma/client";
+import { stageForCallResult } from "@dispatch/shared";
 import { fullAutoThreshold } from "../../config/interestedLeads.js";
 import { prisma } from "../../prisma.js";
 import { copyUnusable, sourcesById, templateCheck } from "../callFollowups/catalog.js";
@@ -25,7 +28,9 @@ import { pickCopy, stringList } from "../callFollowups/rules.js";
 import { evaluate, sentTodayCount, type Evaluation } from "../callFollowups/send.js";
 import { DRAFT_APPROVED, draftApproved } from "./draftGuard.js";
 import { fullAutoGate, type Gate, type GateCode } from "./rules.js";
+import { autoStagesOf, callProblem, isAutoStage, isInterestedLead, leadBox, stageLabel, type AutoStage } from "./stages.js";
 import { allowedFields, consentLinesOf, InterestedLeadsError } from "./store.js";
+import { personStopped } from "./waiting.js";
 
 /** Header formats a WhatsApp template (0060) or a copy carries that need a value the auto-send never fills. */
 const PARAMETER_HEADERS = new Set(["IMAGE", "VIDEO", "DOCUMENT", "LOCATION"]);
@@ -65,11 +70,32 @@ export function headerProblem(copyHeader: string | null | undefined, checkHeader
   return h === "TEXT" ? "The template's header has a variable: never sent by Full auto" : `The template has a ${h} header: never sent by Full auto`;
 }
 
+/**
+ * 0067: may a lead of this call stage go at all? A lead of another stage than Interested is judged on the call as it is
+ * NOW (its result may have changed since it was read). The box of an Interested lead is Interested's, whatever its stage.
+ */
+async function stageReview(lead: InterestedLead, s: InterestedLeadSettings): Promise<{ code: GateCode; reason: string } | null> {
+  if (lead.addedByEmail) return { code: "added_by_hand", reason: `Added by ${lead.addedByEmail}: a person sends it` };
+  let stage = leadBox(lead);
+  if (!isInterestedLead(lead)) {
+    const log = await prisma.aiCallLog.findUnique({ where: { id: lead.callLogId }, select: { status: true, outcome: true } });
+    if (log) stage = stageForCallResult(log.status, log.outcome);
+    const problem = callProblem(stage, log?.outcome ?? lead.callOutcome);
+    if (problem) return problem;
+    if (!isAutoStage(stage)) return { code: "opted_out", reason: `The call ended in ${stageLabel(stage)}: never sent automatically` };
+  }
+  const why = await personStopped(lead);
+  if (why) return { code: "person_stopped", reason: why };
+  return autoStagesOf(s).has(stage as AutoStage) ? null : { code: "stage_off", reason: `Auto for ${stageLabel(stage)} is OFF` };
+}
+
 /** The first extended rule this lead breaks (before the copy / listing checks), or null. */
-async function leadReview(lead: InterestedLead, t: TemplateChoice): Promise<{ code: GateCode; reason: string } | null> {
+async function leadReview(lead: InterestedLead, t: TemplateChoice, s: InterestedLeadSettings): Promise<{ code: GateCode; reason: string } | null> {
   if (lead.stopRequested) return { code: "stop_requested", reason: "Asked on the call not to be contacted" };
   if (stopHeard(lead)) return { code: "stop_requested", reason: lead.reason! };
   if (lead.wrongLeadAt) return { code: "wrong_lead", reason: "Marked as a wrong lead" };
+  const stage = await stageReview(lead, s);
+  if (stage) return stage;
   // 0065: the industry is unclear and the default message goes instead: no industry rule (or its switch) applies.
   if (t.used === "unclear") return (await draftApproved(lead)) ? { code: "followup_approved", reason: DRAFT_APPROVED } : null;
   const why = t.problem && lead.industryConfirmed === false ? `. ${t.problem}` : "";
@@ -116,7 +142,7 @@ async function chooseTemplate(lead: InterestedLead, s: InterestedLeadSettings): 
 export async function decideForAuto(lead: InterestedLead, s: InterestedLeadSettings, now: Date, o: AutoDecideOptions): Promise<AutoDecision> {
   const threshold = fullAutoThreshold(s.confidenceThreshold);
   let t = await chooseTemplate(lead, s);
-  let extraReview = await leadReview(lead, t);
+  let extraReview = await leadReview(lead, t, s);
 
   // One listing: the copy's own, else exactly ONE active suggested listing when the copy fills a listing placeholder.
   const copy = t.copyId ? await prisma.followUpTemplateCopy.findUnique({ where: { id: t.copyId } }) : null;
@@ -178,6 +204,7 @@ export async function decideForAuto(lead: InterestedLead, s: InterestedLeadSetti
     now,
     fullAutoActive: true,
     lead,
+    needInterest: isInterestedLead(lead),
     consentEvidence: consentLinesOf(lead).length > 0 && !e?.consentProblem,
     threshold,
     allowedFields: await allowedFields(s),

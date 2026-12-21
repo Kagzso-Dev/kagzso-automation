@@ -8,13 +8,14 @@ import { interestTagLabel } from "../interestedLeads/rules.js";
 import { logger } from "../../logger.js";
 import { prisma } from "../../prisma.js";
 import { consentLinesOf, getSettings, InterestedLeadsError, logEvent, type Actor } from "../interestedLeads/store.js";
+import { isInterestedLead, stopHeard } from "../interestedLeads/stages.js";
 import { waDefaultIds } from "./defaults.js";
 import { clientForAgent, copiesFor, copyLite, listingsFor, listingLite } from "./matching.js";
 import { INDUSTRY_CONFLICT_REASON, pickCopyOrGeneric, suggestListings } from "./rules.js";
 
 /** Everything but the industry is in order for WhatsApp: the lead can wait for the person's Send. */
 const readyForWhatsApp = (l: InterestedLead) =>
-  l.interested === true && l.whatsappConsent !== false && consentLinesOf(l).length > 0 && l.stopRequested !== true && !l.analysisError && !l.wrongLeadAt;
+  (l.interested === true || !isInterestedLead(l)) && !stopHeard(l) && l.whatsappConsent !== false && consentLinesOf(l).length > 0 && l.stopRequested !== true && !l.analysisError && !l.wrongLeadAt;
 
 export async function setLeadIndustry(leadId: string, industryId: string | null, actor: Actor, now = new Date()) {
   const lead = await prisma.interestedLead.findUnique({ where: { id: leadId } });
@@ -58,6 +59,7 @@ export async function setLeadIndustry(leadId: string, industryId: string | null,
 }
 
 function reasonWithoutIndustry(lead: InterestedLead): string | null {
+  if (stopHeard(lead)) return lead.reason; // it keeps blocking every send
   if (lead.whatsappConsent === false) return "No clear WhatsApp consent on the call";
   if (lead.whatsappConsent === true && !consentLinesOf(lead).length) return lead.reason;
   const r = (lead.reason ?? "").split(`; ${INDUSTRY_CONFLICT_REASON}`)[0]!;

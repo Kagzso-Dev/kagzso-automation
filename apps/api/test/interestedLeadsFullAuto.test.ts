@@ -323,7 +323,7 @@ describe("safe by default", () => {
 /* ================================================================== test mode */
 
 describe("test mode", () => {
-  it("a number not on the allowlist: logged 'test skipped', the lead stays New, and a person can still send it (manual path unchanged)", async () => {
+  it("a number not on the allowlist: logged 'test skipped', the lead stays New; since 0067 a person can't send it either until its number is on the list", async () => {
     await chooseFullAuto();
     await industryAuto(true);
     await allow("+919876500009");
@@ -331,7 +331,12 @@ describe("test mode", () => {
     expect(autoOf("+919876500001")).toMatchObject({ state: "test_skipped", testMode: true, threshold: 0.85 });
     expect(leadOf("+919876500001")).toMatchObject({ status: "new", sentVia: null });
     expect(env.batches).toEqual([]);
-    // The person's send: exactly as before (via manual, by the admin, no 0.85 floor involved).
+    // 0067: test mode holds a person's send too, with its reason.
+    const held = await call("POST", `${C}/leads/${leadOf("+919876500001").id}/send`, "ADMIN", {});
+    expect(held.status).toBe(409);
+    expect(held.data.details.blocks).toEqual([{ code: "test_mode", reason: expect.stringMatching(/Test mode is ON: this number is not on the test allowlist/) }]);
+    // On the list, a person sends it (via manual, by the admin, no 0.85 floor involved).
+    await allow("+919876500009", "+919876500001");
     const sent = await call("POST", `${C}/leads/${leadOf("+919876500001").id}/send`, "ADMIN", {});
     expect(sent.status, JSON.stringify(sent.data)).toBe(200);
     expect(fake.tables.interestedLeadSend).toEqual([expect.objectContaining({ via: "manual", createdByEmail: "admin@test" })]);
@@ -752,7 +757,8 @@ describe("auto-pause", () => {
     await tick();
     expect(leadOf("+919876500001")).toMatchObject({ status: "sending", sentVia: "auto" });
     expect(autoOf("+919876500002")).toMatchObject({ state: "test_skipped" });
-    // A person sends the other lead (manual path).
+    // A person sends the other lead (manual path; its number is on the test list by now, 0067).
+    await allow("+919876500001", "+919876500002");
     expect((await call("POST", `${C}/leads/${leadOf("+919876500002").id}/send`, "ADMIN", {})).status).toBe(200);
     for (let i = 0; i < 3; i++) autoSend({ status: "failed" });
     advance(MIN);

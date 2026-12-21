@@ -15,6 +15,7 @@ import { CALL_FOLLOWUPS_API, CALL_FOLLOWUPS_KEY, listingLine, type SendOptions, 
 import { INTERESTED_LEADS_KEY, type Lead } from "../../lib/interestedLeads";
 import { useEarlierMessages } from "../followups/EarlierMessages";
 import { IndustrySelect } from "../followups/industry";
+import { reasonText, stageName } from "../followups/leads";
 import { useToast } from "../toast";
 import { ErrorNote, Modal, Spinner } from "../ui";
 
@@ -102,6 +103,7 @@ export function FollowUpSendModal({
               {o.topic ? ` · ${t("sendDialog.topic", { name: o.topic })}` : ""}
               {o.location ? ` · ${t("sendDialog.place", { name: o.location })}` : ""}
               {o.budget ? ` · ${t("sendDialog.budget", { name: o.budget })}` : ""}
+              {lead.stage ? <span data-testid="cf-send-stage">{` · ${t("stages.label")}: ${stageName(lead.stage)}`}</span> : null}
             </p>
             {consent}
             <div>
@@ -159,7 +161,7 @@ export function FollowUpSendModal({
               <ul className="space-y-1 rounded-md border border-crit/40 bg-crit-soft px-3 py-2 text-xs text-crit" data-testid="cf-send-blocks">
                 {blocks.map((b) => (
                   <li key={b.code + b.reason} data-code={b.code}>
-                    {b.reason}
+                    {b.code === "test_mode" || b.code === "stop_heard" ? t(`stages.reason.${b.code}`) : reasonText(b.reason)}
                   </li>
                 ))}
               </ul>

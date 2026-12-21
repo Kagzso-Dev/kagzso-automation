@@ -154,6 +154,9 @@ function ConsentPicker({
   return (
     <fieldset className="space-y-1 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2">
       <legend className="px-1 text-sm font-semibold text-ink">{t("consent.pick")}</legend>
+      <p className="text-xs font-semibold text-warn" data-testid="il-pick-warning">
+        {t("stages.pickWarning")}
+      </p>
       {transcript.isLoading ? <Spinner /> : transcript.error ? <ErrorNote error={transcript.error} /> : null}
       <div className="max-h-64 space-y-0.5 overflow-y-auto">
         {lines.map((l) => (

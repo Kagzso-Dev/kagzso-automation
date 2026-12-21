@@ -139,6 +139,8 @@ export const DEFAULTS = {
   shadowMinDecisions: 50,
   autoDailyCap: 20, // 0061
   testMode: true, // 0061
+  randomDelayMinSec: 30, // 0067
+  randomDelayMaxSec: 180, // 0067
 } as const;
 
 /** What a settings save may hold. The daily cap is also never above Meta's messaging limit when that is known. */
@@ -151,11 +153,20 @@ export const LIMITS = {
   shadowMinDays: { min: 1, max: 90 },
   shadowMinDecisions: { min: 1, max: 1000 },
   autoDailyCap: { min: 1, max: 200 }, // 0061: also never above Meta's messaging limit
+  randomDelay: { min: 0, max: 900 }, // 0067: seconds
   fields: { max: 30, nameMax: 60 }, // the industries (Call follow-ups, 0055) — the same limits
 } as const;
 
 /** A finished call is read this long after it ended, so its transcript and insights have settled. */
 export const SCAN_SETTLE_MS = 2 * 60_000;
+/**
+ * 0067: the ticked stages other than Interested are read from the calls of the last STAGE_SCAN_BACK_MS (a call without a
+ * result yet is looked at again every tick until then), at most STAGE_SCAN_MAX of them.
+ */
+export const STAGE_SCAN_BACK_MS = 2 * 3_600_000;
+export const STAGE_SCAN_MAX = 1000;
+/** "Add to follow-ups" takes at most this many customers at a time. */
+export const ADD_LEADS_MAX = 200;
 /** Calls read per tick, and leads analysed per tick (each analysis is one AI request). */
 export const SCAN_BATCH = 100;
 export const ANALYSE_BATCH = 5;

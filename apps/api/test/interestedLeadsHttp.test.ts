@@ -130,7 +130,7 @@ function seedCopies() {
     });
   const st = fake.tables.interestedLeadSettings.find((r) => r.id === "default");
   if (st) st.templateMapConvertedAt = new Date();
-  else fake.seed("interestedLeadSettings", { id: "default", templateMapConvertedAt: new Date() });
+  else fake.seed("interestedLeadSettings", { id: "default", templateMapConvertedAt: new Date(), testMode: false });
 }
 
 /** The WhatsApp queue worker + Meta webhook, faked: move every waiting message to `to`. */
@@ -265,6 +265,7 @@ afterEach(() => {
 
 describe("modes and settings", () => {
   it("is Off by default with the safe defaults (9:00-21:00 IST, Shadow 7 days / 50 decisions), and Off reads no call", async () => {
+    fake.tables.interestedLeadSettings[0].testMode = true; // the database's default
     const s = await call("GET", `${B}/settings`);
     expect(s.status).toBe(200);
     expect(s.data).toMatchObject({
@@ -370,6 +371,7 @@ describe("Full auto (Phase D): the same gates, then built", () => {
   });
 
   it("then a Shadow run of 7 days or 50 decisions, or a clear yes to the warning (0063), and the risks ticked — then it is chosen, sending nothing by itself", async () => {
+    fake.tables.interestedLeadSettings[0].testMode = true; // the database's default
     const noShadow = await call("PUT", `${B}/mode`, "ADMIN", { mode: "full_auto", confirmRisks: true });
     expect(noShadow.status).toBe(409);
     expect(noShadow.data.error).toMatch(/Shadow trial is not finished.*Confirm to turn it on anyway/);
@@ -394,6 +396,7 @@ describe("Full auto (Phase D): the same gates, then built", () => {
   });
 
   it("the Shadow trial not finished: a warning, and with a clear yes it is turned on, logged, still in test mode (0063)", async () => {
+    fake.tables.interestedLeadSettings[0].testMode = true; // the database's default
     const r = await call("PUT", `${B}/mode`, "ADMIN", { mode: "full_auto", overrideShadow: true, confirmRisks: true });
     expect(r.status, JSON.stringify(r.data)).toBe(200);
     expect(r.data).toMatchObject({ mode: "full_auto", testMode: true });

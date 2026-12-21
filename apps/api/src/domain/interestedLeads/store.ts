@@ -14,8 +14,8 @@
 // feature itself created for one message while it still waits in the queue (batch CANCELLED, its QUEUED message
 // CANCELLED with the reason). A message already being sent always finishes.
 
-import { nameFromFull, startOfTodayIn } from "@dispatch/shared";
-import type { InterestedLead, InterestedLeadSend, InterestedLeadSettings, InterestedLeadShadow, Prisma, WhatsAppTemplate } from "@prisma/client";
+import { nameFromFull, stageForCallResult, startOfTodayIn } from "@dispatch/shared";
+import type { AiCallCustomerStage, InterestedLead, InterestedLeadSend, InterestedLeadSettings, InterestedLeadShadow, Prisma, WhatsAppTemplate } from "@prisma/client";
 import {
   DEFAULTS,
   FULL_AUTO_BUILT,
@@ -37,6 +37,8 @@ import { listSearchWhere, shownIndustry } from "../listSearch.js";
 import { buildWhatsAppVars, missingTemplateVariables } from "../whatsappSend.js";
 import { industryNames } from "../callFollowups/catalog.js";
 import { skipsOf, type AutoSkip } from "./autoSkip.js";
+import { AUTO_STAGES, autoStagesOf, isInterestedLead, leadProblem, leadStage, stopHeard } from "./stages.js";
+import { cancelWaitingAuto, willSendAt } from "./waiting.js";
 import { measurement, qualifyLead, suppressedAmong, suppressionOf, suppressionText } from "./contacts.js";
 import { deps } from "./deps.js";
 import {
@@ -240,6 +242,11 @@ export function fullAutoView(s: InterestedLeadSettings) {
     paused: s.pausedAt ? { at: s.pausedAt, reason: s.pausedReason, byEmail: s.pausedByEmail } : null,
     autoFromAt: s.autoFromAt,
     nextAutoSendAt: s.nextAutoSendAt,
+    // 0067: the call stages, with the time each box was turned ON (null = since Full auto was chosen), and the random delay
+    autoStages: AUTO_STAGES.map((stage) => ({ stage, on: autoStagesOf(s).has(stage), since: autoStagesOf(s).get(stage) ?? null })),
+    randomDelayEnabled: s.randomDelayEnabled,
+    randomDelayMinSec: s.randomDelayMinSec,
+    randomDelayMaxSec: s.randomDelayMaxSec,
   };
 }
 
@@ -348,8 +355,8 @@ export async function setMode(next: string, opts: { confirmRisks?: boolean; over
 }
 
 /**
- * "Stop all now" (kill switch): the mode goes back to Review first (Off stays Off), and every WhatsApp message this
- * feature handed to the queue that has not gone out yet is cancelled. A message already being sent finishes.
+ * "Stop all now" (kill switch): the mode goes back to Review first (Off stays Off), every lead Full auto had waiting is
+ * let go (0067), and every WhatsApp message this feature handed to the queue that has not gone out yet is cancelled. A message already being sent finishes.
  */
 export async function stopAllNow(actor: Actor): Promise<{ cancelled: number; mode: InterestedLeadsMode }> {
   const before = await getSettings();
@@ -358,7 +365,9 @@ export async function stopAllNow(actor: Actor): Promise<{ cancelled: number; mod
   const data: Prisma.InterestedLeadSettingsUpdateInput = { mode: next, updatedByEmail: actor.email };
   if (old === "shadow") Object.assign(data, { shadowEndedAt: new Date() });
   await prisma.interestedLeadSettings.update({ where: { id: SETTINGS_ID }, data });
-  const cancelled = await cancelOpenSends("Stopped with “Stop all now”");
+  // 0067: also the leads Full auto still had waiting (the random delay, the hours, the cap): they stay for a person.
+  const waiting = await cancelWaitingAuto({}, "stop_all", `Stopped with “Stop all now” by ${actor.email}`);
+  const cancelled = waiting + (await cancelOpenSends("Stopped with “Stop all now”"));
   await logEvent({ type: "kill_switch", oldValue: old, newValue: next, detail: `${MODE_LABEL[old]} → ${MODE_LABEL[next]}; ${cancelled} waiting message(s) cancelled`, actor });
   logger.warn({ by: actor.email, cancelled }, "interested leads: Stop all now pressed — mode back to Review first");
   return { cancelled, mode: next };
@@ -484,8 +493,14 @@ export async function leadTranscript(leadId: string) {
 /** The words a person ticks to confirm the lines they picked (shown on screen and saved in the log). */
 export const CONSENT_CONFIRM_TEXT = "I confirm this line shows the customer agreed to WhatsApp";
 
+/** 0067: no consent on a call of another stage than Interested. */
+export const STAGE_CONSENT_TEXT = "No clear WhatsApp consent on the call. Only an Interested call can be confirmed by hand.";
+
 export async function consentFromPerson(lead: InterestedLead, consentLines: number[] | undefined, actor: Actor, consentConfirmed?: boolean) {
   const saved = consentLinesOf(lead).length > 0;
+  // 0067: only an Interested call can be confirmed by hand. Any other stage needs the AI's own verified evidence.
+  if (!isInterestedLead(lead) && lead.stopRequested !== true && !(saved && lead.whatsappConsent === true))
+    throw bad(leadProblem(lead)?.reason ?? STAGE_CONSENT_TEXT, { consent: "required" });
   let picked: ReturnType<typeof transcriptLines> = [];
   let pickedVerified = false;
   if (!saved && consentLines?.length) {
@@ -557,6 +572,8 @@ export async function approveLead(leadId: string, body: { consentLines?: number[
   if (!["needs_review", "new"].includes(lead.status)) throw conflict(`This lead is ${lead.status.replace("_", " ")} — it can't be approved.`);
   if (lead.qualifiedAt) throw conflict("This lead is already approved.");
   if (lead.wrongLeadAt) throw conflict("This lead is marked as a wrong lead.");
+  if (!isInterestedLead(lead)) throw conflict("Only an Interested call can be approved.");
+  if (stopHeard(lead)) throw conflict(`Not approved: ${lead.reason}`.slice(0, 300));
   const blocked = await blockedReason(lead);
   if (blocked) throw conflict(`Not approved: ${blocked}.`);
   const { picked, extra, override } = await consentFromPerson(lead, body.consentLines, actor, body.consentConfirmed);
@@ -590,7 +607,7 @@ export function leadView(
   templates: Map<string, TemplateLite>,
   mapped: string | null = null,
   suppressed: string | null = null,
-  extra: { businessName?: string | null; sentBy?: string | null; sentByAt?: Date | null; copyName?: string | null; defaultUsed?: string | null; autoSkip?: AutoSkip | null; earlier?: RowEarlier; marks?: LeadMarks; runTotal?: number | null; industryName?: string | null } = {},
+  extra: { businessName?: string | null; sentBy?: string | null; sentByAt?: Date | null; copyName?: string | null; defaultUsed?: string | null; autoSkip?: AutoSkip | null; autoWait?: Date | null; earlier?: RowEarlier; marks?: LeadMarks; runTotal?: number | null; industryName?: string | null } = {},
 ) {
   return {
     id: l.id,
@@ -647,7 +664,14 @@ export function leadView(
     stopRequested: l.stopRequested,
     stopLine: l.stopLine,
     statedBusiness: l.statedBusiness,
-    canOverrideConsent: l.whatsappConsent === false && l.whatsappDeclined === false && l.stopRequested !== true,
+    canOverrideConsent: l.whatsappConsent === false && l.whatsappDeclined === false && l.stopRequested !== true && isInterestedLead(l) && !stopHeard(l),
+    // 0067: the stage the call ended in, whether it is an Interested lead, who added it by hand, whether the AI heard "don't
+    // contact me", and when Full auto will send it (null = it is not waiting for that).
+    stage: leadStage(l),
+    interestedLead: isInterestedLead(l),
+    addedByEmail: l.addedByEmail ?? null,
+    stopHeard: stopHeard(l),
+    willSendAt: extra.autoWait ?? null,
     // Who ticked "I confirm this line shows the customer agreed to WhatsApp" (the lines are consent.lines), and what a
     // stop request did to the call's AI Call Customer (INTERESTED_LEADS_STOP_AUTO_OPTOUT on): set, undone or not set.
     consentConfirmed: extra.marks?.consentConfirmed ?? null,
@@ -724,14 +748,34 @@ export async function leadIdsForSearch(search: string | undefined, language?: st
   return (await prisma.interestedLead.findMany({ where, select: { id: true }, take: 5000 })).map((l) => l.id);
 }
 
-export async function listLeads(q: { tab: LeadTab; search?: string; language?: string; page: number; pageSize: number }) {
+/** 0067: the call outcomes that mean this stage, for the leads that keep no stage of their own (Interested leads). */
+function outcomeWhere(stage: string): Prisma.InterestedLeadWhereInput {
+  const known = ["interested", "not_interested", "callback_requested", "no_answer", "busy", "voicemail", "call_failed", "voice_error", "do_not_call"];
+  if (stage === "FOLLOW_UP_NEEDED") return { OR: [{ callOutcome: null }, { callOutcome: { notIn: known } }] };
+  return { callOutcome: { in: known.filter((o) => stageForCallResult("COMPLETED", o) === stage) } };
+}
+
+/** The leads of a call stage; for a stage that is not a call result, those of the customers who have it now. */
+async function stageWhere(stage: string, language?: string): Promise<Prisma.InterestedLeadWhereInput> {
+  if ((AUTO_STAGES as readonly string[]).includes(stage) || stage === "DO_NOT_CALL") return { OR: [{ stage }, { AND: [{ stage: null }, outcomeWhere(stage)] }] };
+  const customers = await prisma.aiCallCustomer.findMany({
+    where: { deletedAt: null, ...(language ? { language } : {}), ...(stage === "ARCHIVED" ? { archivedAt: { not: null } } : { archivedAt: null, stage: stage as AiCallCustomerStage }) },
+    select: { phone: true },
+    distinct: ["phone"],
+    take: BUSINESS_SEARCH_MAX,
+  });
+  return { phone: { in: customers.map((c) => c.phone) } };
+}
+
+export async function listLeads(q: { tab: LeadTab; search?: string; language?: string; stage?: string; page: number; pageSize: number }) {
   const statuses = LEAD_TABS[q.tab];
   const search = await leadSearchWhere(q.search, q.language);
+  const and = [search, q.stage ? await stageWhere(q.stage, q.language) : undefined].filter((w): w is Prisma.InterestedLeadWhereInput => !!w);
   const where: Prisma.InterestedLeadWhereInput = {
     deletedAt: q.tab === "deleted" ? { not: null } : null,
     ...(statuses ? { status: { in: [...statuses] } } : {}),
     ...(q.language ? { language: q.language } : {}),
-    ...(search ? { AND: [search] } : {}),
+    ...(and.length ? { AND: and } : {}),
   };
   const slice = { skip: (q.page - 1) * q.pageSize, take: q.pageSize };
   const [total, rows, s] = await Promise.all([
@@ -761,6 +805,9 @@ export async function listLeads(q: { tab: LeadTab; search?: string; language?: s
   const autoIds = rows.filter((l) => l.sentVia === "auto").map((l) => l.id);
   const defaultUsed = new Map(autoIds.length ? (await prisma.interestedLeadAuto.findMany({ where: { leadId: { in: autoIds } }, select: { leadId: true, defaultUsed: true } })).map((a) => [a.leadId, a.defaultUsed]) : []);
   const skips = await skipsOf("whatsapp", rows.filter((l) => !l.sentVia && ["new", "needs_review"].includes(l.status)));
+  // 0067: when Full auto sends the ones it has waiting (nothing is said while it is off or paused).
+  const auto = effectiveMode(s) === "full_auto" && !s.pausedAt ? rows.filter((l) => ["new", "needs_review"].includes(l.status)).map((l) => l.id) : [];
+  const waits = new Map((auto.length ? await prisma.interestedLeadAuto.findMany({ where: { leadId: { in: auto }, state: "waiting" } }) : []).map((a) => [a.leadId, willSendAt(a, s, new Date())]));
   const earlier = await earlierOfRows("whatsapp", rows, (id) => sends.filter((x) => x.leadId === id).map((x) => x.batchId));
   const runTotals = await runTotalsOf(rows);
   const industryNameOf = await industryNamesOf(rows);
@@ -776,6 +823,7 @@ export async function listLeads(q: { tab: LeadTab; search?: string; language?: s
         copyName: (l.copyId && copyNames.get(l.copyId)) || null,
         defaultUsed: defaultUsed.get(l.id) ?? null,
         autoSkip: skips.get(l.id) ?? null,
+        autoWait: waits.get(l.id) ?? null,
         earlier: earlier.get(l.id),
         marks: marks.get(l.id),
         runTotal: runTotals.get(l.callLogId) ?? null,

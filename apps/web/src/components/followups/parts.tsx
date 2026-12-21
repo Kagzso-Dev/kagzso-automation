@@ -10,7 +10,7 @@ import { ConsentState } from "../interestedLeads/LeadDialogs";
 import { Tooltip } from "../Tooltip";
 import { useToast } from "../toast";
 import { earlierNoteText, ReceivedBadge } from "./EarlierMessages";
-import { autoSkipText, fmtWhen, followUpStatus, initials, isTagged, language, metaError, needsIndustry, who } from "./leads";
+import { autoSkipText, fmtWhen, followUpStatus, initials, isTagged, language, metaError, needsIndustry, reasonText, who, willSendText } from "./leads";
 
 /* ================================================================== layers: Escape, Tab, focus */
 
@@ -447,16 +447,18 @@ export function StatusPills({ lead }: { lead: Lead }) {
 /** Why the lead is where it is, under its status. A known Meta error is already in the Failed label's tooltip. */
 export function StatusNotes({ lead, full = false }: { lead: Lead; full?: boolean }) {
   const error = metaError(lead.reason);
-  const reason = error?.text ? (full || lead.status !== "failed" ? t("metaError.full", { code: error.code, text: error.text }) : null) : lead.reason;
+  const reason = error?.text ? (full || lead.status !== "failed" ? t("metaError.full", { code: error.code, text: error.text }) : null) : lead.reason && reasonText(lead.reason);
   const contact = lead.contact.result === "skipped" ? t("lead.notAdded", { note: lead.contact.note ?? "" }) : null;
   const look = full ? "" : "line-clamp-2";
   const scheduled = lead.status === "scheduled" && lead.scheduledAt ? t("followups.scheduledFor", { when: fmtWhen(lead.scheduledAt), name: lead.scheduledByEmail ?? t("common.anAdmin") }) : null;
   const skip = lead.autoSkip ? autoSkipText("whatsapp", lead.autoSkip) : null;
   const earlier = earlierNoteText(lead.earlierNote);
-  if (!reason && !contact && !scheduled && !skip && !earlier) return null;
+  const added = lead.addedByEmail ? t("stages.addedBy", { name: lead.addedByEmail }) : null;
+  if (!reason && !contact && !scheduled && !skip && !earlier && !lead.willSendAt && !added) return null;
   return (
     <div className="mt-1 space-y-0.5 text-xs leading-snug text-slate-550">
       {scheduled ? <p>{scheduled}</p> : null}
+      {lead.willSendAt ? <p data-testid="fu-will-send">{willSendText(lead.willSendAt)}</p> : null}
       {reason ? (
         <p className={look} title={full ? undefined : reason}>
           {reason}
@@ -464,6 +466,11 @@ export function StatusNotes({ lead, full = false }: { lead: Lead; full?: boolean
       ) : null}
       {skip ? <p data-testid="fu-auto-skip">{skip}</p> : null}
       {earlier ? <p data-testid="fu-earlier-note">{earlier}</p> : null}
+      {added ? (
+        <p className={full ? "" : "truncate"} title={full ? undefined : added} data-testid="fu-added-by">
+          {added}
+        </p>
+      ) : null}
       {contact ? (
         <p className={look} title={full ? undefined : contact} data-testid="il-contact-state">
           {contact}

@@ -2,6 +2,7 @@
 //
 //   1. read     finished AI calls (COMPLETED, ended after the mode left Off, settled 2 min) whose outcome or insights
 //               say interested → one lead each ("analysing"). Calls are only read: nothing on the call is changed.
+//               0067: while Full auto runs, also the calls of the other ticked stages (scanOtherStages).
 //   2. analyse  the transcript with the AI (analysis.ts), and save the CONSENT EVIDENCE (the exact transcript lines,
 //               the call id and the times). Interested with evidence → "new" (a person clicks Send template). Interested
 //               without evidence, an analysis failure or an invalid answer → Needs review. Nothing is ever sent here.
@@ -24,9 +25,9 @@
 // and Full auto decide with the SAME function (autoRules.decideForAuto: the 0.85 floor and the extended rules). Off:
 // only step 4 runs. Never throws for one bad row: it is logged and the tick moves on.
 
-import { DEFAULT_AI_CALL_LANGUAGE, isInterested, startOfTodayIn, type AiCallInterest } from "@dispatch/shared";
+import { DEFAULT_AI_CALL_LANGUAGE, isInterested, stageForCallResult, startOfTodayIn, type AiCallInterest } from "@dispatch/shared";
 import type { InterestedLead, InterestedLeadSettings } from "@prisma/client";
-import { ANALYSE_BATCH, ANALYSIS_RETRY_FOR_MS, ANALYSIS_RETRY_MS, RESULT_FOLLOW_MS, SCAN_BATCH, SCAN_SETTLE_MS, STOP_HEARD_REASON, stopAutoOptOut } from "../../config/interestedLeads.js";
+import { ANALYSE_BATCH, ANALYSIS_RETRY_FOR_MS, ANALYSIS_RETRY_MS, RESULT_FOLLOW_MS, SCAN_BATCH, SCAN_SETTLE_MS, STAGE_SCAN_BACK_MS, STAGE_SCAN_MAX, STOP_HEARD_REASON, stopAutoOptOut } from "../../config/interestedLeads.js";
 import { whatsappConfig } from "../../config/whatsapp.js";
 import { logger } from "../../logger.js";
 import { prisma } from "../../prisma.js";
@@ -45,7 +46,9 @@ import { refreshPendingCopies } from "../callFollowups/catalog.js";
 import { runDueFollowUps } from "../callFollowups/schedule.js";
 import { emailTick } from "../emailFollowups/tick.js";
 import { autoSendTick } from "./autoSend.js";
-import { noteWhatsAppPassedBy } from "./autoTimeline.js";
+import { noteNotSent, noteWhatsAppPassedBy } from "./autoTimeline.js";
+import { autoStagesOf, callProblem, FINISHED, isInterestedLead, leadBox, noResultYet, type AutoStage } from "./stages.js";
+import { cancelPersonStopped } from "./waiting.js";
 import { sweepLateDrafts } from "./draftGuard.js";
 import { decideForAuto } from "./autoRules.js";
 
@@ -78,6 +81,8 @@ export async function interestedLeadsTick(now = new Date()): Promise<TickSummary
   }
   sum.synced = await syncResults(now);
   if (modeOf(s) !== "off") await step("the templates waiting for approval could not be checked", () => refreshPendingCopies(now));
+  // 0067: before anything goes out: a customer a person closed since the call gets no waiting message.
+  if (modeOf(s) !== "off") await step("waiting messages of closed customers could not be cancelled", () => cancelPersonStopped(now));
   // 0063: what a person scheduled goes first, then Full auto (they share the gap between messages).
   await step("scheduled follow-ups failed this tick", async () => void (sum.scheduledSent = (await runDueFollowUps(now)).sent));
   if (effectiveMode(s) === "full_auto") {
@@ -105,12 +110,12 @@ async function step(what: string, fn: () => Promise<unknown>) {
 
 /* ------------------------------------------------------------------ 1. read finished calls */
 
-async function callLanguage(runId: string): Promise<string> {
+export async function callLanguage(runId: string): Promise<string> {
   const pinned = await prisma.aiCallRunFlow.findUnique({ where: { runId }, select: { flowVersion: { select: { flow: { select: { language: true } } } } } }).catch(() => null);
   return pinned?.flowVersion?.flow?.language ?? DEFAULT_AI_CALL_LANGUAGE;
 }
 
-function looksInterested(outcome: string | null, insights: unknown): boolean {
+export function looksInterested(outcome: string | null, insights: unknown): boolean {
   if (outcome && DECLINED.has(outcome)) return false;
   if (outcome === "interested") return true;
   const interest = insights && typeof insights === "object" && !Array.isArray(insights) ? (insights as { interest?: AiCallInterest }).interest : undefined;
@@ -161,7 +166,64 @@ async function scanCalls(s: InterestedLeadSettings, now: Date): Promise<{ scanne
   }
   const last = logs[logs.length - 1]?.endedAt;
   if (last) await prisma.interestedLeadSettings.update({ where: { id: s.id }, data: { scanCursor: last } });
+  if (effectiveMode(s) === "full_auto") await step("the calls of the other ticked stages could not be read", async () => void (created += await scanOtherStages(s, now)));
   return { scanned: logs.length, created };
+}
+
+/**
+ * 0067: calls that ended in another ticked stage (Follow-up needed, Callback requested, …), only while Full auto runs and
+ * only those that ended after the box was turned ON. The AI reads them like an Interested call. A call nobody spoke on, a
+ * customer who hung up without speaking and a wrong person are closed at once with that reason, without asking the AI. A
+ * call without a result yet is looked at again next tick.
+ */
+async function scanOtherStages(s: InterestedLeadSettings, now: Date): Promise<number> {
+  const on = new Map([...autoStagesOf(s)].filter((x): x is [AutoStage, Date] => x[0] !== "INTERESTED" && !!x[1]));
+  if (!on.size || !s.autoFromAt) return 0;
+  const from = Math.max(Math.min(...[...on.values()].map((d) => d.getTime())), s.autoFromAt.getTime(), now.getTime() - STAGE_SCAN_BACK_MS);
+  const logs = (
+    await prisma.aiCallLog.findMany({
+      where: { status: { in: [...FINISHED] }, endedAt: { gt: new Date(from), lte: new Date(now.getTime() - SCAN_SETTLE_MS) } },
+      orderBy: { endedAt: "asc" },
+      take: STAGE_SCAN_MAX,
+      select: { id: true, runId: true, phone: true, customerName: true, status: true, outcome: true, insights: true, startedAt: true, endedAt: true },
+    })
+  )
+    .map((log) => ({ ...log, stage: stageForCallResult(log.status, log.outcome) }))
+    // An interested call is step 1's, whatever its stage.
+    .filter((log) => !noResultYet(log) && !(log.status === "COMPLETED" && looksInterested(log.outcome, log.insights)) && log.endedAt! > (on.get(log.stage as AutoStage) ?? now));
+  if (!logs.length) return 0;
+  const have = new Set((await prisma.interestedLead.findMany({ where: { callLogId: { in: logs.map((l) => l.id) } }, select: { callLogId: true } })).map((l) => l.callLogId));
+  const fresh = logs.filter((l) => !have.has(l.id)).slice(0, SCAN_BATCH);
+  if (!fresh.length) return 0;
+  const waOf = (phone: string) => normalizeWhatsAppPhone(phone, whatsappConfig.defaultCountryCode);
+  const suppressed = await suppressedAmong(fresh.map((l) => waOf(l.phone)));
+  const dnc = await doNotCallSet(now);
+  let created = 0;
+  for (const log of fresh) {
+    const wa = waOf(log.phone);
+    if ((wa && (suppressed.has(wa) || dnc.has(`+${wa}`))) || dnc.has(log.phone)) continue; // never a lead, as in step 1
+    const problem = callProblem(log.stage, log.outcome);
+    try {
+      const lead = await prisma.interestedLead.create({
+        data: {
+          callLogId: log.id,
+          phone: log.phone,
+          waPhone: wa,
+          customerName: log.customerName?.slice(0, 160) ?? null,
+          language: await callLanguage(log.runId),
+          callDate: log.startedAt ?? log.endedAt ?? now,
+          callOutcome: log.outcome,
+          stage: log.stage,
+          ...(problem ? { status: "dismissed", reason: problem.reason } : { status: "analysing" }),
+        },
+      });
+      created++;
+      if (problem) await noteNotSent("whatsapp", lead.id, problem.reason);
+    } catch (err) {
+      if ((err as { code?: string })?.code !== "P2002") logger.warn({ logId: log.id, err: err instanceof Error ? err.message : String(err) }, "interested leads: could not add a lead of another stage");
+    }
+  }
+  return created;
 }
 
 /* ------------------------------------------------------------------ 2. analyse (+ consent evidence) */
@@ -215,16 +277,21 @@ export const stopFlagReason = (line: string | null) =>
  * 0058: a verified stop request on the call → Needs review, flagged for a person (INTERESTED_LEADS_STOP_AUTO_OPTOUT on:
  * the opt-out list right after, which dismisses it); a plain "no" to WhatsApp → Dismissed, and NEVER the opt-out list
  * (a later call where the customer agrees makes a new lead).
+ * 0067: on a call of another stage consent and its evidence decide, not the interest. Without them nobody can send it (no
+ * person may confirm consent there), so one the worker read is closed with its reason instead of filling Needs review;
+ * one a person added stays in Needs review, where they look for it.
  */
-function nextStatus(a: Analysis): { status: string; reason: string | null } {
+function nextStatus(a: Analysis, lead: Pick<InterestedLead, "stage" | "addedByEmail">): { status: string; reason: string | null } {
+  const interestedLead = isInterestedLead(lead);
+  const held = interestedLead || lead.addedByEmail ? "needs_review" : "dismissed";
   if (a.stopRequested) return { status: "needs_review", reason: stopFlagReason(a.stopLine).slice(0, 300) };
-  if (!a.interested) return { status: "not_interested", reason: "The analysis did not find clear interest" };
+  if (interestedLead && !a.interested) return { status: "not_interested", reason: "The analysis did not find clear interest" };
   if (a.stopUnverified)
     return { status: "needs_review", reason: `${STOP_HEARD_REASON}, but its quoted line is not in the transcript: check the call` };
   if (a.whatsappDeclined === true && !a.whatsappConsent) return { status: "dismissed", reason: DECLINED_REASON };
-  if (!a.whatsappConsent) return { status: "needs_review", reason: "No clear WhatsApp consent on the call" };
-  if (a.consentUntied) return { status: "needs_review", reason: CONSENT_UNTIED_REASON };
-  if (!hasCustomerEvidence(a.evidence)) return { status: "needs_review", reason: "No consent evidence: the AI's quoted consent lines were not found in the transcript" };
+  if (!a.whatsappConsent) return { status: held, reason: "No clear WhatsApp consent on the call" };
+  if (a.consentUntied) return { status: held, reason: CONSENT_UNTIED_REASON };
+  if (!hasCustomerEvidence(a.evidence)) return { status: held, reason: "No consent evidence: the AI's quoted consent lines were not found in the transcript" };
   return { status: "new", reason: null };
 }
 
@@ -233,7 +300,8 @@ async function analysePending(now: Date): Promise<{ analysed: number; shadowDeci
   // error (analysedAt = that try) waits ANALYSIS_RETRY_MS before the next try.
   const pending = await prisma.interestedLead.findMany({
     where: { status: "analysing", deletedAt: null, OR: [{ analysedAt: null }, { analysedAt: { lte: new Date(now.getTime() - ANALYSIS_RETRY_MS) } }] },
-    orderBy: { createdAt: "asc" },
+    // 0067: the Interested calls first, then the other stages, then what a person added (NULL sorts first).
+    orderBy: [{ addedByEmail: "asc" }, { stage: "asc" }, { createdAt: "asc" }],
     take: ANALYSE_BATCH,
   });
   let analysed = 0;
@@ -243,7 +311,7 @@ async function analysePending(now: Date): Promise<{ analysed: number; shadowDeci
     const fields = await allowedFields(s);
     try {
       const log = await prisma.aiCallLog.findUnique({ where: { id: lead.callLogId }, select: { transcript: true, providerCallId: true, voiceCallId: true, endedAt: true } });
-      const a = await analyseTranscript((p) => deps().generate(p), log?.transcript ?? null, fields, lead.language);
+      const a = await analyseTranscript((p) => deps().generate(p), log?.transcript ?? null, fields, lead.language, isInterestedLead(lead));
       const evidence = hasCustomerEvidence(a.evidence)
         ? {
             consentLines: evidenceTexts(a.evidence),
@@ -253,8 +321,9 @@ async function analysePending(now: Date): Promise<{ analysed: number; shadowDeci
             consentSource: "ai",
           }
         : {};
-      const next = nextStatus(a);
-      const qualified = next.status === "new" && aiQualifies({ ...a, hasEvidence: hasCustomerEvidence(a.evidence) }, s.confidenceThreshold);
+      const next = nextStatus(a, lead);
+      // Only an Interested call makes an interested lead: tagged and counted as qualified by the AI.
+      const qualified = isInterestedLead(lead) && next.status === "new" && aiQualifies({ ...a, hasEvidence: hasCustomerEvidence(a.evidence) }, s.confidenceThreshold);
       const data = {
         interested: a.interested,
         whatsappConsent: a.whatsappConsent,
@@ -281,7 +350,7 @@ async function analysePending(now: Date): Promise<{ analysed: number; shadowDeci
       if (count && a.stopRequested) await stopRequestOnCall(lead, a.stopLine, now);
       // Phase C: industry, client, listing suggestions and template copy — before the tag, which carries the industry.
       // 0063: also for an interested customer who said no to WhatsApp (dismissed here): Email follow-ups needs the industry.
-      const matched = count && a.interested ? await matchLead(lead.id, now) : null;
+      const matched = count && (isInterestedLead(lead) ? a.interested : next.status !== "dismissed") ? await matchLead(lead.id, now) : null;
       // 0058: the call names a different industry than the contact record: a person checks first — not tagged, not
       // counted as qualified by the AI.
       if (count && qualified && matched?.conflict) {
@@ -351,6 +420,7 @@ async function doNotCallSet(now: Date): Promise<Set<string>> {
 async function shadowDecide(leadId: string, s: InterestedLeadSettings, now: Date): Promise<boolean> {
   const lead = await prisma.interestedLead.findUnique({ where: { id: leadId } });
   if (!lead || lead.deletedAt || lead.status === "not_interested" || lead.status === "analysing") return false;
+  if (lead.addedByEmail || !autoStagesOf(s).has(leadBox(lead) as AutoStage)) return false; // 0067: Full auto never looks at it
   if (await prisma.interestedLeadShadow.findUnique({ where: { leadId }, select: { id: true } })) return false;
   const sentToday = await prisma.interestedLeadShadow.count({ where: { decision: "would_send", decidedAt: { gte: startOfTodayIn(s.timezone, now) } } });
   const { gate, evaluation: e, threshold } = await decideForAuto(lead, s, now, { fresh: false, autoSentToday: sentToday, nextSendAt: null, dnc: await doNotCallSet(now) });

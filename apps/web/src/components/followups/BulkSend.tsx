@@ -12,12 +12,14 @@ import { useToast } from "../toast";
 import { ErrorNote, Modal } from "../ui";
 import { useEarlierMessages } from "./EarlierMessages";
 import { useRefreshFollowUps, type Channel } from "./industry";
-import { fmtWhen } from "./leads";
+import { fmtWhen, reasonText, stageName } from "./leads";
 
 export interface BulkRow {
   id: string;
   name: string;
   template: string | null;
+  /** The stage its call ended in (WhatsApp, 0067). */
+  stage?: string;
   /** Why this one can't go along; null = it is sent. */
   problem: string | null;
 }
@@ -55,6 +57,7 @@ export function BulkSendModal({
   rows,
   schedule,
   hours,
+  note,
   submit,
   onDone,
   onClose,
@@ -63,6 +66,8 @@ export function BulkSendModal({
   rows: BulkRow[];
   schedule: boolean;
   hours?: SendingHours;
+  /** Shown above the buttons (test mode). */
+  note?: string;
   submit: (ids: string[], at: string | null) => Promise<BulkSendResult>;
   /** The leads that were accepted: they leave the selection. */
   onDone: (ids: string[]) => void;
@@ -77,6 +82,8 @@ export function BulkSendModal({
   const skipped = rows.filter((r) => r.problem);
   const perTemplate = new Map<string, number>();
   for (const r of ready) perTemplate.set(r.template ?? "", (perTemplate.get(r.template ?? "") ?? 0) + 1);
+  const perStage = new Map<string, number>();
+  for (const r of ready) if (r.stage) perStage.set(r.stage, (perStage.get(r.stage) ?? 0) + 1);
   const send = useMutation({
     mutationFn: (o: { ids: string[]; at: string | null }) => submit(o.ids, o.at),
     onSuccess: (r, { at }) => {
@@ -136,6 +143,11 @@ export function BulkSendModal({
                     ))}
                   </tbody>
                 </table>
+                {perStage.size ? (
+                  <p className="text-xs text-slate-600" data-testid="fu-bulk-stages">
+                    {t("stages.label")}: {[...perStage].map(([s, n]) => `${stageName(s)} (${formatCount(n)})`).join(", ")}
+                  </p>
+                ) : null}
                 {schedule ? <TimeField value={value} onChange={setValue} channel={channel} hours={hours} /> : null}
                 {timeProblem ? (
                   <p role="alert" className="text-xs text-crit">
@@ -153,6 +165,7 @@ export function BulkSendModal({
                 <Reasons items={skipped.map((r) => ({ name: r.name, error: r.problem! }))} />
               </div>
             ) : null}
+            {note ? <p className="rounded-md bg-warn-soft px-3 py-2 text-xs text-warn">{note}</p> : null}
             {(earlier.error ?? send.error) ? <ErrorNote error={earlier.error ?? send.error} /> : null}
             <div className="flex justify-end gap-2">
               <button type="button" className="btn-ghost" onClick={onClose}>
@@ -169,11 +182,14 @@ export function BulkSendModal({
   );
 }
 
+/** "Not sent: …" from the API: the reason alone, in the reader's language when it is a known one. */
+const reasonOf = (error: string) => reasonText(error.replace(/^Not sent: (?=.*(nobody spoke|hung up|wrong person))/, ""));
+
 const Reasons = ({ items }: { items: { name: string; error: string }[] }) => (
   <ul className="max-h-48 space-y-1 overflow-y-auto rounded-md bg-surface-muted px-3 py-2 text-xs text-slate-600" data-testid="fu-bulk-reasons">
     {items.map((i, n) => (
       <li key={n}>
-        <span className="font-medium text-ink">{i.name}</span>: {i.error}
+        <span className="font-medium text-ink">{i.name}</span>: {reasonOf(i.error)}
       </li>
     ))}
   </ul>

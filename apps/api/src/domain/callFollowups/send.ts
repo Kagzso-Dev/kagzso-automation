@@ -17,6 +17,7 @@ import { prisma } from "../../prisma.js";
 import { buildWhatsAppVars } from "../whatsappSend.js";
 import { qualifyLead } from "../interestedLeads/contacts.js";
 import { evidenceTexts, windowState } from "../interestedLeads/rules.js";
+import { isInterestedLead, leadStage, stageLabel, stopHeard } from "../interestedLeads/stages.js";
 import {
   alreadyReceived,
   blockedReason,
@@ -174,6 +175,9 @@ export async function evaluate(
     // 0065: Full auto sending the default message because the industry is unclear (its option is ON): that is the point.
     manualCheck: isManualCheck(lead) && !o.defaultForUnclear,
     consentProblem,
+    stopHeard: stopHeard(lead),
+    // A person's send only (Full auto has its own test mode: the lead then stays for a person).
+    testMode: !!o.actor && o.s.testMode && !stringList(o.s.testAllowlist).includes(lead.waPhone ?? ""),
     suppressed,
     copyName: copy?.name ?? null,
     duplicate,
@@ -352,10 +356,11 @@ export async function sendFollowUp(leadId: string, input: SendInput, actor: Acto
     type: "manual_sent",
     leadId,
     newValue: copy.name.slice(0, 64),
-    detail: `${lead.customerName ?? lead.phone} — attempt ${attempt}${scheduled ? "; scheduled" : ""}${e.listing ? `; listing ${e.listing.title}` : ""}`.slice(0, 500),
+    detail: `${lead.customerName ?? lead.phone} — attempt ${attempt}${scheduled ? "; scheduled" : ""}${isInterestedLead(lead) ? "" : `; ${stageLabel(leadStage(lead))}`}${e.listing ? `; listing ${e.listing.title}` : ""}`.slice(0, 500),
     actor,
   });
-  // A person sending it is a person approving it: qualified (by a person) and moved to WhatsApp Contacts, tagged.
-  await qualifyLead(leadId, "person", actor).catch((err) => logger.warn({ leadId, err: err instanceof Error ? err.message : String(err) }, "call follow-ups: move to WhatsApp Contacts failed"));
+  // A person sending it is a person approving it: qualified (by a person) and moved to WhatsApp Contacts, tagged. Not a
+  // lead of another call stage (0067): it is not an interested one.
+  if (isInterestedLead(lead)) await qualifyLead(leadId, "person", actor).catch((err) => logger.warn({ leadId, err: err instanceof Error ? err.message : String(err) }, "call follow-ups: move to WhatsApp Contacts failed"));
   return leadView((await prisma.interestedLead.findUnique({ where: { id: leadId } }))!, new Map(), null, null, { copyName: copy.name });
 }

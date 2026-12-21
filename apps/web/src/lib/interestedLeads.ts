@@ -6,6 +6,7 @@
 // Contacts: "Interested: <field>" tag badges and a tag filter (components/interestedLeads/ContactTags.tsx).
 
 import { useQuery } from "@tanstack/react-query";
+import type { AiCallStage } from "@dispatch/shared";
 import { labels } from "../i18n";
 import { api } from "./api";
 import type { Received } from "./earlierMessages";
@@ -121,6 +122,11 @@ export interface Settings {
   paused?: { at: string; reason: string | null; byEmail: string | null } | null;
   autoFromAt?: string | null;
   nextAutoSendAt?: string | null;
+  // Migration 0067 (absent on an older API): one box per call stage, and the random delay before an automatic send.
+  autoStages?: { stage: AiCallStage; on: boolean; since: string | null }[];
+  randomDelayEnabled?: boolean;
+  randomDelayMinSec?: number;
+  randomDelayMaxSec?: number;
   limits: {
     threshold: { min: number; max: number };
     dailyCap: { min: number; max: number };
@@ -163,9 +169,11 @@ export interface ConsentEvidence {
 
 /** Why automatic sending passed a call by: the first switch that is off (the API: interestedLeads/autoSkip.ts). */
 export interface AutoSkip {
-  code: "auto_off" | "industry_off" | "test_mode";
+  code: "auto_off" | "stage_off" | "industry_off" | "test_mode";
   /** industry_off: the industry whose switch is off. */
   industry: string | null;
+  /** stage_off: the call stage whose box is off (0067). */
+  stage?: string;
 }
 
 export interface Lead {
@@ -259,6 +267,14 @@ export interface Lead {
   transcriptComment?: string | null;
   scheduledAt?: string | null;
   scheduledByEmail?: string | null;
+  // Migration 0067 (absent on an older API): the stage the call ended in; whether it is an Interested lead (only those can
+  // be approved or confirmed by hand); who added it from the Voicecall customers (then never sent automatically); the AI
+  // heard "don't contact me" without a quote (never sent); when Full auto will send it (null = it is not waiting).
+  stage?: AiCallStage;
+  interestedLead?: boolean;
+  addedByEmail?: string | null;
+  stopHeard?: boolean;
+  willSendAt?: string | null;
   /** How many numbers were in the call run this call belongs to. */
   runTotal?: number | null;
   createdAt: string;

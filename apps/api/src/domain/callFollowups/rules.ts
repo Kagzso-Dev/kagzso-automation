@@ -389,6 +389,8 @@ export type BlockCode =
   | "mode_off"
   | "not_sendable"
   | "industry_unconfirmed"
+  | "stop_heard" // 0067
+  | "test_mode" // 0067
   | "no_consent_evidence"
   | "suppressed"
   | "no_template"
@@ -433,6 +435,9 @@ export function unsafeMappingText(unsafe: readonly string[]): string {
 
 export const MANUAL_CHECK_TEXT = "Manual Check: listen to the call and choose the industry or Generic first";
 
+export const STOP_HEARD_TEXT = "The AI heard a request not to be contacted on this call. It is never sent: use Add to opt-out if the customer said so.";
+export const TEST_MODE_TEXT = "Test mode is ON: this number is not on the test allowlist (Settings, Interested leads).";
+
 export interface Block {
   code: BlockCode;
   reason: string;
@@ -449,6 +454,10 @@ export interface BlockInput {
    * transcript, or the customer said no on the call), or null when there is.
    */
   consentProblem: string | null;
+  /** 0067: the AI heard "don't contact me" but could not quote it. Never sent, whoever clicks. */
+  stopHeard?: boolean;
+  /** 0067: test mode is ON and the number is not on its allowlist: it counts for a person's send too. */
+  testMode?: boolean;
   /** Why the number may not be messaged (this feature's opt-out list, the existing do-not-contact lists, an opted-out contact), or null. */
   suppressed: string | null;
   copyName: string | null;
@@ -472,8 +481,10 @@ export function followUpBlocks(i: BlockInput): Block[] {
   if (i.modeOff) add("mode_off", "Interested leads is Off: choose Review first in Settings to send.");
   if (i.notSendable) add("not_sendable", i.notSendable);
   if (i.manualCheck) add("industry_unconfirmed", `${MANUAL_CHECK_TEXT}.`);
+  if (i.stopHeard) add("stop_heard", STOP_HEARD_TEXT);
   if (i.consentProblem) add("no_consent_evidence", i.consentProblem);
   if (i.suppressed) add("suppressed", `${i.suppressed}.`);
+  if (i.testMode) add("test_mode", TEST_MODE_TEXT);
   if (!i.copyName) add("no_template", "No approved template copy for this industry and language, and no default message set: add one in Templates.");
   else {
     if (i.duplicate) add("duplicate_template", "This number already received this template (from this or any other feature).");

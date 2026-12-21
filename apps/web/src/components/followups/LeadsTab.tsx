@@ -21,9 +21,10 @@ import { ErrorNote } from "../ui";
 import { BulkSendModal, type BulkRow } from "./BulkSend";
 import { useRefreshFollowUps } from "./industry";
 import { LeadDrawer } from "./LeadDrawer";
-import { ALL, applyFilters, canSend, dateFilters, filterCount, followUpStatus, NO_FILTERS, statusFiltersFor, tabOfStatus, who, type Filters, type LeadListTab } from "./leads";
+import { ALL, applyFilters, canSend, dateFilters, filterCount, followUpStatus, NO_FILTERS, STAGE_FILTERS, stageName, statusFiltersFor, tabOfStatus, who, type Filters, type LeadListTab, type StageFilter } from "./leads";
 import { LeadCards, LeadsTable, ListSkeleton, templateOf, useDesktop, type LeadActions } from "./LeadsList";
 import { Empty } from "./parts";
+import { StageCustomers } from "./StageCustomers";
 import { ListSearch, useSearchTerm } from "../ListSearch";
 
 export interface LeadPage {
@@ -31,14 +32,14 @@ export interface LeadPage {
   items: Lead[];
 }
 /** GET /leads. `language`: one language's code, or "all". */
-export const fetchLeads = (q: { tab: LeadListTab; language: string; page: number; pageSize: number; search?: string }) =>
+export const fetchLeads = (q: { tab: LeadListTab; language: string; page: number; pageSize: number; search?: string; stage?: string }) =>
   api<LeadPage>(
-    `${INTERESTED_LEADS_API}/leads?tab=${q.tab}${q.language === ALL ? "" : `&language=${encodeURIComponent(q.language)}`}&page=${q.page}&pageSize=${q.pageSize}${q.search ? `&search=${encodeURIComponent(q.search)}` : ""}`,
+    `${INTERESTED_LEADS_API}/leads?tab=${q.tab}${q.language === ALL ? "" : `&language=${encodeURIComponent(q.language)}`}&page=${q.page}&pageSize=${q.pageSize}${q.stage && q.stage !== ALL ? `&stage=${q.stage}` : ""}${q.search ? `&search=${encodeURIComponent(q.search)}` : ""}`,
   );
 
 const READ = 100; // the API's largest page
 const FILTER_MAX = 500;
-async function fetchNewest(q: { tab: LeadListTab; language: string; search?: string }): Promise<LeadPage> {
+async function fetchNewest(q: { tab: LeadListTab; language: string; search?: string; stage?: string }): Promise<LeadPage> {
   const first = await fetchLeads({ ...q, page: 1, pageSize: READ });
   const pages = Math.min(Math.ceil(first.total / READ), FILTER_MAX / READ);
   const rest = await Promise.all(Array.from({ length: Math.max(0, pages - 1) }, (_, i) => fetchLeads({ ...q, page: i + 2, pageSize: READ })));
@@ -47,6 +48,7 @@ async function fetchNewest(q: { tab: LeadListTab; language: string; search?: str
 
 /** Why a picked lead can't go out with the others (the API has the last word); null = it goes. */
 function bulkProblem(l: Lead, c: InterestedLeadsConfig): string | null {
+  if (l.stopHeard && ["new", "needs_review", "failed"].includes(l.status)) return t("stages.reason.stop_heard");
   if (l.manualCheck && ["new", "needs_review", "failed"].includes(l.status)) return t("followups.manualCheck");
   if (!canSend(l, c)) return ["new", "needs_review", "failed"].includes(l.status) ? t("consent.none") : t("followups.bulk.notOpen", { status: followUpStatus(l) });
   return l.consent.lines.length ? null : t("followups.bulk.needsConsent");
@@ -66,6 +68,7 @@ export function LeadsTab({ tab, onTab, config, language, industries }: { tab: Le
   // lead: name, phone (with or without +91) and the business on the Voicecall contact.
   const search = useSearchTerm(typed, () => setPage(1));
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const [stage, setStage] = useState<StageFilter | typeof ALL>(ALL); // filtered by the API (0067)
   const [openLead, setOpenLead] = useState<Lead | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [bulk, setBulk] = useState<"send" | "schedule" | "delete" | null>(null);
@@ -84,8 +87,8 @@ export function LeadsTab({ tab, onTab, config, language, industries }: { tab: Le
 
   const filtering = filterCount(filters) > 0;
   const q = useQuery({
-    queryKey: [...INTERESTED_LEADS_KEY, "leads", tab, language, search, filtering ? "filter" : { page, pageSize }],
-    queryFn: () => (filtering ? fetchNewest({ tab, language, search }) : fetchLeads({ tab, language, page, pageSize, search })),
+    queryKey: [...INTERESTED_LEADS_KEY, "leads", tab, language, search, filtering ? "filter" : { page, pageSize }, stage],
+    queryFn: () => (filtering ? fetchNewest({ tab, language, search, stage }) : fetchLeads({ tab, language, page, pageSize, search, stage })),
     // The rows stay while a search or another page loads, never another tab's rows.
     placeholderData: (before, query) => (query?.queryKey[2] === tab ? before : undefined),
   });
@@ -109,6 +112,12 @@ export function LeadsTab({ tab, onTab, config, language, industries }: { tab: Le
     onSuccess: (r) => (r.cancelled ? toast.success(t("followups.bulk.cancelled", { count: r.cancelled })) : toast.error(t("followups.bulk.noneScheduled"))),
     onError: (err) => toast.fromError(err),
     onSettled: refreshAll,
+  });
+  const cancelAuto = useMutation({
+    mutationFn: (id: string) => api(`${INTERESTED_LEADS_API}/leads/${id}/cancel-auto`, { method: "POST", notify: false }),
+    onSuccess: () => toast.success(t("stages.cancelDone")),
+    onError: (err) => toast.fromError(err),
+    onSettled: settled,
   });
   const dismiss = useMutation({
     mutationFn: (id: string) => api(`${INTERESTED_LEADS_API}/leads/${id}/dismiss`, { method: "POST", notify: false }),
@@ -152,11 +161,12 @@ export function LeadsTab({ tab, onTab, config, language, industries }: { tab: Le
     },
     restoring: restore.isPending,
     cancelSchedule: (l) => cancelSchedule.mutate([l.id]),
+    cancelAuto: (l) => cancelAuto.mutate(l.id),
   };
 
   // The picked leads as the list last read them (an industry picked since then has another template).
   const picked = [...selected.values()].map((l) => rows.find((r) => r.id === l.id) ?? l);
-  const bulkRows: BulkRow[] = picked.map((l) => ({ id: l.id, name: who(l), template: templateOf(l), problem: bulkProblem(l, config) }));
+  const bulkRows: BulkRow[] = picked.map((l) => ({ id: l.id, name: who(l), template: templateOf(l), stage: l.stage, problem: bulkProblem(l, config) }));
   const deselect = (ids: string[]) =>
     setSelected((m) => {
       const next = new Map(m);
@@ -187,6 +197,7 @@ export function LeadsTab({ tab, onTab, config, language, industries }: { tab: Le
   };
   const clear = () => {
     setTyped("");
+    setStage(ALL);
     setFilter(NO_FILTERS);
   };
   const list = { leads: rows, config, actions, recorded, selection, restored: restored.row };
@@ -196,7 +207,7 @@ export function LeadsTab({ tab, onTab, config, language, industries }: { tab: Le
 
   return (
     <div className={selected.size ? "pb-20" : ""}>
-      <Toolbar tab={tab} search={typed} onSearch={setTyped} filters={filters} onChange={setFilter} industries={industries} />
+      <Toolbar tab={tab} search={typed} onSearch={setTyped} filters={filters} onChange={setFilter} industries={industries} stage={stage} onStage={(s) => { setStage(s); setPage(1); }} />
       {restoreWarning ? (
         <div role="alert" className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-warn-bright/40 bg-warn-soft px-4 py-2.5 text-sm text-warn" data-testid="il-restore-warning">
           <span>{restoreWarning.text}</span>
@@ -247,13 +258,13 @@ export function LeadsTab({ tab, onTab, config, language, industries }: { tab: Le
           </div>
           <Pagination page={current} pages={pages} pageSize={pageSize} total={total} onPage={setPage} onPageSize={(n) => { setPageSize(n); setPage(1); }} />
         </>
-      ) : search || filtering ? (
+      ) : search || filtering || stage !== ALL ? (
         <Empty
           kind="search"
           title={t("common.noResults")}
           action={
             <button type="button" className="fu-btn" onClick={clear}>
-              {search && !filtering ? t("common.clearSearch") : t("filter.clearAll")}
+              {search && !filtering && stage === ALL ? t("common.clearSearch") : t("filter.clearAll")}
             </button>
           }
         >
@@ -262,6 +273,7 @@ export function LeadsTab({ tab, onTab, config, language, industries }: { tab: Le
       ) : (
         <NoLeads tab={tab} />
       )}
+      {stage !== ALL && tab !== "deleted" ? <StageCustomers key={`${stage} ${language}`} stage={stage} language={language} search={search} canAdd={config.canEdit && config.mode !== "off"} /> : null}
 
       {shown ? <LeadDrawer key={shown.id} lead={shown} config={config} actions={actions} recording={shown.callLogId ? recordings[shown.callLogId] : undefined} onClose={() => setOpenLead(null)} /> : null}
       {dialogLead && dialog.kind === "send" ? <SendModal lead={dialogLead} onClose={closeDialog} /> : null}
@@ -278,6 +290,7 @@ export function LeadsTab({ tab, onTab, config, language, industries }: { tab: Le
           rows={bulkRows}
           schedule={bulk === "schedule"}
           hours={config.sendingHours}
+          note={config.testMode ? t("stages.testNote") : undefined}
           submit={(ids, scheduledAt) => api<BulkSendResult>(`${CALL_FOLLOWUPS_API}/bulk-send`, { method: "POST", json: { items: ids.map((leadId) => ({ leadId })), ...(scheduledAt ? { scheduledAt } : {}) }, notify: false })}
           onDone={deselect}
           onClose={() => setBulk(null)}
@@ -294,6 +307,8 @@ function Toolbar({
   filters: f,
   onChange,
   industries,
+  stage,
+  onStage,
 }: {
   tab: LeadListTab;
   search: string;
@@ -301,9 +316,11 @@ function Toolbar({
   filters: Filters;
   onChange: (patch: Partial<Filters>) => void;
   industries: string[];
+  stage: StageFilter | typeof ALL;
+  onStage: (stage: StageFilter | typeof ALL) => void;
 }) {
   const [open, setOpen] = useState(false); // phones: the filters fold away behind a button
-  const used = filterCount(f);
+  const used = filterCount(f) + (stage === ALL ? 0 : 1);
   const options = f.field === "all" || industries.includes(f.field) ? industries : [f.field, ...industries];
   return (
     <div className="mb-4 flex flex-wrap items-center gap-2" role="group" aria-label={t("filter.group")}>
@@ -311,6 +328,14 @@ function Toolbar({
         <ListFilter size={16} aria-hidden="true" /> {used ? t("filter.buttonUsed", { used }) : t("filter.button")}
       </button>
       <div id="fu-filters" className={`${open ? "grid" : "hidden"} w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap`}>
+        <select className="fu-field sm:w-[160px]" aria-label={t("stages.label")} value={stage} onChange={(e) => onStage(e.target.value as StageFilter)}>
+          <option value={ALL}>{t("stages.all")}</option>
+          {STAGE_FILTERS.map((s) => (
+            <option key={s} value={s}>
+              {stageName(s)}
+            </option>
+          ))}
+        </select>
         <select className="fu-field sm:w-[160px]" aria-label={t("filter.business")} value={f.field} onChange={(e) => onChange({ field: e.target.value })}>
           <option value="all">{t("filter.anyBusiness")}</option>
           {options.map((b) => (

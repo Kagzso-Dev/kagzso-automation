@@ -11,10 +11,10 @@
 
 import type { FollowUpTemplateCopy, InterestedLead, InterestedLeadSettings, Prisma } from "@prisma/client";
 import { AI_CALL_LANGUAGES } from "@dispatch/shared";
-import { STOP_HEARD_REASON } from "../../config/interestedLeads.js";
 import { prisma } from "../../prisma.js";
 import { listEmailTemplates } from "../emailFollowups/templates.js";
 import { consentLinesOf, effectiveMode, getSettings, InterestedLeadsError, logEvent, type Actor } from "../interestedLeads/store.js";
+import { isInterestedLead, stopHeard } from "../interestedLeads/stages.js";
 import { copyUnusable, copyView, sourcesById, templateCheck } from "./catalog.js";
 import { approvalOf } from "./rules.js";
 
@@ -68,7 +68,7 @@ export async function waDefaultFor(lead: InterestedLead, s: InterestedLeadSettin
 }
 
 /** The AI heard "do not contact me" but its quoted line is not in the transcript: a person checks, nothing automatic. */
-export const stopHeard = (lead: Pick<InterestedLead, "reason">): boolean => (lead.reason ?? "").includes(STOP_HEARD_REASON);
+export { stopHeard };
 
 /**
  * A Manual Check lead Full auto may look at for the default message: only the industry is unclear. It stays in Manual
@@ -79,7 +79,8 @@ export function waitsForDefault(lead: InterestedLead, s: InterestedLeadSettings)
     lead.status === "needs_review" &&
     lead.industryConfirmed === false &&
     !lead.industryConfirmedByEmail &&
-    lead.interested === true &&
+    (lead.interested === true || !isInterestedLead(lead)) && // 0067: another call stage needs only the consent
+    !lead.addedByEmail &&
     lead.whatsappConsent === true &&
     consentLinesOf(lead).length > 0 &&
     !lead.deletedAt &&

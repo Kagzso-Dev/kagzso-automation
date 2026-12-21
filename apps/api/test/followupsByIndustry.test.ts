@@ -193,8 +193,9 @@ function settings(o: Record<string, unknown> = {}) {
   if (st) Object.assign(st, o);
   else fake.seed("interestedLeadSettings", { id: "default", templateMapConvertedAt: new Date(), ...o });
 }
+/** Test mode is OFF here: 0067 made it hold a person's send too (its own tests: interestedLeadsStages.test.ts). */
 async function reviewFirst() {
-  settings();
+  settings({ testMode: false });
   expect((await call("PUT", `${IL}/mode`, "ADMIN", { mode: "review_first" })).status).toBe(200);
 }
 beforeAll(async () => {
@@ -1186,6 +1187,7 @@ describe("the default message (0065): WhatsApp and Email", () => {
     process.env.INTERESTED_LEADS_FULL_AUTO_ENABLED = "true";
     settings();
     await emailTemplates();
+    settings({ testMode: true });
     if (!o.own) expect((await call("PUT", `${E}/templates`, "ADMIN", { industryId: ids.rest, language: "ta", templateId: null })).status).toBe(200);
     if (o.noDefault) fake.tables.followUpEmailTemplate = fake.tables.followUpEmailTemplate.filter((l) => l.industryId !== "");
     else expect((await pickDefault(ids.coCopy)).status).toBe(200);
@@ -1215,6 +1217,7 @@ describe("the default message (0065): WhatsApp and Email", () => {
   it("starts OFF with nothing picked; only an admin changes it, ON must be confirmed, and every change is logged", async () => {
     await reviewFirst();
     await emailTemplates();
+    settings({ testMode: true });
     expect(await view("whatsapp")).toMatchObject({ missing: false, unclear: false, state: "none", templateId: null, testMode: true, autoOn: false, options: [{ id: ids.coCopy, name: "Company hello" }] });
     expect(await view("email")).toMatchObject({ missing: false, unclear: false, state: "ready", templateName: "Generic mail", testMode: true });
     for (const r of [await pickDefault(ids.coCopy, "EDITOR"), await option("whatsapp", { missing: true }, "EDITOR"), await option("email", { unclear: true }, "EDITOR")]) expect(r.status).toBe(403);

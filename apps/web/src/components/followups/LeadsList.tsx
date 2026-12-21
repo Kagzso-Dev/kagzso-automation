@@ -9,7 +9,7 @@ import type { useRestoredRows } from "../restoredRows";
 import { Skeleton } from "../ui";
 import { withDefault } from "./DefaultMessage";
 import { Comments, IndustrySelect, RunNumbers } from "./industry";
-import { canApprove, canDismiss, canSend, canSetIndustry, fmtDay, fmtTime, fmtWhen, language, needsIndustry, senderName, who } from "./leads";
+import { canApprove, canDismiss, canSend, canSetIndustry, fmtDay, fmtTime, fmtWhen, language, needsIndustry, senderName, stageName, who } from "./leads";
 import { Avatar, InterestCell, LangChip, PhoneLine, RowMenu, StatusNotes, StatusPills, type MenuItem } from "./parts";
 
 /** What a person can do with a lead (LeadsTab opens the dialogs, which call the API). */
@@ -24,6 +24,8 @@ export interface LeadActions {
   restore: (l: Lead) => void;
   restoring: boolean;
   cancelSchedule: (l: Lead) => void;
+  /** Full auto has it waiting: it is not sent, and stays for a person. */
+  cancelAuto: (l: Lead) => void;
 }
 
 interface ListProps {
@@ -56,6 +58,7 @@ export function RowActions({ lead: l, config: c, actions }: { lead: Lead; config
   const check = c.canEdit && needsIndustry(l);
   const items: (MenuItem | false | undefined)[] = [
     c.canEdit && l.status === "scheduled" && { label: t("followups.bulk.cancel"), icon: <CalendarX size={15} aria-hidden="true" />, onSelect: () => actions.cancelSchedule(l) },
+    c.canEdit && !!l.willSendAt && { label: t("stages.cancel"), icon: <CalendarX size={15} aria-hidden="true" />, onSelect: () => actions.cancelAuto(l) },
     c.canFlag && !l.suppressed && { label: t("action.addOptOut"), icon: <Ban size={15} aria-hidden="true" />, onSelect: () => actions.flag(l, "opt-out") },
     c.canEdit && !!l.suppressed && { label: t("action.removeOptOut"), icon: <RotateCcw size={15} aria-hidden="true" />, onSelect: () => actions.unlist(l) },
     c.canFlag && !l.wrongLead && { label: t("action.wrongLead"), icon: <UserX size={15} aria-hidden="true" />, onSelect: () => actions.flag(l, "wrong-lead") },
@@ -113,6 +116,14 @@ export function Recorded({ lead, recorded }: { lead: Lead; recorded: Set<string>
     </span>
   );
 }
+
+/** The stage the call ended in (0067; nothing on an older API). */
+const CallStage = ({ lead }: { lead: Lead }) =>
+  lead.stage ? (
+    <span className="block font-medium text-slate-600" title={t("stages.label")} data-testid="fu-stage">
+      {stageName(lead.stage)}
+    </span>
+  ) : null;
 
 const COLUMNS = [
   { key: "contact", width: 186 },
@@ -224,6 +235,7 @@ export function LeadsTable({ leads, config, actions, recorded, selection, restor
               <td className="text-xs">
                 <span className="block whitespace-nowrap text-ink">{fmtDay(l.callDate)}</span>
                 <span className="block whitespace-nowrap text-slate-550">{fmtTime(l.callDate)}</span>
+                <CallStage lead={l} />
                 <RunNumbers lead={l} />
                 <Recorded lead={l} recorded={recorded} />
               </td>
@@ -306,6 +318,7 @@ export function LeadCards({ leads, config, actions, recorded, selection, restore
             <LangChip code={l.language} />
             {l.businessName ? <span className="text-ink">{l.businessName}</span> : null}
             <span>{fmtWhen(l.callDate)}</span>
+            <CallStage lead={l} />
             <RunNumbers lead={l} />
             <Recorded lead={l} recorded={recorded} />
           </div>

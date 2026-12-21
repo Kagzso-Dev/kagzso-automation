@@ -2,7 +2,7 @@
 // the PAUSED banner with Resume (and a manual Pause), test mode (on by default; turning it off asks for a
 // confirmation), the test allowlist (at most 20 numbers), the auto daily cap (default 20, never above WhatsApp's
 // limit) and the 0.85 confidence floor. Each industry's auto-send switch is on WhatsApp follow-ups → Templates.
-// PUT /auto/settings, POST /auto/pause, POST /auto/resume.
+// AutoStages.tsx has the call-stage boxes, the random delay and test mode (0067). PUT /auto/settings, POST /auto/pause, POST /auto/resume.
 
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
@@ -11,19 +11,35 @@ import { api } from "../../lib/api";
 import { INTERESTED_LEADS_API, INTERESTED_LEADS_KEY, INTERESTED_LEADS_PATH, type Settings } from "../../lib/interestedLeads";
 import { useConfirm } from "../confirm";
 import { ErrorNote } from "../ui";
+import { RandomDelay, StageBoxes, TestMode } from "./AutoStages";
+
+function useSaveAuto() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (b: Record<string, unknown>) => api<Settings>(`${INTERESTED_LEADS_API}/auto/settings`, { method: "PUT", json: b, notify: "Full auto settings saved" }),
+    onSettled: () => void qc.invalidateQueries({ queryKey: INTERESTED_LEADS_KEY }),
+  });
+}
+
+/** Without Full auto: test mode alone, because it also holds what a person sends (0067). */
+export function TestModePanel({ s }: { s: Settings }) {
+  const save = useSaveAuto();
+  return (
+    <fieldset className="space-y-3 rounded-lg border border-line px-4 py-3" data-testid="il-test-only">
+      <legend className="px-1 text-sm font-semibold text-ink">Test mode</legend>
+      <TestMode s={s} pending={save.isPending} save={save.mutate} />
+      {save.error ? <ErrorNote error={save.error} /> : null}
+    </fieldset>
+  );
+}
 
 export function FullAutoPanel({ s }: { s: Settings }) {
   const qc = useQueryClient();
   const confirm = useConfirm();
-  const [allowlist, setAllowlist] = useState((s.testAllowlist ?? []).join("\n"));
   const [cap, setCap] = useState(String(s.autoDailyCap ?? 20));
-  useEffect(() => setAllowlist((s.testAllowlist ?? []).join("\n")), [s.testAllowlist]);
   useEffect(() => setCap(String(s.autoDailyCap ?? 20)), [s.autoDailyCap]);
   const refresh = () => void qc.invalidateQueries({ queryKey: INTERESTED_LEADS_KEY });
-  const save = useMutation({
-    mutationFn: (b: Record<string, unknown>) => api<Settings>(`${INTERESTED_LEADS_API}/auto/settings`, { method: "PUT", json: b, notify: "Full auto settings saved" }),
-    onSettled: refresh,
-  });
+  const save = useSaveAuto();
   const pause = useMutation({
     mutationFn: () => api(`${INTERESTED_LEADS_API}/auto/pause`, { method: "POST", json: {}, notify: "Full auto paused" }),
     onSettled: refresh,
@@ -35,6 +51,7 @@ export function FullAutoPanel({ s }: { s: Settings }) {
   const limit = s.whatsappLimit?.perDay ?? null;
   const capMax = Math.min(200, limit ?? 200);
   const fullAuto = s.mode === "full_auto";
+  const group = { s, pending: save.isPending, save: save.mutate };
 
   return (
     <fieldset className="space-y-3 rounded-lg border border-line px-4 py-3" data-testid="il-full-auto">
@@ -83,38 +100,8 @@ export function FullAutoPanel({ s }: { s: Settings }) {
         <strong>Auto-sent</strong> tab.
       </p>
 
-      <div className="flex flex-wrap items-center gap-3">
-        <label className="inline-flex items-center gap-2 text-sm text-ink">
-          <input
-            type="checkbox"
-            checked={s.testMode ?? true}
-            disabled={save.isPending}
-            onChange={async (e) => {
-              if (e.target.checked) return save.mutate({ testMode: true });
-              const ok = await confirm({
-                title: "Turn test mode off?",
-                body: "Full auto will then send to EVERY qualified lead of the industries switched on, not only the allowlist. Do this only after the test numbers looked right on the Auto-sent tab.",
-                confirmText: "Turn test mode off",
-                tone: "danger",
-              });
-              if (ok) save.mutate({ testMode: false, confirmTestModeOff: true });
-            }}
-            data-testid="il-test-mode"
-          />
-          Test mode: only send to the allowlist
-        </label>
-      </div>
-
       <div className="grid gap-4 sm:grid-cols-2">
-        <div>
-          <label className="label" htmlFor="il-allowlist">
-            Test allowlist (one WhatsApp number per line, with the country code; at most 20)
-          </label>
-          <textarea id="il-allowlist" className="input min-h-[6rem] font-mono text-xs" value={allowlist} onChange={(e) => setAllowlist(e.target.value)} />
-          <button type="button" className="btn-ghost mt-1" disabled={save.isPending} onClick={() => save.mutate({ testAllowlist: allowlist.split(/[\n,]+/).map((x) => x.trim()).filter(Boolean) })}>
-            Save allowlist
-          </button>
-        </div>
+        <TestMode {...group} />
         <div>
           <label className="label" htmlFor="il-auto-cap">
             Auto daily cap
@@ -126,6 +113,8 @@ export function FullAutoPanel({ s }: { s: Settings }) {
           </button>
         </div>
       </div>
+      <StageBoxes {...group} />
+      <RandomDelay {...group} />
       {save.error ? <ErrorNote error={save.error} /> : null}
       {pause.error ? <ErrorNote error={pause.error} /> : null}
       {resume.error ? <ErrorNote error={resume.error} /> : null}

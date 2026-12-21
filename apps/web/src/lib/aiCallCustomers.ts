@@ -139,6 +139,9 @@ export interface TimelineItem {
   skip?: AutoSkip | null;
   /** An automatic message sent although the customer already had an earlier one: that one's date. */
   earlier?: string;
+  /** 0067, automatic WhatsApp: the stage the call ended in, and when a waiting message can go out. */
+  callStage?: AiCallStage;
+  sendAt?: string | null;
 }
 
 export interface AiCallCustomerDetail {

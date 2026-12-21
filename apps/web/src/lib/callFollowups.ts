@@ -142,6 +142,8 @@ export function sourcesForScope(all: PlaceholderSource[], has: { industry: boole
 /* ------------------------------------------------------------------ Phase C: the manual WhatsApp send of one lead */
 
 export type BlockCode =
+  | "stop_heard"
+  | "test_mode"
   | "mode_off"
   | "not_sendable"
   | "no_consent_evidence"

@@ -1938,6 +1938,13 @@ model InterestedLeadSettings {
   emailDefaultMissingFromAt DateTime?
   emailDefaultUnclearFromAt DateTime?
 
+  // Auto WhatsApp per call stage (0067, domain/interestedLeads/stages.ts). autoStages: { stage: ON since (ISO) }, null =
+  // Interested only (as before). The random delay before an automatic send, in seconds.
+  autoStages         Json?
+  randomDelayEnabled Boolean @default(false)
+  randomDelayMinSec  Int     @default(30)
+  randomDelayMaxSec  Int     @default(180)
+
   @@map("interested_leads_settings")
 }
 
@@ -2021,10 +2028,15 @@ model InterestedLead {
   transcriptComment        String?   @db.VarChar(500)
   scheduledAt              DateTime?
   scheduledByEmail         String?   @db.VarChar(191)
+  // 0067: the call's stage when it is not an Interested lead (null = Interested, every lead from before 0067), and the
+  // person who added it with "Add to follow-ups" (such a lead is never sent automatically).
+  stage                    String?   @db.VarChar(24)
+  addedByEmail             String?   @db.VarChar(191)
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
   @@index([status, createdAt])
+  @@index([stage, createdAt])
   @@index([status, scheduledAt])
   @@index([waPhone])
   @@index([qualifiedBy, qualifiedAt])
@@ -2095,6 +2107,7 @@ model InterestedLeadAuto {
   code            String?   @db.VarChar(32) // the rule that decided (rules.ts GateCode)
   reason          String?   @db.VarChar(300)
   waitUntil       DateTime?
+  sendNotBefore   DateTime? // 0067: the random delay's time, picked once when the lead was ready
   attempts        Int       @default(0) // queue refusals (one retry only)
   sendId          String?   @db.VarChar(191) // interested_leads_sends.id
   industryId      String?   @db.VarChar(191)

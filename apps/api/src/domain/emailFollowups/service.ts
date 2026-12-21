@@ -211,7 +211,7 @@ export async function refreshEmailRow(leadId: string, settings?: InterestedLeadS
   const lead = await leadOf(leadId);
   const row = await rowOf(leadId);
   if (row && !["new", "manual_check"].includes(row.status)) return row;
-  if (!row && (lead.interested !== true || lead.status === "analysing")) return null;
+  if (!row && (lead.interested !== true || lead.status === "analysing" || lead.stage)) return null; // 0067: a stage = a WhatsApp-only lead
   const s = settings ?? (await getSettings());
   const e = await evaluateEmail(lead, row, s, { auto: autoApplies(lead, s) });
   const v = verdictOf(e);
@@ -235,7 +235,7 @@ export async function prepareEmailRows(): Promise<number> {
   let made = 0;
   for (let skip = 0; ; skip += EMAIL_PREPARE_BATCH) {
     const leads = await prisma.interestedLead.findMany({
-      where: { interested: true, status: { not: "analysing" } },
+      where: { interested: true, stage: null, status: { not: "analysing" } },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       skip,
       take: EMAIL_PREPARE_BATCH,
@@ -252,7 +252,7 @@ export async function prepareEmailRows(): Promise<number> {
 /** A template was picked, approved or removed: the open rows of that language are judged again. */
 export async function refreshOpenRows(language: string): Promise<void> {
   const s = await getSettings();
-  const leads = await prisma.interestedLead.findMany({ where: { interested: true, deletedAt: null, language }, orderBy: { createdAt: "desc" }, take: 2000, select: { id: true } });
+  const leads = await prisma.interestedLead.findMany({ where: { interested: true, stage: null, deletedAt: null, language }, orderBy: { createdAt: "desc" }, take: 2000, select: { id: true } });
   const rows = await prisma.interestedLeadEmail.findMany({ where: { leadId: { in: leads.map((l) => l.id) }, status: { in: ["new", "manual_check"] } }, select: { leadId: true } });
   for (const r of rows) await refreshEmailRow(r.leadId, s);
 }
@@ -269,7 +269,7 @@ export async function listEmails(q: { tab: EmailTab; search?: string; language?:
   });
   const search = await leadSearchWhere(q.search, q.language);
   const found = await prisma.interestedLead.findMany({
-    where: { interested: true, deletedAt: null, ...(q.language ? { language: q.language } : {}), ...(search ? { AND: [search] } : {}) },
+    where: { interested: true, stage: null, deletedAt: null, ...(q.language ? { language: q.language } : {}), ...(search ? { AND: [search] } : {}) },
     select: { id: true, restoredAt: true },
     orderBy: { createdAt: "desc" },
     take: 20_000,

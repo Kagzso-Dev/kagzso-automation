@@ -111,7 +111,7 @@ function seedCopies(map: Record<string, string>) {
   }
   const st = fake.tables.interestedLeadSettings.find((r) => r.id === "default");
   if (st) st.templateMapConvertedAt = new Date();
-  else fake.seed("interestedLeadSettings", { id: "default", templateMapConvertedAt: new Date() });
+  else fake.seed("interestedLeadSettings", { id: "default", templateMapConvertedAt: new Date(), testMode: false });
 }
 
 function worker(to: "SENT" | "READ") {

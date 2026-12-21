@@ -146,7 +146,7 @@ async function setup() {
   ids.re = fake.seed("followUpIndustry", { name: "Real estate", keywords: ["flat", "promoters"] }).id;
   const client = fake.seed("followUpClient", { industryId: ids.re, name: "Green Homes", agentIds: ["ag-kayal"] }).id;
   ids.listing = fake.seed("followUpListing", { clientId: client, title: "2 BHK Apartment", location: "Anna Nagar, Chennai", price: "₹65 லட்சம்", photoUrls: ["https://cdn.example.com/a.jpg"], active: true }).id;
-  fake.seed("interestedLeadSettings", { id: "default", templateMapConvertedAt: new Date() });
+  fake.seed("interestedLeadSettings", { id: "default", templateMapConvertedAt: new Date(), testMode: false });
   expect((await call("PUT", `${IL}/mode`, { mode: "review_first" })).status).toBe(200);
   fake.seed("aiCallRunFlow", { runId: "run-ta", flowVersion: { flow: { language: "ta" } } });
   fake.seed("aiAgent", { id: "ag-kayal", name: "Kayal", language: "ta" });

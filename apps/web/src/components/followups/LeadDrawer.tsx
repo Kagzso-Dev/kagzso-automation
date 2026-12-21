@@ -2,7 +2,7 @@
 // and the call's comment (Manual Check: listen, choose it, save, then send), what the customer said, the call (its
 // recording and transcript, admins only) and the message.
 
-import { CircleCheck, Send, TriangleAlert, Undo2, X } from "lucide-react";
+import { CalendarX, CircleCheck, Send, TriangleAlert, Undo2, X } from "lucide-react";
 import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { t } from "../../i18n";
@@ -11,7 +11,7 @@ import { INTERESTED_LEADS_API, INTERESTED_LEADS_KEY, type InterestedLeadsConfig,
 import { CallRecording, type RecordingStatusName } from "../CallRecording";
 import { Spinner } from "../ui";
 import { IndustryCheck, RunNumbers } from "./industry";
-import { canApprove, canSend, canSetIndustry, fmtWhen, metaError, senderName, who } from "./leads";
+import { canApprove, canSend, canSetIndustry, fmtWhen, metaError, senderName, stageName, who } from "./leads";
 import { templateOf, type LeadActions } from "./LeadsList";
 import { Avatar, InterestDetail, LangChip, Overlay, PhoneLine, StatusNotes, StatusPills } from "./parts";
 
@@ -101,7 +101,7 @@ export function LeadDrawer({
               </div>
             </div>
           ) : null
-        ) : lead.reason || lead.autoSkip || lead.earlierNote || lead.contact.result === "skipped" ? (
+        ) : lead.reason || lead.autoSkip || lead.earlierNote || lead.willSendAt || lead.addedByEmail || lead.contact.result === "skipped" ? (
           <div className={`mx-5 mb-5 flex gap-2.5 rounded-lg p-3 ${error ? "bg-crit-soft text-crit" : "bg-warn-soft text-warn"} [&_*]:!text-inherit`}>
             <TriangleAlert size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
             <div className="min-w-0 break-words [&>div]:!mt-0 [&_p]:!text-[13px] [&_p]:leading-relaxed">
@@ -121,6 +121,7 @@ export function LeadDrawer({
         <Section title={t("lead.call")}>
           <div className="text-xs text-slate-550">
             {fmtWhen(lead.callDate)}
+            {lead.stage ? <span data-testid="fu-stage"> · {stageName(lead.stage)}</span> : null}
             <RunNumbers lead={lead} />
           </div>
           {lead.callLogId ? <CallRecording logId={lead.callLogId} status={recording} /> : null}
@@ -154,8 +155,13 @@ export function LeadDrawer({
             </button>
           </Footer>
         ) : null
-      ) : send || approve ? (
+      ) : send || approve || (config.canEdit && lead.willSendAt) ? (
         <Footer>
+          {config.canEdit && lead.willSendAt ? (
+            <button type="button" className="fu-btn flex-1" onClick={() => actions.cancelAuto(lead)}>
+              <CalendarX size={16} aria-hidden="true" /> {t("stages.cancel")}
+            </button>
+          ) : null}
           {approve ? (
             <button type="button" className="fu-btn flex-1" onClick={() => actions.approve(lead)}>
               <CircleCheck size={16} aria-hidden="true" /> {t("common.approve")}
