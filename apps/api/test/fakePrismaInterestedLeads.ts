@@ -134,8 +134,13 @@ const DEFAULTS: Record<string, () => Row> = {
   // The email side (read; the Contact is created and the batch made by the deps a test replaces).
   contact: () => ({ firstName: null, lastName: null, phone: null, businessName: null, customFields: {}, status: "ACTIVE", gender: "unspecified" }),
   template: () => ({ kind: "LETTER", subject: "Hello", htmlBody: "<p>Hi {{first_name}}</p>", textBody: null, variables: [], links: null, meeting: null, imageUrl: null, videoUrl: null, images: null, videos: null }),
-  emailLog: () => ({ status: "QUEUED" }),
+  emailLog: () => ({ status: "QUEUED", idempotencyKey: "", campaignId: null, triggerId: null, subject: null, sentAt: null, failedAt: null }),
   manualSendBatchItem: () => ({ status: "PENDING", error: null, sentAt: null, emailLogId: null }),
+  // Read by the "Already received" check (earlierMessages.ts).
+  manualSendBatch: () => ({ templateId: null, deletedTemplateName: null }),
+  scheduledSendRun: () => ({ batchId: null }),
+  campaign: () => ({ scheduleType: "ONCE" }),
+  trigger: () => ({}),
   aiCallCustomer: () => ({ doNotCall: false, stage: "NOT_CALLED", language: "en", needsReview: false, deletedAt: null }),
   // Read (and, with INTERESTED_LEADS_STOP_AUTO_OPTOUT on, written) by doNotCall.ts: the call → customer link, the
   // customer's timeline, its follow-ups (cancelled like a person's "Mark Do not call").

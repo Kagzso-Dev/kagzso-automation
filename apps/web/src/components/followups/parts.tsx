@@ -9,6 +9,7 @@ import { RESULT_LABEL, SUPPRESSION_LABEL, type Lead, type LeadStatus } from "../
 import { ConsentState } from "../interestedLeads/LeadDialogs";
 import { Tooltip } from "../Tooltip";
 import { useToast } from "../toast";
+import { earlierNoteText, ReceivedBadge } from "./EarlierMessages";
 import { autoSkipText, fmtWhen, followUpStatus, initials, isTagged, language, metaError, needsIndustry, who } from "./leads";
 
 /* ================================================================== layers: Escape, Tab, focus */
@@ -438,6 +439,7 @@ export function StatusPills({ lead }: { lead: Lead }) {
           <Ban size={12} aria-hidden="true" /> {SUPPRESSION_LABEL[lead.suppressed]}
         </span>
       ) : null}
+      <ReceivedBadge received={lead.received} />
     </div>
   );
 }
@@ -450,7 +452,8 @@ export function StatusNotes({ lead, full = false }: { lead: Lead; full?: boolean
   const look = full ? "" : "line-clamp-2";
   const scheduled = lead.status === "scheduled" && lead.scheduledAt ? t("followups.scheduledFor", { when: fmtWhen(lead.scheduledAt), name: lead.scheduledByEmail ?? t("common.anAdmin") }) : null;
   const skip = lead.autoSkip ? autoSkipText("whatsapp", lead.autoSkip) : null;
-  if (!reason && !contact && !scheduled && !skip) return null;
+  const earlier = earlierNoteText(lead.earlierNote);
+  if (!reason && !contact && !scheduled && !skip && !earlier) return null;
   return (
     <div className="mt-1 space-y-0.5 text-xs leading-snug text-slate-550">
       {scheduled ? <p>{scheduled}</p> : null}
@@ -460,6 +463,7 @@ export function StatusNotes({ lead, full = false }: { lead: Lead; full?: boolean
         </p>
       ) : null}
       {skip ? <p data-testid="fu-auto-skip">{skip}</p> : null}
+      {earlier ? <p data-testid="fu-earlier-note">{earlier}</p> : null}
       {contact ? (
         <p className={look} title={full ? undefined : contact} data-testid="il-contact-state">
           {contact}

@@ -1,5 +1,7 @@
 import { FailureHelpBox } from "./FailureHelpBox";
 import { AutoSwitches } from "./followups/AutoSwitch";
+import { useCustomerReceived } from "../lib/earlierMessages";
+import { earlierNoteText, ReceivedBadge } from "./followups/EarlierMessages";
 import { autoSkipText } from "./followups/leads";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -1342,6 +1344,7 @@ function DetailBody({ id, onClose, onCallsAllowed }: { id: string; onClose: () =
   const detail = useAiCallCustomerDetail(id);
   const language = useAiCallLanguage(); // this page's language list: "Open the AI agent" goes to its agents
   const recordings = useRecordingStatuses(detail.data?.calls.map((l) => l.id) ?? []); // admins only
+  const received = useCustomerReceived(id);
   const d = detail.data!;
   const c = d.customer;
   const [pick, setPick] = useState<AiCallStage>(c.stage === "QUEUED" || c.stage === "CALLING" ? "FOLLOW_UP_NEEDED" : c.stage);
@@ -1385,6 +1388,11 @@ function DetailBody({ id, onClose, onCallsAllowed }: { id: string; onClose: () =
               .join(" · ") || "—"}
           </div>
           {c.followUpDetail && <div className="mt-1 text-slate-550">Follow-up: {c.followUpDetail}</div>}
+          {received && (
+            <div className="mt-1.5">
+              <ReceivedBadge received={received} />
+            </div>
+          )}
         </div>
         <div className="text-right">
           <StageBadge stage={c.stage} noAnswerCount={c.noAnswerCount} noAnswerMax={d.noAnswerMax} />
@@ -1537,6 +1545,7 @@ function DetailBody({ id, onClose, onCallsAllowed }: { id: string; onClose: () =
               {t.defaultUsed && <div className="text-xs text-slate-550">{defaultUsedText(t.defaultUsed)}</div>}
               {t.detail && <div className="text-xs text-slate-550">{t.detail}</div>}
               {t.skip && <div className="text-xs text-slate-550">{autoSkipText(t.type.startsWith("auto_email") ? "email" : "whatsapp", t.skip)}</div>}
+              {t.earlier && <div className="text-xs text-slate-550">{earlierNoteText(t.earlier)}</div>}
             </li>
           ))}
         </ol>

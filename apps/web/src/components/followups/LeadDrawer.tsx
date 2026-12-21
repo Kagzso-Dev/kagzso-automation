@@ -61,7 +61,7 @@ export function LeadDrawer({
   recording?: RecordingStatusName;
   onClose: () => void;
   /** The Email page: its status, what holds it back, its message and its buttons, instead of WhatsApp's. */
-  email?: { status: ReactNode; reason: string | null; autoSkip: string | null; open: boolean; message: ReactNode; footer: ReactNode };
+  email?: { status: ReactNode; reason: string | null; autoSkip: string | null; earlierNote: string | null; open: boolean; message: ReactNode; footer: ReactNode };
 }) {
   const send = !email && canSend(lead, config);
   const approve = !email && canApprove(lead, config);
@@ -91,16 +91,17 @@ export function LeadDrawer({
 
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         {email ? (
-          email.reason || email.autoSkip ? (
+          email.reason || email.autoSkip || email.earlierNote ? (
             <div className="mx-5 mb-5 flex gap-2.5 rounded-lg bg-warn-soft p-3 text-[13px] leading-relaxed text-warn">
               <TriangleAlert size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
               <div className="min-w-0 space-y-0.5 break-words">
                 {email.reason ? <p>{email.reason}</p> : null}
                 {email.autoSkip ? <p>{email.autoSkip}</p> : null}
+                {email.earlierNote ? <p>{email.earlierNote}</p> : null}
               </div>
             </div>
           ) : null
-        ) : lead.reason || lead.autoSkip || lead.contact.result === "skipped" ? (
+        ) : lead.reason || lead.autoSkip || lead.earlierNote || lead.contact.result === "skipped" ? (
           <div className={`mx-5 mb-5 flex gap-2.5 rounded-lg p-3 ${error ? "bg-crit-soft text-crit" : "bg-warn-soft text-warn"} [&_*]:!text-inherit`}>
             <TriangleAlert size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
             <div className="min-w-0 break-words [&>div]:!mt-0 [&_p]:!text-[13px] [&_p]:leading-relaxed">

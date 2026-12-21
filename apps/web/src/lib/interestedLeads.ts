@@ -8,6 +8,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { labels } from "../i18n";
 import { api } from "./api";
+import type { Received } from "./earlierMessages";
 
 /** The page (Call follow-ups Phase A: "WhatsApp follow-ups"; /interested-leads redirects here). */
 /** How the industry was found: business name, the business named on the call (0058; "stated_conflict" = it differs
@@ -234,6 +235,10 @@ export interface Lead {
   defaultUsed?: "missing" | "unclear" | null;
   /** The switch that kept automatic WhatsApp from it, until it is sent. */
   autoSkip?: AutoSkip | null;
+  /** The last message this customer already received, on any channel, other than this lead's own WhatsApp message. */
+  received?: Received | null;
+  /** Full auto sent it although the customer had an earlier message, of this date. */
+  earlierNote?: string | null;
   listingId?: string | null;
   /** "Full auto" or the person's email, for the last send. */
   sentBy?: string | null;

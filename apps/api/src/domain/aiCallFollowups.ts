@@ -15,6 +15,7 @@ import { aiCallLanguageBlockedReason, asAiCallLanguage } from "./aiCallLanguages
 import { createWhatsAppSendBatch } from "./whatsappSend.js";
 import { getWhatsAppCredentialsView } from "./whatsappCredentials.js";
 import { normalizeWhatsAppPhone } from "./whatsappPhone.js";
+import { alreadyReceived } from "./earlierMessages.js";
 import { enqueueAiCallFollowup } from "../queue/queues.js";
 
 export class FollowupError extends Error {
@@ -237,6 +238,8 @@ export async function approveFollowup(id: string, actorEmail: string): Promise<A
     if (!t) throw new FollowupError(400, "WhatsApp template not found");
     if (!t.providerTemplateName) throw new FollowupError(400, "That WhatsApp template has no Meta template name yet");
     if (!(await getWhatsAppCredentialsView()).configured) throw new FollowupError(503, "WhatsApp is not configured");
+    // The same rule as the WhatsApp follow-ups page: never the same template twice.
+    if (await alreadyReceived(normalizeWhatsAppPhone(c.phone, "91"), templateId)) throw new FollowupError(409, "Already received this template");
   } else {
     // The call is in the customer's list language: its voice backend must be set up and switched on.
     const unavailable = await aiCallLanguageBlockedReason(asAiCallLanguage(c.language));

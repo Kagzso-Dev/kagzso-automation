@@ -4,6 +4,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
+import type { Received } from "./earlierMessages";
 import type { AutoSkip, Lead, SendingHours } from "./interestedLeads";
 
 export const EMAIL_FOLLOWUPS_API = "/api/email-followups";
@@ -20,6 +21,9 @@ export interface EmailState {
   reason: string | null;
   /** The switch that kept automatic email from it, until it is sent. */
   autoSkip?: AutoSkip | null;
+  /** The last message this customer already received, other than this email; and the date of the one an automatic email came after. */
+  received?: Received | null;
+  earlierNote?: string | null;
   address: string | null;
   /** A person typed it: it is not the saved one. */
   addressTyped: boolean;

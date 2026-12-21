@@ -32,6 +32,7 @@ import { logger } from "../../logger.js";
 import { prisma } from "../../prisma.js";
 import { voicecallPickedGender } from "../genderGuess.js";
 import { restoredFirstPage } from "../contactRestore.js";
+import { earlierOfRows, type RowEarlier } from "../earlierMessages.js";
 import { listSearchWhere } from "../listSearch.js";
 import { buildWhatsAppVars, missingTemplateVariables } from "../whatsappSend.js";
 import { industryNames } from "../callFollowups/catalog.js";
@@ -439,12 +440,7 @@ export async function blockedReason(lead: Pick<InterestedLead, "waPhone" | "phon
   return null;
 }
 
-/** The number already received (or is being sent) this template — from any feature, not only this one. */
-export async function alreadyReceived(waPhone: string | null, templateId: string): Promise<boolean> {
-  if (!waPhone) return false;
-  const n = await prisma.whatsAppSend.count({ where: { phone: waPhone, templateId, status: { in: ["QUEUED", "SENDING", "SENT", "DELIVERED", "READ"] } } });
-  return n > 0;
-}
+export { alreadyReceived } from "../earlierMessages.js";
 
 export async function recipientFor(lead: InterestedLead) {
   const { firstName, lastName } = nameFromFull(lead.customerName);
@@ -594,7 +590,7 @@ export function leadView(
   templates: Map<string, TemplateLite>,
   mapped: string | null = null,
   suppressed: string | null = null,
-  extra: { businessName?: string | null; sentBy?: string | null; sentByAt?: Date | null; copyName?: string | null; defaultUsed?: string | null; autoSkip?: AutoSkip | null; marks?: LeadMarks; runTotal?: number | null; industryName?: string | null } = {},
+  extra: { businessName?: string | null; sentBy?: string | null; sentByAt?: Date | null; copyName?: string | null; defaultUsed?: string | null; autoSkip?: AutoSkip | null; earlier?: RowEarlier; marks?: LeadMarks; runTotal?: number | null; industryName?: string | null } = {},
 ) {
   return {
     id: l.id,
@@ -663,6 +659,8 @@ export function leadView(
     copyName: extra.copyName ?? null,
     defaultUsed: extra.defaultUsed ?? null, // 0065: missing | unclear: Full auto used the default message
     autoSkip: extra.autoSkip ?? null, // the switch that keeps automatic WhatsApp from it (autoSkip.ts), until it is sent
+    received: extra.earlier?.received ?? null, // the last message this customer already received (earlierMessages.ts)
+    earlierNote: extra.earlier?.earlierNote ?? null, // it went out automatically after an earlier message, of this date
     listingId: l.listingId,
     sentBy: extra.sentBy ?? null,
     sentByAt: extra.sentByAt ?? null,
@@ -763,6 +761,7 @@ export async function listLeads(q: { tab: LeadTab; search?: string; language?: s
   const autoIds = rows.filter((l) => l.sentVia === "auto").map((l) => l.id);
   const defaultUsed = new Map(autoIds.length ? (await prisma.interestedLeadAuto.findMany({ where: { leadId: { in: autoIds } }, select: { leadId: true, defaultUsed: true } })).map((a) => [a.leadId, a.defaultUsed]) : []);
   const skips = await skipsOf("whatsapp", rows.filter((l) => !l.sentVia && ["new", "needs_review"].includes(l.status)));
+  const earlier = await earlierOfRows("whatsapp", rows, (id) => sends.filter((x) => x.leadId === id).map((x) => x.batchId));
   const runTotals = await runTotalsOf(rows);
   const industryNameOf = await industryNamesOf(rows);
   return {
@@ -777,6 +776,7 @@ export async function listLeads(q: { tab: LeadTab; search?: string; language?: s
         copyName: (l.copyId && copyNames.get(l.copyId)) || null,
         defaultUsed: defaultUsed.get(l.id) ?? null,
         autoSkip: skips.get(l.id) ?? null,
+        earlier: earlier.get(l.id),
         marks: marks.get(l.id),
         runTotal: runTotals.get(l.callLogId) ?? null,
         industryName: (l.industryId && industryNameOf.get(l.industryId)) || null,

@@ -62,6 +62,7 @@ import { linkedinInboxRouter } from "./routes/linkedinInbox.js";
 import { linkedinAssistantRouter } from "./routes/linkedinAssistant.js";
 import { interestedLeadsRouter } from "./routes/interestedLeads.js";
 import { callFollowupsRouter } from "./routes/callFollowups.js";
+import { earlierMessagesRouter } from "./routes/earlierMessages.js";
 import { emailFollowupsRouter } from "./routes/emailFollowups.js";
 import { linkedinInboxTabRouter } from "./routes/linkedinInboxTab.js";
 import { displayLanguagesRouter } from "./routes/displayLanguages.js";
@@ -158,6 +159,7 @@ export function createApp() {
   app.use("/api/display-languages", displayLanguagesRouter); // UI-only: DISPLAY_LANGUAGES_RELEASED (default false)
   app.use("/api/interested-leads", interestedLeadsRouter); // Interested leads (migration 0053): Off by default (Settings); Full auto only with INTERESTED_LEADS_FULL_AUTO_ENABLED
   app.use("/api/email-followups", emailFollowupsRouter); // Email follow-ups (migration 0063): automatic sending OFF by default
+  app.use("/api/earlier-messages", earlierMessagesRouter); // read-only "Already received" check before a follow-up is sent
   app.use("/api/call-followups", callFollowupsRouter); // Call follow-ups catalogue (migration 0055): industries, clients, listings, template copies
   app.use("/api/automation", automationRouter); // LinkedIn + Instagram Automation (migration 0041); every endpoint 404 unless ENABLE_AUTOMATION
   app.use("/api", callCostByFlowRouter);

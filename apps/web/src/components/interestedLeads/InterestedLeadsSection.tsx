@@ -95,6 +95,7 @@ const EVENT_LABEL: Record<string, string> = {
   auto_resumed: "Full auto resumed",
   test_mode_changed: "Test mode",
   industry_changed: "Industry",
+  auto_earlier_message: "Sent after an earlier message",
 };
 
 export function InterestedLeadsSection({ isAdmin }: { isAdmin: boolean }) {

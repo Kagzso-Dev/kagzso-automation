@@ -9,6 +9,7 @@ import type { BulkSendResult } from "../../lib/callFollowups";
 import { EMAIL_FOLLOWUPS_API, EMAIL_FOLLOWUPS_KEY, type EmailItem, type EmailPreview } from "../../lib/emailFollowups";
 import { useToast } from "../toast";
 import { ErrorNote, Modal, Spinner } from "../ui";
+import { useEarlierMessages } from "./EarlierMessages";
 import { readTime, suggestedTime, TimeField } from "./BulkSend";
 import { IndustrySelect, useRefreshFollowUps } from "./industry";
 import { fmtWhen, who } from "./leads";
@@ -51,13 +52,18 @@ export function EmailSendModal({ item, onClose }: { item: EmailItem; onClose: ()
     },
     onSettled: refresh,
   });
+  const earlier = useEarlierMessages();
+  const start = (at: string | null) => earlier.ask({ channel: "email", leads: [{ leadId: lead.id, templateId }] }, { ids: [lead.id], send: () => send.mutate(at) });
   const go = () => {
-    if (!later) return send.mutate(null);
+    if (!later) return start(null);
     const picked = readTime(time);
     if ("problem" in picked) return setTimeProblem(picked.problem);
     setTimeProblem(null);
-    send.mutate(picked.at);
+    start(picked.at);
   };
+  if (earlier.popup) return earlier.popup;
+  // Only the same-template block: the button still opens the popup, which says so and lists what was sent.
+  const sameTemplate = p?.blocks.length === 1 && p.blocks[0]!.code === "duplicate_template";
   return (
     <Modal open onClose={onClose} title={t("emailFollowups.preview.title", { name })} wide>
       <div className="space-y-4 text-sm" data-testid="ef-send-modal">
@@ -136,12 +142,12 @@ export function EmailSendModal({ item, onClose }: { item: EmailItem; onClose: ()
             ) : null}
           </>
         ) : null}
-        {send.error ? <ErrorNote error={send.error} /> : null}
+        {(earlier.error ?? send.error) ? <ErrorNote error={earlier.error ?? send.error} /> : null}
         <div className="flex justify-end gap-2">
           <button type="button" className="btn-ghost" onClick={onClose}>
             {t("common.cancel")}
           </button>
-          <button type="button" className="btn-primary" disabled={!p?.canSend || unsaved || preview.isFetching || send.isPending} onClick={go}>
+          <button type="button" className="btn-primary" disabled={!(p?.canSend || sameTemplate) || unsaved || preview.isFetching || earlier.checking || send.isPending} onClick={go}>
             {later ? t("emailFollowups.preview.schedule") : t("emailFollowups.preview.sendNow")}
           </button>
         </div>

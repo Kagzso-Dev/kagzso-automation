@@ -16,6 +16,7 @@ import { useToast } from "../toast";
 import { ErrorNote } from "../ui";
 import { BulkSendModal, type BulkRow } from "./BulkSend";
 import { withDefault } from "./DefaultMessage";
+import { earlierNoteText, ReceivedBadge } from "./EarlierMessages";
 import { EmailSendModal } from "./EmailSendModal";
 import { Comments, IndustrySelect, RunNumbers, useRefreshFollowUps } from "./industry";
 import { LeadDrawer } from "./LeadDrawer";
@@ -245,6 +246,7 @@ export function EmailTab({ tab, language, config }: { tab: EmailList; language: 
             status: <EmailPills email={shown.email} />,
             reason: noteOf(shown.email),
             autoSkip: skipOf(shown.email),
+            earlierNote: earlierNoteText(shown.email.earlierNote),
             open: isOpen(shown.email),
             message: <EmailFacts email={shown.email} />,
             footer:
@@ -290,6 +292,7 @@ function EmailPills({ email: e }: { email: EmailState }) {
         <Icon size={12} className={e.status === "sending" ? "animate-spin" : ""} aria-hidden="true" /> {statusText(e)}
       </span>
       {result ? <span className={`${PILL} ${e.result === "bounced" || e.result === "complained" ? TONE.crit : TONE.grey}`}>{result}</span> : null}
+      <ReceivedBadge received={e.received} />
     </div>
   );
 }
@@ -297,6 +300,7 @@ function EmailPills({ email: e }: { email: EmailState }) {
 function Status({ email: e }: { email: EmailState }) {
   const note = noteOf(e);
   const skip = skipOf(e);
+  const earlier = earlierNoteText(e.earlierNote);
   const name = sender(e);
   return (
     <>
@@ -310,6 +314,11 @@ function Status({ email: e }: { email: EmailState }) {
       {skip ? (
         <p className="mt-0.5 text-xs leading-snug text-slate-550" data-testid="fu-auto-skip">
           {skip}
+        </p>
+      ) : null}
+      {earlier ? (
+        <p className="mt-0.5 text-xs leading-snug text-slate-550" data-testid="fu-earlier-note">
+          {earlier}
         </p>
       ) : null}
     </>

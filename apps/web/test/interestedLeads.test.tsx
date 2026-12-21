@@ -126,6 +126,7 @@ vi.mock("../src/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/lib/api")>()),
   api: vi.fn(async (path: string, opts: { method?: string; json?: any } = {}) => {
     const method = opts.method ?? "GET";
+    if (path === "/api/earlier-messages") return { items: [] }; // earlierMessages.test.tsx
     s.calls.push({ path, method, json: opts.json });
     const B = "/api/interested-leads";
     // Call follow-ups Phase C: the "WhatsApp" send modal's options, preview and send.

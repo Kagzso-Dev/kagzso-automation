@@ -459,6 +459,30 @@ describe("follow-up approval (Send Queue)", () => {
     expect(createWhatsAppSendBatch).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["QUEUED", "SENDING", "SENT", "DELIVERED", "READ"])("WhatsApp: a template this number already received (%s) is refused, and the follow-up keeps waiting", async (status) => {
+    T("whatsAppTemplate").push({ id: "tpl-1", providerTemplateName: "a" }, { id: "tpl-2", providerTemplateName: "b" });
+    T("whatsAppSend").push({ id: "s1", phone: "919876543210", templateId: "tpl-1", status });
+    const c = await customers.createCustomer(input({ whatsappOptIn: true }) as any, ADMIN);
+    const f = await followups.createManualFollowup(c.id, { channel: "WHATSAPP" }, ADMIN);
+    await followups.editFollowup(f.id, { whatsappTemplateId: "tpl-1" }, ADMIN);
+    await expect(followups.approveFollowup(f.id, ADMIN)).rejects.toMatchObject({ status: 409, message: "Already received this template" });
+    expect(pending(c.id)).toHaveLength(1);
+    expect(createWhatsAppSendBatch).not.toHaveBeenCalled();
+    // Another template may still go.
+    await followups.editFollowup(f.id, { whatsappTemplateId: "tpl-2" }, ADMIN);
+    expect((await followups.approveFollowup(f.id, ADMIN)).status).toBe("APPROVED");
+  });
+
+  it.each(["FAILED", "SKIPPED", "CANCELLED"])("WhatsApp: the same template that was not received (%s) can be approved", async (status) => {
+    T("whatsAppTemplate").push({ id: "tpl-1", providerTemplateName: "a" });
+    T("whatsAppSend").push({ id: "s1", phone: "919876543210", templateId: "tpl-1", status });
+    const c = await customers.createCustomer(input({ whatsappOptIn: true }) as any, ADMIN);
+    const f = await followups.createManualFollowup(c.id, { channel: "WHATSAPP" }, ADMIN);
+    await followups.editFollowup(f.id, { whatsappTemplateId: "tpl-1" }, ADMIN);
+    expect((await followups.approveFollowup(f.id, ADMIN)).status).toBe("APPROVED");
+    expect(createWhatsAppSendBatch).toHaveBeenCalledTimes(1);
+  });
+
   it("WhatsApp follow-ups need opt-in", async () => {
     const c = await customers.createCustomer(input({ whatsappOptIn: false }) as any, ADMIN);
     await expect(followups.createManualFollowup(c.id, { channel: "WHATSAPP" }, ADMIN)).rejects.toMatchObject({ status: 400 });

@@ -12,6 +12,7 @@ import type { QueueViewProps } from "../pages/SendQueue";
 import { DeleteHistoryButton } from "./DeleteHistoryButton";
 import { QueueEmptyState, QueueFilterBar } from "./sendQueue/QueueChrome";
 import { NoSearchResults, useSearchTerm } from "./ListSearch";
+import { useEarlierMessages } from "./followups/EarlierMessages";
 
 /**
  * Send Queue → "AI Call follow-ups": drafts created after AI calls. Nothing is
@@ -92,9 +93,27 @@ export function AiCallFollowupsQueue({ view, setView }: QueueViewProps) {
     onSuccess: refresh,
     onError: (err) => toast.fromError(err, "Could not reject"),
   });
+  // A WhatsApp message to a customer who already received one: the warning instead of the plain confirm.
+  const earlier = useEarlierMessages();
+  const askApprove = (f: AiCallFollowup) =>
+    f.channel === "WHATSAPP" ? earlier.ask({ followupId: f.id }, { ids: [f.id], send: (_ids, warned) => (warned ? approve.mutate(f.id) : void confirmApprove(f)) }) : void confirmApprove(f);
+  const confirmApprove = async (f: AiCallFollowup) => {
+    const c = f.customer;
+    const ok = await confirm({
+      title: f.channel === "WHATSAPP" ? "Send this WhatsApp message?" : "Schedule this call?",
+      body:
+        f.channel === "WHATSAPP"
+          ? `It is queued now with the WhatsApp sender to ${c ? formatPhoneDisplay(c.phone) : "the customer"}.`
+          : `The AI agent will call ${c ? formatPhoneDisplay(c.phone) : "the customer"} at ${f.scheduledAt ? formatDateTime(f.scheduledAt) : "the next free slot"}.`,
+      confirmText: "Approve",
+    });
+    if (ok) approve.mutate(f.id);
+  };
 
   return (
     <div>
+      {earlier.popup}
+      {earlier.error ? <ErrorNote error={earlier.error} /> : null}
       {/* Upload new file / Download all history for this tab sit in the Send Queue header. */}
       <QueueFilterBar
         status={status}
@@ -233,19 +252,9 @@ export function AiCallFollowupsQueue({ view, setView }: QueueViewProps) {
                       <div className="flex flex-col items-end gap-1.5">
                         <button
                           className="btn-primary px-3 py-1 text-xs"
-                          disabled={approve.isPending || blocked}
+                          disabled={approve.isPending || earlier.checking || blocked}
                           title={blocked ? "Customer deleted or on the do-not-call list" : undefined}
-                          onClick={async () => {
-                            const ok = await confirm({
-                              title: f.channel === "WHATSAPP" ? "Send this WhatsApp message?" : "Schedule this call?",
-                              body:
-                                f.channel === "WHATSAPP"
-                                  ? `It is queued now with the WhatsApp sender to ${c ? formatPhoneDisplay(c.phone) : "the customer"}.`
-                                  : `The AI agent will call ${c ? formatPhoneDisplay(c.phone) : "the customer"} at ${f.scheduledAt ? formatDateTime(f.scheduledAt) : "the next free slot"}.`,
-                              confirmText: "Approve",
-                            });
-                            if (ok) approve.mutate(f.id);
-                          }}
+                          onClick={() => askApprove(f)}
                         >
                           Approve
                         </button>

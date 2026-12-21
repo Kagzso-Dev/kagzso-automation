@@ -23,6 +23,7 @@ const s = vi.hoisted(() => ({
   shadowReady: true,
   dnc: false,
   timeline: [] as unknown[],
+  earlier: [] as unknown[],
   writes: [] as { path: string; json?: unknown }[],
 }));
 
@@ -44,6 +45,7 @@ vi.mock("../src/lib/api", async (importOriginal) => {
   return {
     ...real,
     api: vi.fn(async (path: string, opts: { method?: string; json?: any } = {}) => {
+      if (path === "/api/earlier-messages") return { items: s.earlier }; // a question, not a write
       if ((opts.method ?? "GET") !== "GET") {
         s.writes.push({ path, json: opts.json });
         // The one shared setting: every page reads it back from here.
@@ -85,7 +87,7 @@ const toggle = async (c: "whatsapp" | "email") => within(await box(c)).getByRole
 
 beforeEach(() => {
   Object.assign(s, {
-    role: "ADMIN", shadowReady: true, dnc: false, timeline: [], writes: [],
+    role: "ADMIN", shadowReady: true, dnc: false, timeline: [], earlier: [], writes: [],
     wa: { mode: "review_first", effectiveMode: "review_first", fullAutoAvailable: true, testMode: true, autoIndustries: 1, paused: false, sendingHours: HOURS },
     email: { autoEnabled: false, testMode: true, industriesOn: 1 },
   });
@@ -202,6 +204,21 @@ describe("Auto WhatsApp and Auto Email in the Call detail", () => {
     expect(entry("WhatsApp sent automatically")).toContain("Doctor template · delivered");
     expect(entry("Email not sent automatically")).toContain("No email address is saved for this customer.");
     expect(entry("WhatsApp queued automatically")).toContain("Generic template");
+  });
+
+  it("Already received: the badge with the last message that arrived, and the note on the Timeline", async () => {
+    const m = { channel: "whatsapp", kind: "template", template: "Menu", by: "person" };
+    s.earlier = [{ id: "c-1", received: true, lastAt: "2026-11-10T06:00:00Z", blocked: false, messages: [{ ...m, at: "2026-11-12T06:00:00Z", status: "failed" }, { ...m, at: "2026-11-10T06:00:00Z", status: "read" }] }];
+    s.timeline = [{ at: "2026-12-17T10:00:00Z", type: "auto_whatsapp_sent", stage: null, detail: "Doctor template", actor: null, earlier: "2026-11-10T06:00:00Z" }];
+    await open();
+    expect((await screen.findByTestId("fu-received")).textContent).toContain("Already received · 10 Nov");
+    expect(screen.getByText("WhatsApp sent automatically").closest("li")!.textContent).toContain("Already received an earlier message (10 Nov, ");
+  });
+
+  it("no earlier message: no badge", async () => {
+    await open();
+    await box("whatsapp");
+    expect(screen.queryByTestId("fu-received")).toBeNull();
   });
 
   it("the Timeline says the default message was used and why, also when it failed, in the reader's language", async () => {

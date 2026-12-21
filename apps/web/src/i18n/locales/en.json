@@ -715,5 +715,38 @@
       "save": "Save",
       "saved": "Settings saved"
     }
+  },
+  "earlier": {
+    "title": "This customer already received a message",
+    "bulkTitle_one": "{value} of {total} customers already received a message",
+    "bulkTitle_other": "{value} of {total} customers already received a message",
+    "badge": "Already received",
+    "last": "Last message: {channel}, {when}",
+    "note": "Already received an earlier message ({when})",
+    "blocked": "Blocked: same template already sent",
+    "bulkBlocked_one": "{value} of them is blocked: it is not sent, whatever you choose.",
+    "bulkBlocked_other": "{value} of them are blocked: they are not sent, whatever you choose.",
+    "channel": {
+      "whatsapp": "WhatsApp",
+      "email": "Email"
+    },
+    "inboxReply": "Inbox reply",
+    "deletedTemplate": "Deleted template",
+    "auto": "Sent automatically",
+    "person": "Sent by a person",
+    "status": {
+      "queued": "Queued",
+      "sent": "Sent",
+      "delivered": "Delivered",
+      "read": "Read",
+      "opened": "Opened",
+      "clicked": "Clicked",
+      "failed": "Failed"
+    },
+    "more_one": "and {count} more message",
+    "more_other": "and {count} more messages",
+    "sendAnyway": "Send anyway",
+    "sendAll": "Send to all anyway",
+    "skip": "Skip these customers"
   }
 }

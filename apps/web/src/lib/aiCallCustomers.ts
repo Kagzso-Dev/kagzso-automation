@@ -134,6 +134,8 @@ export interface TimelineItem {
   defaultUsed?: "missing" | "unclear" | null;
   /** The switch that kept it from being sent automatically. */
   skip?: AutoSkip | null;
+  /** An automatic message sent although the customer already had an earlier one: that one's date. */
+  earlier?: string;
 }
 
 export interface AiCallCustomerDetail {

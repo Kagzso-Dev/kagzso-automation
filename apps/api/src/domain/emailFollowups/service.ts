@@ -15,6 +15,7 @@ import { prisma } from "../../prisma.js";
 import { render, RenderError, type RenderInput } from "../../render/render.js";
 import { buildVars } from "../vars.js";
 import { byRestoredFirst, restoredFirstPage } from "../contactRestore.js";
+import { earlierOfRows, type RowEarlier } from "../earlierMessages.js";
 import { defaultOff, NO_DEFAULT, stopHeard, type DefaultWhy } from "../callFollowups/defaults.js";
 import { isManualCheck } from "../callFollowups/industry.js";
 import { MANUAL_CHECK_TEXT, stringList } from "../callFollowups/rules.js";
@@ -290,16 +291,21 @@ export async function listEmails(q: { tab: EmailTab; search?: string; language?:
   const leads = rows.length ? await prisma.interestedLead.findMany({ where: { id: { in: rows.map((r) => r.leadId) } } }) : [];
   const byId = new Map(leads.map((l) => [l.id, l]));
   const open = new Set(rows.filter((r) => ["new", "manual_check"].includes(r.status)).map((r) => r.leadId));
-  const [runTotals, names, skips] = await Promise.all([runTotalsOf(leads), industryNamesOf(leads), skipsOf("email", leads.filter((l) => open.has(l.id)))]);
+  const [runTotals, names, skips, earlier] = await Promise.all([
+    runTotalsOf(leads),
+    industryNamesOf(leads),
+    skipsOf("email", leads.filter((l) => open.has(l.id))),
+    earlierOfRows("email", leads, (id) => rows.filter((r) => r.leadId === id).map((r) => r.batchId)),
+  ]);
   const items = [];
   for (const r of rows) {
     const lead = byId.get(r.leadId);
-    if (lead) items.push(await emailView(lead, r, { runTotal: runTotals.get(lead.callLogId) ?? null, industryName: (lead.industryId && names.get(lead.industryId)) || null, autoSkip: skips.get(lead.id) ?? null }));
+    if (lead) items.push(await emailView(lead, r, { runTotal: runTotals.get(lead.callLogId) ?? null, industryName: (lead.industryId && names.get(lead.industryId)) || null, autoSkip: skips.get(lead.id) ?? null, earlier: earlier.get(lead.id) }));
   }
   return { total, manualCheck, items };
 }
 
-async function emailView(lead: InterestedLead, r: InterestedLeadEmail, { autoSkip, ...extra }: { runTotal: number | null; industryName: string | null; autoSkip?: AutoSkip | null }) {
+async function emailView(lead: InterestedLead, r: InterestedLeadEmail, { autoSkip, earlier, ...extra }: { runTotal: number | null; industryName: string | null; autoSkip?: AutoSkip | null; earlier?: RowEarlier }) {
   const testOnly = r.reason === EMAIL_TEST_REASON && ["new", "manual_check"].includes(r.status);
   const customer = await emailDeps()
     .customerFor(lead)
@@ -315,6 +321,9 @@ async function emailView(lead: InterestedLead, r: InterestedLeadEmail, { autoSki
       reason: testOnly ? null : r.reason,
       // The switch that keeps automatic email from it, until it is sent.
       autoSkip: testOnly ? TEST_MODE : (autoSkip ?? null),
+      // The last message this customer already received, and the date of an earlier one an automatic email came after.
+      received: earlier?.received ?? null,
+      earlierNote: earlier?.earlierNote ?? null,
       address: r.email ?? saved,
       addressTyped: !!r.email && r.email !== saved,
       templateName: used?.name ?? next?.template.name ?? null,

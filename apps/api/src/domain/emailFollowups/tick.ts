@@ -14,7 +14,7 @@ import { logger } from "../../logger.js";
 import { prisma } from "../../prisma.js";
 import { defaultOff, defaultOnSince } from "../callFollowups/defaults.js";
 import { TEST_MODE } from "../interestedLeads/autoSkip.js";
-import { emailTestSkip, noteNotSent } from "../interestedLeads/autoTimeline.js";
+import { emailTestSkip, noteEarlier, noteNotSent } from "../interestedLeads/autoTimeline.js";
 import { deps } from "../interestedLeads/deps.js";
 import { windowState } from "../interestedLeads/rules.js";
 import { getSettings, logEvent } from "../interestedLeads/store.js";
@@ -157,6 +157,7 @@ async function autoEmails(now: Date): Promise<{ sent: number; held: string | nul
       return no(failed[0]!.error);
     }
     await logEvent({ type: "email_auto_sent", leadId: lead.id, newValue: e.templateName, detail: `${lead.field ?? "industry"}${e.defaultUsed ? `, default message (${e.defaultUsed})` : e.generic ? ", Generic template" : ""}${s.emailTestMode ? "; test mode" : ""}` });
+    await noteEarlier("email", lead, (await prisma.interestedLeadEmail.findUnique({ where: { id: row.id }, select: { batchId: true } }).catch(() => null))?.batchId ?? null);
     return { sent: 1, held: null };
   }
   return no(null);

@@ -54,6 +54,7 @@ import { stringList } from "../callFollowups/rules.js";
 import type { Evaluation } from "../callFollowups/send.js";
 import { decideForAuto } from "./autoRules.js";
 import { qualifyLead } from "./contacts.js";
+import { noteEarlier } from "./autoTimeline.js";
 import { deps } from "./deps.js";
 import { DRAFT_APPROVED, holdDrafts, noteHeldDrafts, releaseDrafts } from "./draftGuard.js";
 import type { Gate } from "./rules.js";
@@ -306,9 +307,10 @@ async function queueAuto(lead: InterestedLead, e: Evaluation, row: InterestedLea
     await finish(row.id, { ...facts, state: "review", code: halt === DRAFT_APPROVED ? "followup_approved" : "stopped", reason: why, finishedAt: now });
     return "review";
   }
+  let batchId: string;
   try {
     const name = [e.recipient.firstName, e.recipient.lastName].filter(Boolean).join(" ") || null;
-    const batchId = await followUpDeps().createBatch({
+    batchId = await followUpDeps().createBatch({
       templateId: copy.sourceTemplateId,
       phone: lead.waPhone!,
       whatsappContactId: e.recipient.whatsappContactId,
@@ -357,6 +359,7 @@ async function queueAuto(lead: InterestedLead, e: Evaluation, row: InterestedLea
     newValue: copy.name.slice(0, 64),
     detail: `${numberOf(lead)} — attempt ${attempt}; confidence ${lead.confidence?.toFixed(2) ?? "?"} ≥ ${String(facts.threshold)}${e.listing ? `; listing ${e.listing.title}` : ""}${facts.defaultUsed ? `; default message (${facts.defaultUsed})` : ""}${s.testMode ? "; test mode (allowlisted)" : ""}`,
   });
+  await noteEarlier("whatsapp", lead, batchId);
   // As with a person's send: the lead is qualified (by the AI) and in WhatsApp Contacts, tagged. Not when the call and the
   // contact record name different industries (0058): the tag would be a guess.
   if (lead.matchedBy !== "stated_conflict") await qualifyLead(lead.id, "ai", null, now).catch((err) => logger.warn({ leadId: lead.id, err: err instanceof Error ? err.message : String(err) }, "interested leads: Full auto — move to WhatsApp Contacts failed"));

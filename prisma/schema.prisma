@@ -349,6 +349,7 @@ model ManualSendBatchItem {
   batch     ManualSendBatch       @relation(fields: [batchId], references: [id], onDelete: Cascade)
 
   @@index([batchId, status])
+  @@index([email])
 }
 
 // ---------------------------------------------------------------- whatsapp (isolated from email)
@@ -492,6 +493,7 @@ model WhatsAppSend {
 
   @@index([batchId, status])
   @@index([providerMessageId])
+  @@index([phone])
   @@map("whatsapp_sends")
 }
 

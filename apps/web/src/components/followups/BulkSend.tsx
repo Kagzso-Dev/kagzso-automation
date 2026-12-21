@@ -10,6 +10,7 @@ import type { BulkSendResult } from "../../lib/callFollowups";
 import type { SendingHours } from "../../lib/interestedLeads";
 import { useToast } from "../toast";
 import { ErrorNote, Modal } from "../ui";
+import { useEarlierMessages } from "./EarlierMessages";
 import { useRefreshFollowUps, type Channel } from "./industry";
 import { fmtWhen } from "./leads";
 
@@ -77,8 +78,8 @@ export function BulkSendModal({
   const perTemplate = new Map<string, number>();
   for (const r of ready) perTemplate.set(r.template ?? "", (perTemplate.get(r.template ?? "") ?? 0) + 1);
   const send = useMutation({
-    mutationFn: (at: string | null) => submit(ready.map((r) => r.id), at),
-    onSuccess: (r, at) => {
+    mutationFn: (o: { ids: string[]; at: string | null }) => submit(o.ids, o.at),
+    onSuccess: (r, { at }) => {
       onDone(r.results.filter((x) => x.ok).map((x) => x.id));
       if (r.accepted) toast.success(at ? t("followups.bulk.scheduled", { count: r.accepted, when: fmtWhen(at) }) : t("followups.bulk.sent", { count: r.accepted }));
       if (!r.refused) return onClose();
@@ -87,13 +88,21 @@ export function BulkSendModal({
     },
     onSettled: refresh,
   });
+  const earlier = useEarlierMessages();
+  /** One question for the whole selection first: who already received a message. */
+  const start = (at: string | null) => {
+    const ids = ready.map((r) => r.id);
+    const names = new Map(ready.map((r) => [r.id, r.name]));
+    earlier.ask({ channel, leads: ids.map((leadId) => ({ leadId })) }, { ids, nameOf: (id) => names.get(id) ?? id, send: (picked) => send.mutate({ ids: picked, at }) });
+  };
   const go = () => {
-    if (!schedule) return send.mutate(null);
+    if (!schedule) return start(null);
     const time = readTime(value);
     if ("problem" in time) return setTimeProblem(time.problem);
     setTimeProblem(null);
-    send.mutate(time.at);
+    start(time.at);
   };
+  if (earlier.popup) return earlier.popup;
   return (
     <Modal open onClose={onClose} title={t(schedule ? "followups.bulk.scheduleTitle" : "followups.bulk.sendTitle", { count: rows.length })}>
       <div className="space-y-4 text-sm" data-testid="fu-bulk-modal">
@@ -144,12 +153,12 @@ export function BulkSendModal({
                 <Reasons items={skipped.map((r) => ({ name: r.name, error: r.problem! }))} />
               </div>
             ) : null}
-            {send.error ? <ErrorNote error={send.error} /> : null}
+            {(earlier.error ?? send.error) ? <ErrorNote error={earlier.error ?? send.error} /> : null}
             <div className="flex justify-end gap-2">
               <button type="button" className="btn-ghost" onClick={onClose}>
                 {t("common.cancel")}
               </button>
-              <button type="button" className="btn-primary" disabled={!ready.length || send.isPending} onClick={go}>
+              <button type="button" className="btn-primary" disabled={!ready.length || earlier.checking || send.isPending} onClick={go}>
                 {t(schedule ? "followups.bulk.scheduleNow" : "followups.bulk.sendNow", { value: formatCount(ready.length) })}
               </button>
             </div>

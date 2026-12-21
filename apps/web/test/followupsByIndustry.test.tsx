@@ -98,6 +98,7 @@ vi.mock("../src/lib/api", async (importOriginal) => {
     ...real,
     api: vi.fn(async (path: string, opts: { method?: string; json?: any } = {}) => {
       const method = opts.method ?? "GET";
+      if (path === "/api/earlier-messages") return { items: [] }; // earlierMessages.test.tsx
       s.calls.push({ path, method, json: opts.json });
       const [p, query] = path.split("?") as [string, string?];
       const q = new URLSearchParams(query);

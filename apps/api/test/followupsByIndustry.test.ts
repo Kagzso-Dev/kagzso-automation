@@ -824,6 +824,63 @@ describe("automatic results on the customer's Timeline, and no second WhatsApp f
     ]);
   });
 
+  /* ---- "Already received an earlier message" (information only) */
+
+  const earlier = async (phone: string) => {
+    const { automaticResults } = await import("../src/domain/interestedLeads/autoTimeline.js");
+    const id = leadOf(phone).id;
+    const wa = (await call("GET", `${IL}/leads?tab=all`)).data.items.find((l: any) => l.id === id);
+    const em = (await call("GET", `${E}/leads?tab=all`)).data.items.find((i: any) => i.lead.id === id).email;
+    return {
+      timeline: (await automaticResults([leadOf(phone).callLogId])).map((r) => r.earlier ?? null),
+      notes: [wa.earlierNote, em.earlierNote],
+      badges: [wa.received, em.received],
+    };
+  };
+
+  it("both ON, a customer with an earlier message: both are sent as before; the row and the Timeline note its date", async () => {
+    env.emails[A] = "c1@example.com";
+    await bothOn();
+    const old = new Date("2026-12-01T06:00:00Z").toISOString();
+    fake.seed("whatsAppSend", { phone: digits(A), batchId: "old", templateId: "tpl-flat", status: "READ", sentAt: new Date(old), createdAt: new Date(old) });
+    fake.seed("whatsAppSend", { phone: digits(A), batchId: "older", templateId: "tpl-flat", status: "FAILED", createdAt: new Date() }); // did not reach them
+    await calls([A, "TX-KOT"]);
+    await tick1();
+    expect([env.batches.length, env.emailBatches.length]).toEqual([1, 1]);
+    const whatsapp = fake.tables.whatsAppSend.find((w) => w.phone === digits(A) && w.status === "QUEUED")!.createdAt.toISOString();
+    const r = await earlier(A);
+    expect(r.notes).toEqual([old, whatsapp]); // the email came after the WhatsApp message
+    expect(r.timeline).toEqual(r.notes);
+    expect(r.badges).toEqual([{ at: old, channel: "whatsapp" }, { at: whatsapp, channel: "whatsapp" }]); // never the row's own message
+    expect(fake.tables.interestedLeadEvent.filter((e) => e.type === "auto_earlier_message").map((e) => e.detail)[0]).toBe("Already received an earlier message (WhatsApp, 2026-12-01)");
+  });
+
+  it("no earlier message: no note and no badge", async () => {
+    await bothOn();
+    await calls([A, "TX-KOT"]);
+    await tick1();
+    expect(env.batches).toHaveLength(1);
+    const r = await earlier(A);
+    expect([r.notes, r.timeline.filter(Boolean)]).toEqual([[null, null], []]);
+    expect(r.badges[0]).toBeNull();
+  });
+
+  it("the note can't stop a send or a list: with the check broken, the message still goes and the pages still load", async () => {
+    await bothOn();
+    const { db } = await import("./fakePrismaInterestedLeads.js");
+    const broken = vi.spyOn(db.whatsAppSend, "findMany").mockRejectedValue(new Error("database is slow"));
+    try {
+      await calls([A, "TX-KOT"]);
+      await tick1();
+      expect(env.batches).toHaveLength(1);
+      expect(fake.tables.interestedLeadAuto).toMatchObject([{ state: "sent" }]);
+      expect(leadOf(A).status).toBe("sending");
+      expect((await earlier(A)).badges).toEqual([null, null]);
+    } finally {
+      broken.mockRestore();
+    }
+  });
+
   it("both OFF: nothing is sent, and the Timeline and both rows say Auto is OFF; the lead itself is unchanged", async () => {
     env.emails[A] = "c1@example.com";
     await reviewFirst();

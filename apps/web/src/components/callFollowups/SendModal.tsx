@@ -13,6 +13,7 @@ import { labels, t } from "../../i18n";
 import { api } from "../../lib/api";
 import { CALL_FOLLOWUPS_API, CALL_FOLLOWUPS_KEY, listingLine, type SendOptions, type SendPreview } from "../../lib/callFollowups";
 import { INTERESTED_LEADS_KEY, type Lead } from "../../lib/interestedLeads";
+import { useEarlierMessages } from "../followups/EarlierMessages";
 import { IndustrySelect } from "../followups/industry";
 import { useToast } from "../toast";
 import { ErrorNote, Modal, Spinner } from "../ui";
@@ -84,6 +85,10 @@ export function FollowUpSendModal({
   const fixedListing = copy?.listingId ?? null;
   const p = preview.data;
   const blocks = p?.blocks ?? [];
+  // Only the same-template block: the button still opens the popup, which says so and lists what was sent.
+  const sameTemplate = blocks.length === 1 && blocks[0]!.code === "duplicate_template";
+  const earlier = useEarlierMessages();
+  if (earlier.popup) return earlier.popup;
   return (
     <Modal open onClose={onClose} title={t("sendDialog.title", { name: lead.customerName ?? lead.phone })} wide>
       <div className="space-y-3 text-sm" data-testid="cf-send-modal">
@@ -161,12 +166,17 @@ export function FollowUpSendModal({
             ) : null}
           </>
         ) : null}
-        {send.error ? <ErrorNote error={send.error} /> : null}
+        {(earlier.error ?? send.error) ? <ErrorNote error={earlier.error ?? send.error} /> : null}
         <div className="flex justify-end gap-2">
           <button type="button" className="btn-ghost" onClick={onClose}>
             {t("common.cancel")}
           </button>
-          <button type="button" className="btn-primary" disabled={!copyId || !consentReady || !p?.canSend || send.isPending} onClick={() => send.mutate()}>
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={!copyId || !consentReady || !(p?.canSend || sameTemplate) || earlier.checking || send.isPending}
+            onClick={() => earlier.ask({ channel: "whatsapp", leads: [{ leadId: lead.id, templateId: copyId }] }, { ids: [lead.id], send: () => send.mutate() })}
+          >
             {t("common.send")}
           </button>
         </div>

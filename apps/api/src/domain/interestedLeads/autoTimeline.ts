@@ -12,6 +12,7 @@ import { logger } from "../../logger.js";
 import { prisma } from "../../prisma.js";
 import { waitsForDefault, type DefaultWhy } from "../callFollowups/defaults.js";
 import { stringList } from "../callFollowups/rules.js";
+import { EARLIER_NOTE, earlierMessages, lastReceived, whoAreLeads } from "../earlierMessages.js";
 import { AUTO_OFF, autoRowSkip, industryOff, NOT_SENT, readSkip, skipDetail, TEST_MODE, type AutoChannel, type AutoSkip } from "./autoSkip.js";
 import { effectiveMode, getSettings, logEvent } from "./store.js";
 
@@ -25,6 +26,8 @@ export interface AutoResult {
   defaultUsed: DefaultWhy | null;
   /** The switch that kept it from being sent (autoSkip.ts); said in the reader's language too. `detail` is then the lead's own problem. */
   skip: AutoSkip | null;
+  /** It was sent although the customer already had an earlier message: that one's date (noteEarlier). */
+  earlier?: string;
 }
 const whyOf = (v: string | null | undefined): DefaultWhy | null => (v === "missing" || v === "unclear" ? v : null);
 
@@ -36,6 +39,20 @@ export async function noteNotSent(channel: AutoChannel, leadId: string, own: str
   await logEvent({ type: NOT_SENT[channel], leadId, oldValue: skip?.code, newValue: skip?.industry ?? whyOf(used), detail: skipDetail(channel, own, skip) }).catch((err: unknown) =>
     logger.warn({ leadId, err: err instanceof Error ? err.message : String(err) }, "interested leads: an automatic result could not be logged"),
   );
+}
+
+/**
+ * After an automatic send (`batchId`: its own batch): when the customer already received another message, say so in the
+ * row and on the Timeline. Information only, written once the message is queued: it can't change what is sent. Never throws.
+ */
+export async function noteEarlier(channel: AutoChannel, lead: Pick<InterestedLead, "id" | "phone" | "waPhone">, batchId: string | null): Promise<void> {
+  try {
+    const messages = (await earlierMessages(await whoAreLeads([lead]))).get(lead.id)?.filter((m) => !m.batchId || m.batchId !== batchId);
+    const last = lastReceived(messages);
+    if (last) await logEvent({ type: EARLIER_NOTE, leadId: lead.id, oldValue: last.at.toISOString(), newValue: channel, detail: `Already received an earlier message (${last.channel === "email" ? "email" : "WhatsApp"}, ${last.at.toISOString().slice(0, 10)})` });
+  } catch (err) {
+    logger.warn({ leadId: lead.id, err: err instanceof Error ? err.message : String(err) }, "interested leads: the earlier message could not be noted");
+  }
 }
 
 /** The clear industry of this lead when its switch for the channel is off. An unclear one is Manual Check, not a switch. */
@@ -94,11 +111,18 @@ export async function automaticResults(callLogIds: string[]): Promise<AutoResult
     const [autos, emails, events] = await Promise.all([
       prisma.interestedLeadAuto.findMany({ where: { leadId: { in: ids }, state: { notIn: ["waiting", "claimed"] } } }),
       prisma.interestedLeadEmail.findMany({ where: { leadId: { in: ids }, sentVia: "auto", status: { in: ["sending", "sent"] } } }),
-      prisma.interestedLeadEvent.findMany({ where: { leadId: { in: ids }, type: { in: [...Object.values(NOT_SENT), "email_auto_sent"] } }, orderBy: { createdAt: "asc" } }),
+      prisma.interestedLeadEvent.findMany({ where: { leadId: { in: ids }, type: { in: [...Object.values(NOT_SENT), "email_auto_sent", EARLIER_NOTE] } }, orderBy: { createdAt: "asc" } }),
     ]);
     const out: AutoResult[] = [];
     const add = (at: Date, type: AutoResult["type"], parts: (string | null | false | undefined)[], used?: string | null, skip: AutoSkip | null = null) =>
       void out.push({ at: at.toISOString(), type, stage: null, detail: parts.filter(Boolean).join(" · ") || null, actor: null, defaultUsed: whyOf(used), skip });
+
+    const earlier = (channel: AutoChannel, leadId: string) => events.filter((e) => e.type === EARLIER_NOTE && e.newValue === channel && e.leadId === leadId).at(-1)?.oldValue;
+    /** The note goes with the message just added. */
+    const note = (channel: AutoChannel, leadId: string) => {
+      const at = earlier(channel, leadId);
+      if (at) out.at(-1)!.earlier = at;
+    };
 
     /* WhatsApp: what Full auto decided, and what became of its message */
     const sendIds = autos.map((a) => a.sendId).filter((x): x is string => !!x);
@@ -119,16 +143,21 @@ export async function automaticResults(callLogIds: string[]): Promise<AutoResult
       const at = send.sentAt ?? a.finishedAt ?? a.claimedAt;
       if (WENT.includes(send.status)) add(at, "auto_whatsapp_sent", [template, send.status !== "sent" && send.status, test], used);
       else if (send.status === "queued") add(at, "auto_whatsapp_queued", [template, test], used);
-      else add(at, "auto_whatsapp_not_sent", [template, send.error ?? send.status, test], used);
+      else {
+        add(at, "auto_whatsapp_not_sent", [template, send.error ?? send.status, test], used);
+        continue;
+      }
+      note("whatsapp", a.leadId);
     }
 
     /* Email: the ones that went, then every "not sent" of both channels */
     for (const r of emails) {
-      const note = events.filter((e) => e.leadId === r.leadId && e.type === "email_auto_sent").at(-1)?.detail ?? "";
+      const log = events.filter((e) => e.leadId === r.leadId && e.type === "email_auto_sent").at(-1)?.detail ?? "";
       const used = whyOf(r.defaultUsed);
-      const template = used ? null : note.includes("Generic template") ? "Generic template" : `${fieldOf.get(r.leadId) ?? "Industry"} template`;
+      const template = used ? null : log.includes("Generic template") ? "Generic template" : `${fieldOf.get(r.leadId) ?? "Industry"} template`;
       const sent = r.status === "sent";
-      add(r.sentAt ?? r.claimedAt ?? r.createdAt, sent ? "auto_email_sent" : "auto_email_queued", [template, sent && r.result !== "sent" && r.result, note.includes("test mode") && "test mode"], used);
+      add(r.sentAt ?? r.claimedAt ?? r.createdAt, sent ? "auto_email_sent" : "auto_email_queued", [template, sent && r.result !== "sent" && r.result, log.includes("test mode") && "test mode"], used);
+      note("email", r.leadId);
     }
     for (const e of events) {
       const channel = (["whatsapp", "email"] as const).find((c) => NOT_SENT[c] === e.type);
