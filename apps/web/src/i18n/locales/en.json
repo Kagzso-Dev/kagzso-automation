@@ -610,7 +610,18 @@
       "testModeOff": "Test mode OFF: real customers",
       "everyone": "Applies to all customers",
       "group": "Automatic messages",
-      "addFollowUpNote": "“Add follow-up” only: it is not sent until approved in Send Queue → AI Call follow-ups."
+      "addFollowUpNote": "“Add follow-up” only: it is not sent until approved in Send Queue → AI Call follow-ups.",
+      "skip": {
+        "auto_off": {
+          "whatsapp": "Auto WhatsApp is OFF",
+          "email": "Auto Email is OFF"
+        },
+        "industry_off": "{name} auto-send is OFF",
+        "test_mode": {
+          "whatsapp": "Test mode: number not in the allowlist",
+          "email": "Test mode: address not in the allowlist"
+        }
+      }
     }
   },
   "emailFollowups": {

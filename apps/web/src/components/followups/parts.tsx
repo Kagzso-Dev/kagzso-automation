@@ -9,7 +9,7 @@ import { RESULT_LABEL, SUPPRESSION_LABEL, type Lead, type LeadStatus } from "../
 import { ConsentState } from "../interestedLeads/LeadDialogs";
 import { Tooltip } from "../Tooltip";
 import { useToast } from "../toast";
-import { fmtWhen, followUpStatus, initials, isTagged, language, metaError, needsIndustry, who } from "./leads";
+import { autoSkipText, fmtWhen, followUpStatus, initials, isTagged, language, metaError, needsIndustry, who } from "./leads";
 
 /* ================================================================== layers: Escape, Tab, focus */
 
@@ -449,7 +449,8 @@ export function StatusNotes({ lead, full = false }: { lead: Lead; full?: boolean
   const contact = lead.contact.result === "skipped" ? t("lead.notAdded", { note: lead.contact.note ?? "" }) : null;
   const look = full ? "" : "line-clamp-2";
   const scheduled = lead.status === "scheduled" && lead.scheduledAt ? t("followups.scheduledFor", { when: fmtWhen(lead.scheduledAt), name: lead.scheduledByEmail ?? t("common.anAdmin") }) : null;
-  if (!reason && !contact && !scheduled) return null;
+  const skip = lead.autoSkip ? autoSkipText("whatsapp", lead.autoSkip) : null;
+  if (!reason && !contact && !scheduled && !skip) return null;
   return (
     <div className="mt-1 space-y-0.5 text-xs leading-snug text-slate-550">
       {scheduled ? <p>{scheduled}</p> : null}
@@ -458,6 +459,7 @@ export function StatusNotes({ lead, full = false }: { lead: Lead; full?: boolean
           {reason}
         </p>
       ) : null}
+      {skip ? <p data-testid="fu-auto-skip">{skip}</p> : null}
       {contact ? (
         <p className={look} title={full ? undefined : contact} data-testid="il-contact-state">
           {contact}

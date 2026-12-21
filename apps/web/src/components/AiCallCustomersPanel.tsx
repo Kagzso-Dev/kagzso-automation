@@ -1,5 +1,6 @@
 import { FailureHelpBox } from "./FailureHelpBox";
 import { AutoSwitches } from "./followups/AutoSwitch";
+import { autoSkipText } from "./followups/leads";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CallRecording, RecordingBadge, useRecordingStatuses } from "./CallRecording";
@@ -1535,6 +1536,7 @@ function DetailBody({ id, onClose, onCallsAllowed }: { id: string; onClose: () =
               </div>
               {t.defaultUsed && <div className="text-xs text-slate-550">{defaultUsedText(t.defaultUsed)}</div>}
               {t.detail && <div className="text-xs text-slate-550">{t.detail}</div>}
+              {t.skip && <div className="text-xs text-slate-550">{autoSkipText(t.type.startsWith("auto_email") ? "email" : "whatsapp", t.skip)}</div>}
             </li>
           ))}
         </ol>

@@ -550,7 +550,18 @@
       "testModeOff": "टेस्ट मोड बंद: असली ग्राहक",
       "everyone": "सभी ग्राहकों पर लागू",
       "group": "ऑटोमैटिक संदेश",
-      "addFollowUpNote": "सिर्फ़ “Add follow-up” के लिए: भेजने की कतार → AI Call follow-ups में मंज़ूरी मिलने तक वह नहीं भेजा जाता।"
+      "addFollowUpNote": "सिर्फ़ “Add follow-up” के लिए: भेजने की कतार → AI Call follow-ups में मंज़ूरी मिलने तक वह नहीं भेजा जाता।",
+      "skip": {
+        "auto_off": {
+          "whatsapp": "ऑटो WhatsApp बंद है",
+          "email": "ऑटो ईमेल बंद है"
+        },
+        "industry_off": "{name}: ऑटो भेजना बंद है",
+        "test_mode": {
+          "whatsapp": "टेस्ट मोड: यह नंबर अनुमति सूची में नहीं है",
+          "email": "टेस्ट मोड: यह पता अनुमति सूची में नहीं है"
+        }
+      }
     }
   }
 }

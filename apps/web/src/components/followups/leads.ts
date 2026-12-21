@@ -2,7 +2,7 @@
 
 import { labels, t as text } from "../../i18n";
 import { formatShortDate, formatTime, joinDayTime, relativeDay } from "../../i18n/format";
-import { MODE_LABEL, STATUS_LABEL, type InterestedLeadsConfig, type Lead } from "../../lib/interestedLeads";
+import { MODE_LABEL, STATUS_LABEL, type AutoSkip, type InterestedLeadsConfig, type Lead } from "../../lib/interestedLeads";
 
 /** One colour per language: the chip's dot and the row's left border. Kept clear of the status colours. */
 export const LANGUAGES: { code: string; name: string; color: string }[] = [
@@ -53,6 +53,12 @@ export function followUpStatus(l: Pick<Lead, "status" | "sentBy" | "manualCheck"
   if (l.status === "new") return text("status.newLead");
   if (l.status === "sent") return l.sentBy === FULL_AUTO ? text("status.sentAutomatically") : text("status.sentManually");
   return STATUS_LABEL[l.status] ?? l.status;
+}
+
+/** "Restaurant auto-send is OFF": the switch that kept automatic sending from this call, in the reader's language. */
+export function autoSkipText(channel: "whatsapp" | "email", s: AutoSkip): string {
+  if (s.code === "industry_off") return text("followups.auto.skip.industry_off", { name: s.industry ?? text("followups.industry.label") });
+  return text(`followups.auto.skip.${s.code}.${channel}`);
 }
 
 const META_ERROR: Record<string, string> = labels("metaError", ["131049", "131026", "131042"]);

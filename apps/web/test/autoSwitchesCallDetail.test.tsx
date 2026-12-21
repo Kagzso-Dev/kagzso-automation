@@ -222,6 +222,24 @@ describe("Auto WhatsApp and Auto Email in the Call detail", () => {
     expect(entry("WhatsApp sent automatically")).toContain("இயல்புச் செய்தி, தொழில் வகை வார்ப்புரு இல்லை");
   });
 
+  it("the Timeline says which switch is off, under the lead's own problem when there is one", async () => {
+    const at = "2026-12-17T10:00:00Z";
+    const own = "No clear WhatsApp consent on the call";
+    s.timeline = [
+      { at, type: "auto_whatsapp_not_sent", stage: null, detail: own, actor: null, skip: { code: "industry_off", industry: "Restaurant" } },
+      { at, type: "auto_email_not_sent", stage: null, detail: null, actor: null, skip: { code: "auto_off", industry: null } },
+    ];
+    await open();
+    const lines = (label: string) => [...screen.getByText(label).closest("li")!.querySelectorAll("div.text-xs")].map((d) => d.textContent);
+    expect(lines("WhatsApp not sent automatically")).toEqual([own, "Restaurant auto-send is OFF"]);
+    expect(lines("Email not sent automatically")).toEqual(["Auto Email is OFF"]);
+    cleanup();
+    s.timeline = [{ at, type: "auto_email_not_sent", stage: null, detail: null, actor: null, skip: { code: "test_mode", industry: null } }];
+    await showLanguage("hi");
+    await open();
+    expect(lines("Email not sent automatically")).toEqual(["टेस्ट मोड: यह पता अनुमति सूची में नहीं है"]);
+  });
+
   it.each(["ta", "hi", "te", "kn", "ml"])("%s: the switches, the notes and the question are translated", async (code) => {
     const auto = (l: string) => JSON.parse(readFileSync(resolve(__dirname, `../src/i18n/locales/${l}.json`), "utf8")).followups.auto;
     const [own, en] = [auto(code), auto("en")];

@@ -52,6 +52,10 @@ const ANSWERS: Record<string, unknown> = {
   "TX-UNTIED": ok("TX-UNTIED", { topic: "KOT billing", field: "Restaurant", consent_lines: ["Customer: I want details TX-UNTIED"] }),
   "TX-HEARD": ok("TX-HEARD", { topic: "pricing", stop_request: true, stop_lines: ["Customer: never message me"] }),
   "TX-HEARDKOT": ok("TX-HEARDKOT", { topic: "KOT billing", field: "Restaurant", stop_request: true, stop_lines: ["Customer: never message me"] }),
+  // The AI left the quote out (null), or the consent lines.
+  "TX-NOQUOTE": ok("TX-NOQUOTE", { topic: "KOT billing", field: "Restaurant", evidence: null }),
+  "TX-NOLINES": ok("TX-NOLINES", { topic: "KOT billing", field: "Restaurant", consent_lines: null }),
+  "TX-NOTINTNULL": { interested: false, whatsapp_consent: false, confidence: 0.95, field: null, evidence: null, consent_lines: null },
   "TX-NOTINT": { interested: false, whatsapp_consent: false, confidence: 0.95, field: "Restaurant", evidence: "no", consent_lines: [], industry_confidence: 0.95 },
 };
 const env = vi.hoisted(() => ({
@@ -141,6 +145,8 @@ function seedCall(phone: string, tx: string) {
     endedAt: new Date(Date.now() + MIN),
   });
 }
+/** The switch a Timeline entry or a row names, short: "auto_off", "industry_off:Restaurant", "test_mode". */
+const skipOf = (x: { code: string; industry: string | null } | null) => (x ? { skip: [x.code, x.industry].filter(Boolean).join(":") } : {});
 async function calls(...list: [string, string][]) {
   for (const [p, tx] of list) seedCall(p, tx);
   advance(4 * MIN);
@@ -773,7 +779,15 @@ describe("Email follow-ups", () => {
 describe("automatic results on the customer's Timeline, and no second WhatsApp from Send Queue", () => {
   const results = async (...phones: string[]) => {
     const { automaticResults } = await import("../src/domain/interestedLeads/autoTimeline.js");
-    return (await automaticResults(phones.map((p) => leadOf(p).callLogId))).map(({ type, detail }) => ({ type, detail }));
+    return (await automaticResults(phones.map((p) => leadOf(p).callLogId))).map(({ type, detail, skip }) => ({ type, detail, ...skipOf(skip) }));
+  };
+  /** What both pages' lists return for this customer. */
+  const rowOf = async (phone: string) => {
+    const id = leadOf(phone).id;
+    const wa = (await call("GET", `${IL}/leads?tab=all`)).data.items.find((l: any) => l.id === id);
+    const em = (await call("GET", `${E}/leads?tab=all`)).data.items.find((i: any) => i.lead.id === id).email;
+    const short = (r: any): { status: string; reason: string | null; skip?: string } => ({ status: r.status, reason: r.reason, ...skipOf(r.autoSkip) });
+    return { whatsapp: short(wa), email: short(em) };
   };
   async function bothOn(o: { test?: boolean } = {}) {
     process.env.INTERESTED_LEADS_FULL_AUTO_ENABLED = "true";
@@ -810,14 +824,123 @@ describe("automatic results on the customer's Timeline, and no second WhatsApp f
     ]);
   });
 
-  it("both OFF: nothing is sent and nothing automatic is on the Timeline", async () => {
+  it("both OFF: nothing is sent, and the Timeline and both rows say Auto is OFF; the lead itself is unchanged", async () => {
     env.emails[A] = "c1@example.com";
     await reviewFirst();
     await emailTemplates();
     await calls([A, "TX-KOT"]);
     for (let i = 0; i < 3; i++) await tick1(10 * MIN);
     expect([env.batches, env.emailBatches]).toEqual([[], []]);
-    expect(await results(A)).toEqual([]);
+    expect(await results(A)).toEqual([
+      { type: "auto_whatsapp_not_sent", detail: null, skip: "auto_off" },
+      { type: "auto_email_not_sent", detail: null, skip: "auto_off" },
+    ]);
+    expect(await rowOf(A)).toEqual({ whatsapp: { status: "new", reason: null, skip: "auto_off" }, email: { status: "new", reason: null, skip: "auto_off" } });
+    expect(fake.tables.interestedLeadEvent.filter((e) => /not_sent/.test(e.type)).map((e) => e.detail)).toEqual(["Auto WhatsApp is OFF", "Auto Email is OFF"]);
+  });
+
+  it("two lines: the lead's own problem and the first switch that is off", async () => {
+    await bothOn();
+    await call("PATCH", `${C}/industries/${ids.rest}`, "ADMIN", { autoSend: false, emailAutoSend: false });
+    await calls([A, "TX-NOYES"]);
+    for (let i = 0; i < 3; i++) await tick1(10 * MIN);
+    expect([env.batches, env.emailBatches]).toEqual([[], []]);
+    const noYes = "No clear WhatsApp consent on the call";
+    const noAddress = "No email address is saved for this customer.";
+    expect(await results(A)).toEqual([
+      { type: "auto_whatsapp_not_sent", detail: noYes, skip: "industry_off:Restaurant" },
+      { type: "auto_email_not_sent", detail: noAddress, skip: "industry_off:Restaurant" },
+    ]);
+    expect(await rowOf(A)).toEqual({
+      whatsapp: { status: "needs_review", reason: noYes, skip: "industry_off:Restaurant" },
+      email: { status: "manual_check", reason: noAddress, skip: "industry_off:Restaurant" },
+    });
+    expect(fake.tables.interestedLeadEvent.find((e) => e.type === "auto_not_sent")).toMatchObject({ detail: `${noYes} · Restaurant auto-send is OFF` });
+  });
+
+  it("several switches off: only the first is named: Auto, then the industry, then test mode", async () => {
+    Object.assign(env.emails, { [A]: "c1@example.com", [B]: "c2@example.com", [D]: "c3@example.com" });
+    await bothOn({ test: true }); // test mode on, its lists empty
+    const industry = (on: boolean) => call("PATCH", `${C}/industries/${ids.rest}`, "ADMIN", { autoSend: on, emailAutoSend: on });
+    const auto = async (on: boolean) => {
+      await call("PUT", `${IL}/mode`, "ADMIN", on ? { mode: "full_auto", overrideShadow: true, confirmRisks: true } : { mode: "review_first" });
+      await call("PUT", `${E}/auto`, "ADMIN", { enabled: on, confirmRisks: true });
+    };
+    const skips = async (p: string) => (await results(p)).map((r) => (r as { skip?: string }).skip);
+    await industry(false);
+    await auto(false);
+    await calls([A, "TX-NOYES"]);
+    expect(await skips(A)).toEqual(["auto_off", "auto_off"]);
+    await auto(true);
+    await calls([B, "TX-NOYES"]);
+    expect(await skips(B)).toEqual(["industry_off:Restaurant", "industry_off:Restaurant"]);
+    await industry(true);
+    await calls([D, "TX-NOYES"]);
+    await tick1();
+    expect(await skips(D)).toEqual(["test_mode", "test_mode"]);
+    expect((await results(D)).map((r) => r.detail)).toEqual(["No clear WhatsApp consent on the call", expect.stringMatching(/did not clearly say yes/)]);
+    expect([env.batches, env.emailBatches]).toEqual([[], []]);
+  });
+
+  it("the line leaves the row once a person sends, and stays on the Timeline", async () => {
+    env.emails[A] = "c1@example.com";
+    await reviewFirst();
+    await restaurantCopy();
+    await emailTemplates();
+    await calls([A, "TX-KOT"]);
+    expect((await rowOf(A)).whatsapp.skip).toBe("auto_off");
+    expect((await call("POST", `${C}/bulk-send`, "ADMIN", { items: [{ leadId: leadOf(A).id, copyId: ids.restCopy }] })).data.accepted).toBe(1);
+    expect((await call("POST", `${E}/send`, "ADMIN", { leadIds: [leadOf(A).id] })).data.accepted).toBe(1);
+    await tick1();
+    const row = await rowOf(A);
+    for (const r of [row.whatsapp, row.email]) {
+      expect(["sending", "sent"]).toContain(r.status);
+      expect(r).not.toHaveProperty("skip");
+    }
+    expect((await results(A)).map((r) => (r as { skip?: string }).skip)).toEqual(["auto_off", "auto_off"]);
+  });
+
+  it("the log changes nothing that is sent: the industry switched on later still sends, as before", async () => {
+    env.emails[A] = "c1@example.com";
+    await bothOn();
+    await call("PATCH", `${C}/industries/${ids.rest}`, "ADMIN", { autoSend: false, emailAutoSend: false });
+    await calls([A, "TX-KOT"]);
+    await tick1();
+    expect([env.batches, env.emailBatches]).toEqual([[], []]);
+    expect(leadOf(A)).toMatchObject({ status: "new", reason: null });
+    await call("PATCH", `${C}/industries/${ids.rest}`, "ADMIN", { autoSend: true, emailAutoSend: true });
+    await tick1();
+    expect([env.batches.length, env.emailBatches.length]).toEqual([1, 1]);
+    expect((await rowOf(A)).whatsapp).not.toHaveProperty("skip");
+  });
+
+  it("an entry logged before the codes is shown as it was written", async () => {
+    await reviewFirst();
+    await calls([A, "TX-KOT"]);
+    fake.tables.interestedLeadEvent = fake.tables.interestedLeadEvent.filter((e) => !/not_sent/.test(e.type));
+    fake.seed("interestedLeadEvent", { type: "auto_not_sent", leadId: leadOf(A).id, oldValue: null, newValue: null, detail: "Auto-send is off for Restaurant" });
+    expect(await results(A)).toEqual([{ type: "auto_whatsapp_not_sent", detail: "Auto-send is off for Restaurant" }]);
+    expect((await rowOf(A)).whatsapp).not.toHaveProperty("skip");
+  });
+
+  /* ---- the AI left out the quote or the consent lines */
+
+  it.each(["TX-NOQUOTE", "TX-NOLINES"])("%s (null): the analysis works; interested, but nothing automatic: a person checks", async (tx) => {
+    env.emails[A] = "c1@example.com";
+    await bothOn();
+    await calls([A, tx]);
+    for (let i = 0; i < 3; i++) await tick1(10 * MIN);
+    expect([env.batches, env.emailBatches]).toEqual([[], []]);
+    expect(leadOf(A)).toMatchObject({ status: "needs_review", interested: true, analysisError: null, industryConfirmed: true, statedBusiness: null, reason: expect.stringMatching(/consent/i) });
+    expect(emailOf(A)).toMatchObject({ status: "manual_check", reason: expect.stringMatching(/did not clearly say yes/) });
+  });
+
+  it("null quote and lines on a call the AI judged not interested: it stays Not interested", async () => {
+    await bothOn();
+    await calls([A, "TX-NOTINTNULL"]);
+    await tick1();
+    expect(leadOf(A)).toMatchObject({ status: "not_interested", interested: false, analysisError: null });
+    expect(emailOf(A)).toBeUndefined();
   });
 
   it("failures: Meta's and the email queue's reasons are shown", async () => {
@@ -844,12 +967,12 @@ describe("automatic results on the customer's Timeline, and no second WhatsApp f
     expect(a).toHaveLength(2);
     expect(a.find((x) => x.type === "auto_email_not_sent")!.detail).toMatch(/industry/i);
     expect(await results(B)).toEqual([
-      { type: "auto_whatsapp_not_sent", detail: expect.stringMatching(/^Test mode/) },
+      { type: "auto_whatsapp_not_sent", detail: null, skip: "test_mode" },
       { type: "auto_email_not_sent", detail: "No email address is saved for this customer." },
     ]);
     expect(await results(D)).toEqual([
-      { type: "auto_whatsapp_not_sent", detail: "Auto-send is off for Real estate" },
-      { type: "auto_email_not_sent", detail: "Automatic email is off for Real estate" },
+      { type: "auto_whatsapp_not_sent", detail: null, skip: "industry_off:Real estate" },
+      { type: "auto_email_not_sent", detail: null, skip: "industry_off:Real estate" },
     ]);
   });
 
@@ -859,7 +982,8 @@ describe("automatic results on the customer's Timeline, and no second WhatsApp f
     await calls([A, "TX-KOT"]);
     for (let i = 0; i < 2; i++) await tick1(10 * MIN);
     expect(env.emailBatches).toEqual([]);
-    expect((await results(A)).filter((x) => x.type === "auto_email_not_sent")).toEqual([{ type: "auto_email_not_sent", detail: expect.stringMatching(/^Test mode/) }]);
+    expect((await results(A)).filter((x) => x.type === "auto_email_not_sent")).toEqual([{ type: "auto_email_not_sent", detail: null, skip: "test_mode" }]);
+    expect((await rowOf(A)).email).toEqual({ status: "new", reason: null, skip: "test_mode" }); // one line, not two
   });
 
   it("automatic email needs the customer's yes on the call: without it Manual Check, and a person can still send", async () => {
@@ -993,7 +1117,7 @@ describe("the default message (0065): WhatsApp and Email", () => {
   const view = async (channel: string) => (await call("GET", `${DM}?channel=${channel}&language=ta`, "EDITOR")).data;
   const results = async (phone: string) => {
     const { automaticResults } = await import("../src/domain/interestedLeads/autoTimeline.js");
-    return (await automaticResults([leadOf(phone).callLogId])).map(({ type, detail, defaultUsed }) => ({ type, detail, defaultUsed }));
+    return (await automaticResults([leadOf(phone).callLogId])).map(({ type, detail, defaultUsed, skip }) => ({ type, detail, defaultUsed, ...skipOf(skip) }));
   };
   const autoOf = (phone: string) => fake.tables.interestedLeadAuto.find((r) => r.leadId === leadOf(phone).id);
   const spin = async (n = 4) => {
@@ -1311,8 +1435,8 @@ describe("the default message (0065): WhatsApp and Email", () => {
     expect(env.batches.map((b) => digits(b.phone))).toEqual([digits(B)]);
     expect(env.emailBatches).toHaveLength(1);
     expect(await results(A)).toEqual([
-      { type: "auto_whatsapp_not_sent", detail: expect.stringMatching(/^Test mode/), defaultUsed: "unclear" },
-      { type: "auto_email_not_sent", detail: expect.stringMatching(/^Test mode/), defaultUsed: "unclear" },
+      { type: "auto_whatsapp_not_sent", detail: null, defaultUsed: "unclear", skip: "test_mode" },
+      { type: "auto_email_not_sent", detail: null, defaultUsed: "unclear", skip: "test_mode" },
     ]);
     expect(leadOf(A).status).toBe("needs_review"); // still a person's to check
   });

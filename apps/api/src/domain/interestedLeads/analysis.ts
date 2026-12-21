@@ -120,8 +120,9 @@ const answerSchema = z.object({
   whatsapp_consent: z.boolean(),
   confidence: z.number().finite().min(0).max(1),
   field: z.string().max(200).nullable(),
-  evidence: z.string(),
-  consent_lines: z.array(z.string().max(2000)).max(10).default([]),
+  // null or left out = no quote, no lines: never a failed analysis. Without them there is no consent (parseAnalysis).
+  evidence: z.string().nullish().transform((v) => v ?? ""),
+  consent_lines: z.array(z.string().max(2000)).max(10).nullish().transform((v) => v ?? []),
   // Phase C: optional, so an answer without them (an older prompt) is still valid.
   topic: z.string().max(500).nullable().optional(),
   location: z.string().max(500).nullable().optional(),
@@ -166,7 +167,8 @@ export function parseAnalysis(raw: unknown, fields: readonly string[], transcrip
   // A stop request counts only with the customer's own line found word for word; it outweighs any consent.
   const stopQuoted = d.stop_request === true;
   const stopVerified = stopQuoted ? verifyEvidence(transcript, d.stop_lines ?? []).find((l) => l.speaker === "customer") : undefined;
-  const whatsappConsent = d.interested && d.whatsapp_consent && !stopVerified;
+  // No quote for the interest = no consent either: nothing automatic goes out, and an interested customer waits in Needs review.
+  const whatsappConsent = d.interested && d.whatsapp_consent && !!snippet && !stopVerified;
   // The quoted lines must be in the transcript word for word AND the customer's yes must answer a WhatsApp question.
   const verified = whatsappConsent ? verifyEvidence(transcript, d.consent_lines) : [];
   const answersWhatsApp = consentAnswersWhatsApp(transcript, verified);

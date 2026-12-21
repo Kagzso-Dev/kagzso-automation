@@ -4,7 +4,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
-import type { Lead, SendingHours } from "./interestedLeads";
+import type { AutoSkip, Lead, SendingHours } from "./interestedLeads";
 
 export const EMAIL_FOLLOWUPS_API = "/api/email-followups";
 export const EMAIL_FOLLOWUPS_KEY = ["email-followups"] as const;
@@ -18,6 +18,8 @@ export interface EmailState {
   status: EmailStatus;
   /** Why it waits for a person, or why it failed. */
   reason: string | null;
+  /** The switch that kept automatic email from it, until it is sent. */
+  autoSkip?: AutoSkip | null;
   address: string | null;
   /** A person typed it: it is not the saved one. */
   addressTyped: boolean;

@@ -20,11 +20,14 @@ import { isManualCheck } from "../callFollowups/industry.js";
 import { MANUAL_CHECK_TEXT, stringList } from "../callFollowups/rules.js";
 import { checkedItems, checkedTime, type BulkResult } from "../callFollowups/schedule.js";
 import { suppressionKey, suppressionOf } from "../interestedLeads/contacts.js";
+import { skipsOf, TEST_MODE, type AutoSkip } from "../interestedLeads/autoSkip.js";
 import { noteEmailPassedBy } from "../interestedLeads/autoTimeline.js";
 import { consentLinesOf, getSettings, industryNamesOf, InterestedLeadsError, leadSearchWhere, leadView, logEvent, modeOf, runTotalsOf, type Actor } from "../interestedLeads/store.js";
 import { emailDeps } from "./deps.js";
 import { approvedEmailTemplates, emailDefaultLost, resolveEmailTemplate, type ResolvedEmailTemplate } from "./templates.js";
 
+/** The reason on a row that only test mode stopped; the page says it in its own words (autoSkip). */
+export const EMAIL_TEST_REASON = "Test mode: not one of the test addresses. Send it by hand.";
 /** A person may send or schedule from these. */
 const OPEN = ["new", "manual_check", "failed"];
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -209,11 +212,12 @@ export async function refreshEmailRow(leadId: string, settings?: InterestedLeadS
   if (row && !["new", "manual_check"].includes(row.status)) return row;
   if (!row && (lead.interested !== true || lead.status === "analysing")) return null;
   const s = settings ?? (await getSettings());
-  const v = verdictOf(await evaluateEmail(lead, row, s, { auto: autoApplies(lead, s) }));
+  const e = await evaluateEmail(lead, row, s, { auto: autoApplies(lead, s) });
+  const v = verdictOf(e);
   if (!row) {
     try {
       const made = await prisma.interestedLeadEmail.create({ data: { leadId, ...v } });
-      await noteEmailPassedBy(lead, s, v);
+      await noteEmailPassedBy(lead, s, v, e.email);
       return made;
     } catch (err) {
       if ((err as { code?: string })?.code !== "P2002") throw err;
@@ -285,16 +289,18 @@ export async function listEmails(q: { tab: EmailTab; search?: string; language?:
   ]);
   const leads = rows.length ? await prisma.interestedLead.findMany({ where: { id: { in: rows.map((r) => r.leadId) } } }) : [];
   const byId = new Map(leads.map((l) => [l.id, l]));
-  const [runTotals, names] = await Promise.all([runTotalsOf(leads), industryNamesOf(leads)]);
+  const open = new Set(rows.filter((r) => ["new", "manual_check"].includes(r.status)).map((r) => r.leadId));
+  const [runTotals, names, skips] = await Promise.all([runTotalsOf(leads), industryNamesOf(leads), skipsOf("email", leads.filter((l) => open.has(l.id)))]);
   const items = [];
   for (const r of rows) {
     const lead = byId.get(r.leadId);
-    if (lead) items.push(await emailView(lead, r, { runTotal: runTotals.get(lead.callLogId) ?? null, industryName: (lead.industryId && names.get(lead.industryId)) || null }));
+    if (lead) items.push(await emailView(lead, r, { runTotal: runTotals.get(lead.callLogId) ?? null, industryName: (lead.industryId && names.get(lead.industryId)) || null, autoSkip: skips.get(lead.id) ?? null }));
   }
   return { total, manualCheck, items };
 }
 
-async function emailView(lead: InterestedLead, r: InterestedLeadEmail, extra: { runTotal: number | null; industryName: string | null }) {
+async function emailView(lead: InterestedLead, r: InterestedLeadEmail, { autoSkip, ...extra }: { runTotal: number | null; industryName: string | null; autoSkip?: AutoSkip | null }) {
+  const testOnly = r.reason === EMAIL_TEST_REASON && ["new", "manual_check"].includes(r.status);
   const customer = await emailDeps()
     .customerFor(lead)
     .catch(() => null);
@@ -306,7 +312,9 @@ async function emailView(lead: InterestedLead, r: InterestedLeadEmail, extra: { 
     lead: leadView(lead, new Map(), null, null, { ...extra, businessName: customer?.businessName ?? null }),
     email: {
       status: r.status,
-      reason: r.reason,
+      reason: testOnly ? null : r.reason,
+      // The switch that keeps automatic email from it, until it is sent.
+      autoSkip: testOnly ? TEST_MODE : (autoSkip ?? null),
       address: r.email ?? saved,
       addressTyped: !!r.email && r.email !== saved,
       templateName: used?.name ?? next?.template.name ?? null,

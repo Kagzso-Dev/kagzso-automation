@@ -644,3 +644,56 @@ it("a schedule time must be picked and in the future", () => {
   expect(readTime("2020-01-01T10:00")).toEqual({ problem: "Pick a time in the future." });
   expect(readTime(tomorrow().value)).toEqual({ at: tomorrow().iso });
 });
+
+describe("why automatic sending passed a call by: the switch that is off", () => {
+  const OWN = "No clear WhatsApp consent on the call";
+  const skip = (code: string, industry: string | null = null) => ({ code, industry });
+  const rowsNow = () => screen.findAllByTestId("il-lead-row");
+  afterEach(() => showLanguage("en"));
+
+  it("WhatsApp: one short line in the row, a second one under the lead's own problem, also in the panel", async () => {
+    s.leads = [
+      lead("Asha", { autoSkip: skip("auto_off") }),
+      lead("Ravi", { status: "needs_review", reason: OWN, autoSkip: skip("industry_off", "Restaurant") }),
+      lead("Meena", { autoSkip: skip("test_mode") }),
+      lead("Sent", { status: "sent", sentVia: "manual", sentBy: "a@example.com", sentByAt: "2026-12-18T06:00:00.000Z", autoSkip: null }),
+    ];
+    open("/whatsapp-followups");
+    const rows = await rowsNow();
+    const line = (r: HTMLElement) => within(r).queryByTestId("fu-auto-skip")?.textContent;
+    expect(rows.map(line)).toEqual(["Auto WhatsApp is OFF", "Restaurant auto-send is OFF", "Test mode: number not in the allowlist", undefined]);
+    expect(within(rows[1]!).getByText(OWN)).toBeTruthy();
+    fireEvent.click(within(rows[1]!).getByRole("button", { name: "Ravi" }));
+    const panel = await screen.findByRole("dialog");
+    expect(within(panel).getByText(OWN)).toBeTruthy();
+    expect(within(panel).getByText("Restaurant auto-send is OFF")).toBeTruthy();
+  });
+
+  it("Email: the same, in its own words", async () => {
+    const own = "No email address is saved for this customer.";
+    s.emails = [
+      mail(lead("Asha"), { autoSkip: skip("auto_off") }),
+      mail(lead("Ravi"), { status: "manual_check", address: null, reason: own, autoSkip: skip("industry_off", "Restaurant") }),
+      mail(lead("Meena"), { autoSkip: skip("test_mode") }),
+    ];
+    open("/email-followups");
+    const rows = [await rowOf("Asha"), await rowOf("Ravi"), await rowOf("Meena")];
+    expect(rows.map((r) => within(r).getByTestId("fu-auto-skip").textContent)).toEqual(["Auto Email is OFF", "Restaurant auto-send is OFF", "Test mode: address not in the allowlist"]);
+    expect(within(rows[1]!).getByText(own)).toBeTruthy();
+    fireEvent.click(within(rows[1]!).getByRole("button", { name: "Ravi" }));
+    const panel = await screen.findByRole("dialog");
+    expect(within(panel).getByText(own)).toBeTruthy();
+    expect(within(panel).getByText("Restaurant auto-send is OFF")).toBeTruthy();
+  });
+
+  it.each(["ta", "hi", "te", "kn", "ml"])("%s: every line is translated and names the industry", async (code) => {
+    const texts = (l: string) => JSON.parse(readFileSync(resolve(__dirname, `../src/i18n/locales/${l}.json`), "utf8")).followups.auto.skip;
+    const [own, en] = [texts(code), texts("en")];
+    expect(own.industry_off).toContain("{name}");
+    for (const [a, b] of [[own.auto_off.whatsapp, en.auto_off.whatsapp], [own.auto_off.email, en.auto_off.email], [own.industry_off, en.industry_off], [own.test_mode.whatsapp, en.test_mode.whatsapp], [own.test_mode.email, en.test_mode.email]]) expect(a).not.toBe(b);
+    s.leads = [lead("Ravi", { autoSkip: skip("industry_off", "Restaurant") })];
+    await showLanguage(code);
+    open("/whatsapp-followups");
+    expect((await screen.findByTestId("fu-auto-skip")).textContent).toBe(own.industry_off.replace("{name}", "Restaurant"));
+  });
+});

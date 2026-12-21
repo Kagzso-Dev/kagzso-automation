@@ -7,13 +7,13 @@
 // The log keeps the reason as it was then: a person who sends the lead later does not change what Auto did.
 
 import type { InterestedLead, InterestedLeadSettings } from "@prisma/client";
+import { AUTO_MAX_AGE_MS } from "../../config/interestedLeads.js";
 import { logger } from "../../logger.js";
 import { prisma } from "../../prisma.js";
 import { waitsForDefault, type DefaultWhy } from "../callFollowups/defaults.js";
-import { getSettings, logEvent } from "./store.js";
-
-export type AutoChannel = "whatsapp" | "email";
-const NOT_SENT: Record<AutoChannel, string> = { whatsapp: "auto_not_sent", email: "email_auto_not_sent" };
+import { stringList } from "../callFollowups/rules.js";
+import { AUTO_OFF, autoRowSkip, industryOff, NOT_SENT, readSkip, skipDetail, TEST_MODE, type AutoChannel, type AutoSkip } from "./autoSkip.js";
+import { effectiveMode, getSettings, logEvent } from "./store.js";
 
 export interface AutoResult {
   at: string;
@@ -23,37 +23,63 @@ export interface AutoResult {
   actor: null;
   /** 0065: the default message was used (or was about to be), and why. The page says it in the reader's language. */
   defaultUsed: DefaultWhy | null;
+  /** The switch that kept it from being sent (autoSkip.ts); said in the reader's language too. `detail` is then the lead's own problem. */
+  skip: AutoSkip | null;
 }
 const whyOf = (v: string | null | undefined): DefaultWhy | null => (v === "missing" || v === "unclear" ? v : null);
 
-/** Log why automatic sending did not send this lead (`used`: it was the default message). Never throws: the log must not stop a tick. */
-export async function noteNotSent(channel: AutoChannel, leadId: string, reason: string, used?: string | null): Promise<void> {
-  await logEvent({ type: NOT_SENT[channel], leadId, newValue: whyOf(used), detail: reason }).catch((err: unknown) =>
+/**
+ * Log why automatic sending did not send this lead: its own problem, the switch that is off, or both (`used`: it was the
+ * default message). Never throws: the log must not stop a tick.
+ */
+export async function noteNotSent(channel: AutoChannel, leadId: string, own: string | null, used?: string | null, skip: AutoSkip | null = null): Promise<void> {
+  await logEvent({ type: NOT_SENT[channel], leadId, oldValue: skip?.code, newValue: skip?.industry ?? whyOf(used), detail: skipDetail(channel, own, skip) }).catch((err: unknown) =>
     logger.warn({ leadId, err: err instanceof Error ? err.message : String(err) }, "interested leads: an automatic result could not be logged"),
   );
 }
 
+/** The clear industry of this lead when its switch for the channel is off. An unclear one is Manual Check, not a switch. */
+async function industrySwitchOff(lead: InterestedLead, channel: AutoChannel): Promise<AutoSkip | null> {
+  if (!lead.industryId || lead.industryConfirmed === false) return null;
+  const i = await prisma.followUpIndustry.findUnique({ where: { id: lead.industryId }, select: { name: true, autoSend: true, emailAutoSend: true } });
+  return i && !(channel === "email" ? i.emailAutoSend : i.autoSend) ? industryOff(i.name) : null;
+}
+
 /**
- * Full auto only picks leads in status New whose industry is switched on. A lead the analysis left anywhere else is never
- * looked at by it, so the reason is logged here, once, right after the analysis (engine.ts, only while Full auto is on).
+ * Full auto only runs while it is on, and only picks leads in status New whose industry is switched on. A lead it will
+ * never look at gets its reason logged here, once, right after the analysis (engine.ts): the lead's own problem and the
+ * first switch that is off. A New lead that only test mode stops is Full auto's own decision (interested_leads_auto).
  */
 export async function noteWhatsAppPassedBy(leadId: string): Promise<void> {
   const lead = await prisma.interestedLead.findUnique({ where: { id: leadId } });
   if (!lead || lead.interested === false || lead.status === "analysing") return;
-  if (waitsForDefault(lead, await getSettings())) return; // Full auto looks at it next, for the default message
-  if (lead.status !== "new") return noteNotSent("whatsapp", leadId, lead.reason ?? "A person decides");
-  const industry = lead.industryId ? await prisma.followUpIndustry.findUnique({ where: { id: lead.industryId }, select: { name: true, autoSend: true } }) : null;
-  if (industry && !industry.autoSend) await noteNotSent("whatsapp", leadId, `Auto-send is off for ${industry.name}`);
+  const s = await getSettings();
+  const on = effectiveMode(s) === "full_auto";
+  if (on && waitsForDefault(lead, s)) return; // Full auto looks at it next, for the default message
+  const own = lead.status === "new" ? null : (lead.reason ?? "A person decides");
+  const testStops = s.testMode && !!lead.waPhone && !stringList(s.testAllowlist).includes(lead.waPhone);
+  const skip = !on ? AUTO_OFF : ((await industrySwitchOff(lead, "whatsapp")) ?? (own && testStops ? TEST_MODE : null));
+  if (own || skip) await noteNotSent("whatsapp", leadId, own, null, skip);
 }
 
-/** The same for a new email row: in Manual Check, or of an industry whose email switch is off. */
-export async function noteEmailPassedBy(lead: InterestedLead, s: InterestedLeadSettings, verdict: { status: string; reason: string | null; defaultUsed?: string | null }): Promise<void> {
-  if (!s.emailAutoEnabled || !s.emailAutoFromAt || !lead.analysedAt || lead.analysedAt < s.emailAutoFromAt) return;
-  if (verdict.defaultUsed) return; // it waits for the default message
-  if (verdict.status !== "new") return noteNotSent("email", lead.id, verdict.reason ?? "Manual Check");
-  const industry = lead.industryId ? await prisma.followUpIndustry.findUnique({ where: { id: lead.industryId }, select: { name: true, emailAutoSend: true } }) : null;
-  if (industry && !industry.emailAutoSend) await noteNotSent("email", lead.id, `Automatic email is off for ${industry.name}`);
+/** The same for a new email row (`email`: the address it would go to). Old calls that only now get a row say nothing. */
+export async function noteEmailPassedBy(
+  lead: InterestedLead,
+  s: InterestedLeadSettings,
+  verdict: { status: string; reason: string | null; defaultUsed?: string | null },
+  email: string | null,
+): Promise<void> {
+  if (!lead.analysedAt) return;
+  const on = s.emailAutoEnabled && !!s.emailAutoFromAt;
+  if (on ? lead.analysedAt < s.emailAutoFromAt! : lead.analysedAt.getTime() < Date.now() - AUTO_MAX_AGE_MS) return;
+  if (on && verdict.defaultUsed) return; // it waits for the default message
+  const own = verdict.status === "new" ? null : (verdict.reason ?? "Manual Check");
+  const skip = !on ? AUTO_OFF : ((await industrySwitchOff(lead, "email")) ?? (own ? emailTestSkip(s, email) : null));
+  if (own || skip) await noteNotSent("email", lead.id, own, null, skip);
 }
+
+/** Test mode keeps this address from getting automatic email. */
+export const emailTestSkip = (s: InterestedLeadSettings, email: string | null): AutoSkip | null => (s.emailTestMode && email && !stringList(s.emailTestAllowlist).includes(email) ? TEST_MODE : null);
 
 const WENT = ["sent", "delivered", "read"];
 
@@ -71,8 +97,8 @@ export async function automaticResults(callLogIds: string[]): Promise<AutoResult
       prisma.interestedLeadEvent.findMany({ where: { leadId: { in: ids }, type: { in: [...Object.values(NOT_SENT), "email_auto_sent"] } }, orderBy: { createdAt: "asc" } }),
     ]);
     const out: AutoResult[] = [];
-    const add = (at: Date, type: AutoResult["type"], parts: (string | null | false | undefined)[], used?: string | null) =>
-      void out.push({ at: at.toISOString(), type, stage: null, detail: parts.filter(Boolean).join(" · ") || null, actor: null, defaultUsed: whyOf(used) });
+    const add = (at: Date, type: AutoResult["type"], parts: (string | null | false | undefined)[], used?: string | null, skip: AutoSkip | null = null) =>
+      void out.push({ at: at.toISOString(), type, stage: null, detail: parts.filter(Boolean).join(" · ") || null, actor: null, defaultUsed: whyOf(used), skip });
 
     /* WhatsApp: what Full auto decided, and what became of its message */
     const sendIds = autos.map((a) => a.sendId).filter((x): x is string => !!x);
@@ -83,7 +109,8 @@ export async function automaticResults(callLogIds: string[]): Promise<AutoResult
       const send = sends.find((s) => s.id === a.sendId);
       const test = a.testMode && "test mode";
       if (a.state !== "sent" || !send) {
-        add(a.finishedAt ?? a.claimedAt, "auto_whatsapp_not_sent", [a.reason], a.defaultUsed);
+        const skip = autoRowSkip(a, fieldOf.get(a.leadId) ?? null);
+        add(a.finishedAt ?? a.claimedAt, "auto_whatsapp_not_sent", [!skip && a.reason], a.defaultUsed, skip);
         continue;
       }
       const generic = copies.find((c) => c.id === send.copyId)?.kind === "company";
@@ -104,8 +131,10 @@ export async function automaticResults(callLogIds: string[]): Promise<AutoResult
       add(r.sentAt ?? r.claimedAt ?? r.createdAt, sent ? "auto_email_sent" : "auto_email_queued", [template, sent && r.result !== "sent" && r.result, note.includes("test mode") && "test mode"], used);
     }
     for (const e of events) {
-      if (e.type === NOT_SENT.whatsapp) add(e.createdAt, "auto_whatsapp_not_sent", [e.detail], e.newValue);
-      if (e.type === NOT_SENT.email) add(e.createdAt, "auto_email_not_sent", [e.detail], e.newValue);
+      const channel = (["whatsapp", "email"] as const).find((c) => NOT_SENT[c] === e.type);
+      if (!channel) continue;
+      const { skip, own } = readSkip(channel, e);
+      add(e.createdAt, `auto_${channel}_not_sent`, [own], skip?.industry ? null : e.newValue, skip);
     }
     return out;
   } catch (err) {

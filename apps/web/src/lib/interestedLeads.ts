@@ -160,6 +160,13 @@ export interface ConsentEvidence {
   byEmail: string | null;
 }
 
+/** Why automatic sending passed a call by: the first switch that is off (the API: interestedLeads/autoSkip.ts). */
+export interface AutoSkip {
+  code: "auto_off" | "industry_off" | "test_mode";
+  /** industry_off: the industry whose switch is off. */
+  industry: string | null;
+}
+
 export interface Lead {
   id: string;
   /** The AI call it came from (its recording, admins only). */
@@ -225,6 +232,8 @@ export interface Lead {
   copyName?: string | null;
   /** 0065: Full auto sent (or tried to send) the default message, and why. */
   defaultUsed?: "missing" | "unclear" | null;
+  /** The switch that kept automatic WhatsApp from it, until it is sent. */
+  autoSkip?: AutoSkip | null;
   listingId?: string | null;
   /** "Full auto" or the person's email, for the last send. */
   sentBy?: string | null;

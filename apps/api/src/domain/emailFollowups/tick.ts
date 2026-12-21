@@ -13,11 +13,12 @@ import { AUTO_CLAIM_STALE_MS, AUTO_MAX_AGE_MS, EMAIL_DUE_BATCH, EMAIL_FAILURE_PA
 import { logger } from "../../logger.js";
 import { prisma } from "../../prisma.js";
 import { defaultOff, defaultOnSince } from "../callFollowups/defaults.js";
-import { noteNotSent } from "../interestedLeads/autoTimeline.js";
+import { TEST_MODE } from "../interestedLeads/autoSkip.js";
+import { emailTestSkip, noteNotSent } from "../interestedLeads/autoTimeline.js";
 import { deps } from "../interestedLeads/deps.js";
 import { windowState } from "../interestedLeads/rules.js";
 import { getSettings, logEvent } from "../interestedLeads/store.js";
-import { autoEmailsToday, claimEmail, emailAllowlistOf, evaluateEmail, handOver, prepareEmailRows, type Claimed } from "./service.js";
+import { autoEmailsToday, claimEmail, EMAIL_TEST_REASON, emailAllowlistOf, evaluateEmail, handOver, prepareEmailRows, type Claimed } from "./service.js";
 
 let lastFollow = 0;
 const FOLLOW_MS = 5 * 60_000;
@@ -136,13 +137,12 @@ async function autoEmails(now: Date): Promise<{ sent: number; held: string | nul
     const problem = e.blocks[0] ?? e.warnings[0];
     if (problem) {
       const { count } = await prisma.interestedLeadEmail.updateMany({ where: { id: row.id, status: row.status }, data: { status: "manual_check", defaultUsed: null, reason: problem.reason.slice(0, 300) } });
-      if (count) await noteNotSent("email", lead.id, problem.reason, e.defaultUsed);
+      if (count) await noteNotSent("email", lead.id, problem.reason, e.defaultUsed, emailTestSkip(s, e.email));
       continue;
     }
     if (s.emailTestMode && !allow.includes(e.email!)) {
-      const reason = "Test mode: not one of the test addresses. Send it by hand.";
-      const { count } = await prisma.interestedLeadEmail.updateMany({ where: { id: row.id, status: row.status }, data: { result: "test_skipped", reason } });
-      if (count) await noteNotSent("email", lead.id, reason, e.defaultUsed);
+      const { count } = await prisma.interestedLeadEmail.updateMany({ where: { id: row.id, status: row.status }, data: { result: "test_skipped", reason: EMAIL_TEST_REASON } });
+      if (count) await noteNotSent("email", lead.id, null, e.defaultUsed, TEST_MODE);
       continue;
     }
     // Read again right before the claim: OFF applies at once.

@@ -19,7 +19,7 @@ import { withDefault } from "./DefaultMessage";
 import { EmailSendModal } from "./EmailSendModal";
 import { Comments, IndustrySelect, RunNumbers, useRefreshFollowUps } from "./industry";
 import { LeadDrawer } from "./LeadDrawer";
-import { fmtDay, fmtTime, fmtWhen, language as languageInfo, who } from "./leads";
+import { autoSkipText, fmtDay, fmtTime, fmtWhen, language as languageInfo, who } from "./leads";
 import { langStyle, ListSkeleton, opensRow, Recorded, SelectBox, TH, useDesktop, useScrollable } from "./LeadsList";
 import { Pagination } from "./LeadsTab";
 import { Avatar, Empty, LangChip, PhoneLine, PILL, RowMenu, TONE, type MenuItem } from "./parts";
@@ -50,6 +50,7 @@ function resultText(e: EmailState): string | null {
 }
 const noteOf = (e: EmailState) =>
   e.status === "scheduled" && e.scheduledAt ? t("followups.scheduledFor", { when: fmtWhen(e.scheduledAt), name: e.scheduledByEmail ?? t("common.anAdmin") }) : e.reason;
+const skipOf = (e: EmailState) => (e.autoSkip ? autoSkipText("email", e.autoSkip) : null);
 const templateText = (e: EmailState) => (e.defaultUsed ? withDefault(e.templateName, e.defaultUsed)! : !e.templateName ? "—" : e.generic ? t("emailFollowups.preview.generic", { name: e.templateName }) : e.templateName);
 const sender = (e: EmailState) => (e.sentVia === "auto" ? t("emailFollowups.automatic") : e.sentByEmail);
 
@@ -243,6 +244,7 @@ export function EmailTab({ tab, language, config }: { tab: EmailList; language: 
           email={{
             status: <EmailPills email={shown.email} />,
             reason: noteOf(shown.email),
+            autoSkip: skipOf(shown.email),
             open: isOpen(shown.email),
             message: <EmailFacts email={shown.email} />,
             footer:
@@ -294,6 +296,7 @@ function EmailPills({ email: e }: { email: EmailState }) {
 
 function Status({ email: e }: { email: EmailState }) {
   const note = noteOf(e);
+  const skip = skipOf(e);
   const name = sender(e);
   return (
     <>
@@ -302,6 +305,11 @@ function Status({ email: e }: { email: EmailState }) {
       {note ? (
         <p className="mt-1 line-clamp-3 text-xs leading-snug text-slate-550" title={note}>
           {note}
+        </p>
+      ) : null}
+      {skip ? (
+        <p className="mt-0.5 text-xs leading-snug text-slate-550" data-testid="fu-auto-skip">
+          {skip}
         </p>
       ) : null}
     </>

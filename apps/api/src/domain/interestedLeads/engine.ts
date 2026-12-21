@@ -314,7 +314,7 @@ async function analysePending(now: Date): Promise<{ analysed: number; shadowDeci
       else logger.warn({ leadId: lead.id, err: msg }, "interested leads: a step after the analysis failed — the lead kept the status the analysis gave it");
     }
     analysed++;
-    if (effectiveMode(s) === "full_auto") await step("why Full auto passes a lead by could not be logged", () => noteWhatsAppPassedBy(lead.id));
+    await step("why Full auto passes a lead by could not be logged", () => noteWhatsAppPassedBy(lead.id));
     if (effectiveMode(s) === "shadow") {
       try {
         if (await shadowDecide(lead.id, s, now)) shadowDecisions++;

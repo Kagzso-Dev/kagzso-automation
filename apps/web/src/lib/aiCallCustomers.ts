@@ -10,6 +10,7 @@ import type {
 } from "@dispatch/shared";
 import { api, getAccessToken } from "./api";
 import type { BadgeTone } from "../components/ui";
+import type { AutoSkip } from "./interestedLeads";
 
 export interface AiCallCustomer {
   id: string;
@@ -131,6 +132,8 @@ export interface TimelineItem {
   actor: string | null;
   /** 0065: an automatic message that was the default one, and why. */
   defaultUsed?: "missing" | "unclear" | null;
+  /** The switch that kept it from being sent automatically. */
+  skip?: AutoSkip | null;
 }
 
 export interface AiCallCustomerDetail {
